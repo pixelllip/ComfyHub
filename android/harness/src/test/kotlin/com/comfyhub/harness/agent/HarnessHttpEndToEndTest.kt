@@ -61,8 +61,11 @@ class HarnessHttpEndToEndTest {
         private val scripts = CopyOnWriteArrayList<() -> Pair<Int, ByteArray>>()
         val bodies = CopyOnWriteArrayList<String>()
         val paths = CopyOnWriteArrayList<String>()
+        /** `remember` 写桌面 memory 的请求体（与上游聊天请求分开记）。 */
+        val memoryBodies = CopyOnWriteArrayList<String>()
 
         val baseUrl: String get() = "http://127.0.0.1:${server.address.port}/v1"
+        val desktopBaseUrl: String get() = "http://127.0.0.1:${server.address.port}"
 
         /** 这一轮回一段 SSE（帧自己拼，最后记得带 `data: [DONE]` + 空行）。 */
         fun script(vararg frames: String) {
@@ -81,6 +84,8 @@ class HarnessHttpEndToEndTest {
 
         fun start() {
             server.createContext("/v1/chat/completions") { exchange -> handle(exchange) }
+            // `remember` 现在写桌面（不是手机本地文件）：给它一条最小端点
+            server.createContext("/api/ai/memory/entries") { exchange -> handle(exchange) }
             // 单线程 executor：脚本按到达顺序弹出，测试里不会有乱序
             server.executor = null
             server.start()
@@ -89,8 +94,18 @@ class HarnessHttpEndToEndTest {
         fun stop() = runCatching { server.stop(0) }
 
         private fun handle(exchange: HttpExchange) {
-            paths += exchange.requestURI.path
-            bodies += exchange.requestBody.readBytes().toString(StandardCharsets.UTF_8)
+            val path = exchange.requestURI.path
+            paths += path
+            val body = exchange.requestBody.readBytes().toString(StandardCharsets.UTF_8)
+            if (path == "/api/ai/memory/entries") {
+                memoryBodies += body
+                val bytes = """{"entryCount":1}""".toByteArray(StandardCharsets.UTF_8)
+                exchange.responseHeaders.add("Content-Type", "application/json; charset=utf-8")
+                exchange.sendResponseHeaders(200, bytes.size.toLong())
+                exchange.responseBody.use { it.write(bytes) }
+                return
+            }
+            bodies += body
             val (status, bytes) = if (scripts.isEmpty()) 200 to ByteArray(0) else scripts.removeAt(0).invoke()
             if (status == 200) {
                 exchange.responseHeaders.add("Content-Type", "text/event-stream; charset=utf-8")
@@ -157,6 +172,9 @@ class HarnessHttpEndToEndTest {
         modelId = "m1",
         api = AiApiRef.OPENAI_COMPLETIONS,
         baseUrl = gateway.baseUrl,
+        // `remember` 写的是**桌面**的长期记忆（不是 provider 端点）
+        desktopBaseUrl = gateway.desktopBaseUrl,
+        authToken = "token-1",
         credentialRef = "ref-1",
         kit = kit,
         userText = "你好",
@@ -225,8 +243,11 @@ class HarnessHttpEndToEndTest {
 
         assertEquals("error=${outcome.errorCode} / ${store.getRun(outcome.runId)!!.errorMessage}", RunStatus.COMPLETED, outcome.status)
         assertEquals("记住了。", outcome.text)
-        // 工具真的执行了（写到本机记忆文件）
-        assertTrue(files.memoryFile.readText(Charsets.UTF_8).contains("用户偏好赛博朋克"))
+        // 工具真的执行了（写到桌面 memory.md）
+        assertTrue(
+            "remember 要把内容真发到桌面：${gateway.memoryBodies}",
+            gateway.memoryBodies.single().contains("用户偏好赛博朋克"),
+        )
 
         val types = bus.history(outcome.runId).map { it.type }
         assertTrue(

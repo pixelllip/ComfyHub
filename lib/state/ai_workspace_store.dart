@@ -2752,6 +2752,9 @@ class AiWorkspaceStore extends ChangeNotifier {
           // 手机本地 harness 要用这三样自己发上游请求（桌面那侧由后端查库，传了也不用）
           api: provider.api,
           baseUrl: provider.baseURL,
+          // 桌面后端地址与 provider 端点**不是一回事**：长期记忆写在桌面上。
+          desktopBaseUrl: _api.baseUrl,
+          token: pairingToken,
           credentialRef: provider.credentialRef,
           headers: provider.headers,
           query: provider.query,

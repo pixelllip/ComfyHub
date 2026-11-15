@@ -64,7 +64,12 @@ data class RunRequest(
     val providerId: String,
     val modelId: String,
     val api: AiApiRef,
+    /** Provider 的端点（上游模型）。 */
     val baseUrl: String,
+    /** 桌面后端地址（长期记忆 / 附件 / 同步都在这台桌面上；与 provider 的 baseUrl 不是一回事）。 */
+    val desktopBaseUrl: String = "",
+    /** 桌面配对令牌（写长期记忆等入站请求要带）。 */
+    val authToken: String? = null,
     val credentialRef: String? = null,
     /** Provider 的额外请求头（每一次上游请求都带，例如 OpenCode 的 `x-opencode-session`）。 */
     val headers: Map<String, String> = emptyMap(),
@@ -211,6 +216,13 @@ class HarnessRunner(
      * `null` = 这台手机还没连过桌面：那时只认本机投放口，取不到的会**如实说**原因。
      */
     private val remoteSkills: com.comfyhub.harness.tools.RemoteSkills? = null,
+    /**
+     * 一次 Run 收尾（正常 / 失败 / 取消都算）时回调一次，给平台层收掉前台服务与通知。
+     *
+     * 用 [runId] 而不是整个 outcome：平台层只需要知道"哪一条结束了"，
+     * 成败细节已经在库里、事件流里，不需要再抄一份。
+     */
+    private val onFinished: ((String) -> Unit)? = null,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     private val upstream: UpstreamClient = UpstreamClient(transport),
 ) {
@@ -232,9 +244,21 @@ class HarnessRunner(
      * 建库与 `bus.open` 都在返回**之前**完成 —— 所以 Dart 拿到返回值再订阅，
      * 一定来得及收到第一个事件。
      */
-    fun start(request: RunRequest): StartedRun {
+    fun start(request: RunRequest, onStarted: ((String) -> Unit)? = null): StartedRun {
         val prepared = prepare(request)
-        jobs[prepared.runId] = scope.launch { execute(prepared) }
+        // 在**起协程之前**同步回调：平台层要在这里起前台服务 / 打屏幕常亮。
+        // 放到 start 返回之后做会有一场竞态 —— 极快失败（缺 key / 参数错）的 Run
+        // 可能先触发 onFinished，再被外层补上一个"正在生成"的服务，通知就永远挂着。
+        onStarted?.invoke(prepared.runId)
+        jobs[prepared.runId] = scope.launch {
+            try {
+                execute(prepared)
+            } finally {
+                // 无论正常 / 失败 / 取消都要走到这里：不收掉服务，通知会一直挂着
+                // （用户看到"正在生成"却早就不跑了）。
+                runCatching { onFinished?.invoke(prepared.runId) }
+            }
+        }
         return StartedRun(
             runId = prepared.runId,
             conversationId = prepared.request.conversationId,
@@ -746,6 +770,9 @@ class HarnessRunner(
                     // 出网工具（web_search / civitai_search）的 key 从这里取：
                     // **同一个 lambda**，不另开一个口子（凭据只在 Run 开始时快照一次）。
                     lookupSecret = secretLookup,
+                    // `remember` 要写桌面的 memory.md（本机没有第二份真源）
+                    desktopBaseUrl = request.desktopBaseUrl,
+                    authToken = request.authToken,
                     // 本机没有的 skill 去桌面取（只读 GET；"没有"与"连不上"分开报）
                     remoteSkills = remoteSkills,
                 )

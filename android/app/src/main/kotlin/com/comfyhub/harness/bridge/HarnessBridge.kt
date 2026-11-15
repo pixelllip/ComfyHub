@@ -2,6 +2,7 @@ package com.comfyhub.harness.bridge
 
 import android.content.Context
 import com.comfyhub.harness.agent.AttachmentInput
+import com.example.viewer.RunForegroundService
 import com.comfyhub.harness.agent.HarnessRunner
 import com.comfyhub.harness.agent.MentionSpec
 import com.comfyhub.harness.agent.RunRequest
@@ -79,13 +80,21 @@ import java.io.File
  * 收尾                     → 总线 close → 通道那侧的 Stream 自然结束
  * ```
  */
-class HarnessBridge(private val context: Context) :
-    MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
+class HarnessBridge(
+    private val context: Context,
+    /** 跑 Run 期间把 Activity 的屏幕常亮打开 / 关掉（Activity 才能 `addFlags`）。 */
+    private val keepScreenOn: ((Boolean) -> Unit)? = null,
+    /** 第一次真正要跑 Run 时才问通知权限（不在冷启动弹，免得像"又一个启动阻塞"）。 */
+    private val ensureNotificationPermission: (() -> Unit)? = null,
+) : MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val transport = UrlConnectionTransport()
     private val credentials = KeystoreCredentials(context)
     private val bus = RunEventBus()
+
+    /** 本机正在跑的 Run（收尾回调按它决定何时关屏幕常亮 / 停前台服务）。 */
+    private val activeRuns = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     /**
      * 桌面那份 skill 的只读客户端：`load_skill` 在本机找不到时用它去取。
@@ -117,6 +126,13 @@ class HarnessBridge(private val context: Context) :
         methodChannel = null
         eventChannel = null
         runner?.shutdown()
+        // Activity 销毁（含旋转 / 退到后台被回收）时把前台服务收干净：
+        // 进程都没了还挂一条"正在生成"的通知，用户只能等系统超时。
+        synchronized(activeRuns) { activeRuns.toList() }.forEach {
+            RunForegroundService.stop(context, it)
+        }
+        activeRuns.clear()
+        keepScreenOn?.invoke(false)
     }
 
     // -----------------------------------------------------------------------
@@ -169,6 +185,11 @@ class HarnessBridge(private val context: Context) :
             //    后者要如实报码让人去重填。合成一个 `null` 就是静默降级。
             secretLookup = { ref -> credentials.lookup(ref.orEmpty()) },
             remoteSkills = desktopSkills,
+            onFinished = { runId ->
+                activeRuns.remove(runId)
+                RunForegroundService.stop(context, runId)
+                if (activeRuns.isEmpty()) keepScreenOn?.invoke(false)
+            },
             scope = scope,
         )
         database = db
@@ -461,6 +482,8 @@ class HarnessBridge(private val context: Context) :
             modelId = call.argument<String>("modelId").orEmpty(),
             api = api,
             baseUrl = call.argument<String>("baseUrl").orEmpty(),
+            desktopBaseUrl = call.argument<String>("desktopBaseUrl").orEmpty(),
+            authToken = call.argument<String>("token"),
             credentialRef = call.argument<String>("credentialRef"),
             headers = extraHeaders,
             query = extraQuery,
@@ -477,11 +500,18 @@ class HarnessBridge(private val context: Context) :
             userMessageId = call.argument<String>("userMessageId"),
             assistantMessageId = call.argument<String>("assistantMessageId"),
         )
-        val started = runner?.start(request)
-            ?: run {
-                result.error("NOT_INITIALIZED", "harness 还没初始化", null)
-                return
-            }
+        val started = runner?.start(request) { runId ->
+            // 与协程的 finally 配对：这里同步登记，收尾回调绝不会早于它。
+            activeRuns.add(runId)
+            // 系统可能拒绝后台起前台服务（Android 12+ 的 FGS 限制）：**不许因此让发送失败**，
+            // Run 已经起来了，保活拿不到最多是"切后台可能被冻结"，不是"这条消息发不出去"。
+            runCatching { RunForegroundService.start(context, runId) }
+            ensureNotificationPermission?.invoke()
+            keepScreenOn?.invoke(true)
+        } ?: run {
+            result.error("NOT_INITIALIZED", "harness 还没初始化", null)
+            return
+        }
         result.success(
             buildJsonObject {
                 put("runId", started.runId)

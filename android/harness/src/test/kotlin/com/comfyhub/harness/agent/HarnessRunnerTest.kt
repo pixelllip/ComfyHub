@@ -73,8 +73,17 @@ class HarnessRunnerTest {
 
         override fun get(url: String, headers: Map<String, String>): HttpReply = HttpReply(200, "{}")
 
-        override fun postJson(url: String, body: String, headers: Map<String, String>): HttpReply =
-            HttpReply(200, "{}")
+        val posts = CopyOnWriteArrayList<Pair<String, String>>()
+
+        override fun postJson(url: String, body: String, headers: Map<String, String>): HttpReply {
+            posts += url to body
+            // `remember` 现在写桌面 memory.md：给一个最小 DTO，别让工具往返用例卡在 404
+            return if (url.endsWith("/api/ai/memory/entries")) {
+                HttpReply(200, """{"entryCount":1}""")
+            } else {
+                HttpReply(200, "{}")
+            }
+        }
 
         override fun postJsonStreaming(
             url: String,
@@ -380,11 +389,18 @@ class HarnessRunnerTest {
         // 第 2 轮：拿到工具结果后收口
         transport.script(*(sse(textFrame("记住了。"), doneFrame("stop"))).toTypedArray())
         val bus = com.comfyhub.harness.event.RunEventBus()
-        val outcome = runner(transport, bus).run(request())
+        val outcome = runner(transport, bus).run(
+            request().copy(desktopBaseUrl = "http://desk", authToken = "token-1"),
+        )
 
         assertEquals(RunStatus.COMPLETED, outcome.status)
         assertEquals("记住了。", outcome.text)
-        assertTrue("工具真的执行了", files.memoryFile.readText(Charsets.UTF_8).contains("用户偏好赛博朋克"))
+        assertTrue(
+            "工具真的执行了（写到桌面）",
+            transport.posts.any { (url, body) ->
+                url == "http://desk/api/ai/memory/entries" && body.contains("用户偏好赛博朋克")
+            },
+        )
 
         val types = events(bus, outcome.runId).map { it.type }
         assertTrue(types.containsAll(listOf(

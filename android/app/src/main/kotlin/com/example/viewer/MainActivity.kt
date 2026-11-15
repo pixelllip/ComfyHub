@@ -1,6 +1,9 @@
 package com.example.viewer
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Build
+import android.view.WindowManager
 import com.comfyhub.harness.bridge.HarnessBridge
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -25,9 +28,45 @@ class MainActivity : FlutterActivity() {
     private var bridge: HarnessBridge? = null
     private var discovery: DiscoveryBridge? = null
 
+    override fun onResume() {
+        super.onResume()
+        appVisible = true
+    }
+
+    override fun onPause() {
+        appVisible = false
+        super.onPause()
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+            return
+        }
+        requestPermissions(
+            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+            NOTIFICATION_PERMISSION_REQUEST,
+        )
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        bridge = HarnessBridge(applicationContext).also {
+        bridge = HarnessBridge(
+            applicationContext,
+            keepScreenOn = { on ->
+                // 回主线程改窗口标志：桥的收尾回调在协程线程上
+                runOnUiThread {
+                    if (on) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                }
+            },
+            ensureNotificationPermission = {
+                runOnUiThread { requestNotificationPermissionIfNeeded() }
+            },
+        ).also {
             it.attach(flutterEngine.dartExecutor.binaryMessenger)
         }
         // 产物保存到系统相册（这条通道不走 harness：它要 Activity 的权限与 MediaStore）
@@ -68,7 +107,18 @@ class MainActivity : FlutterActivity() {
         super.onDestroy()
     }
 
-    private companion object {
+    companion object {
         const val SYSTEM_THEME_CHANNEL = "comfyhub/system_theme"
+        const val NOTIFICATION_PERMISSION_REQUEST = 7301
+
+        /**
+         * App 是否在前台（`RunForegroundService` 用它决定要不要发"生成结束"通知）。
+         *
+         * 不能靠 `ActivityManager` 现查（要额外权限 / 有延迟）；`onResume` / `onPause`
+         * 已经能给出"用户此刻是否看着这个 App"这个足够准的事实。
+         */
+        @Volatile
+        var appVisible: Boolean = false
+            private set
     }
 }

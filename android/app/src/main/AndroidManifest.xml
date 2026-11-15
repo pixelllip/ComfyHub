@@ -5,6 +5,13 @@
     <uses-permission android:name="android.permission.INTERNET"/>
     <!-- 局域网桌面发现：收 UDP 广播时持有 multicast lock（否则 Wi-Fi 省电会丢广播） -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"/>
+    <!-- 长任务保活（M7）：前台服务 + partial wakelock，切后台 / 锁屏时 Run 不被冻结。
+         Android 14+ 还要求 FOREGROUND_SERVICE_DATA_SYNC 这一条类型权限。 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <!-- Android 13+ 的运行时通知权限：没有它前台服务仍能跑，但"生成结束"的提醒显示不出来 -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <!-- 「保存到手机相册」：Android 10+ 走 MediaStore 不需要它；9 及以下写公共目录要。
          maxSdkVersion 让它只出现在老系统上（新系统不申请存储权限）。 -->
     <uses-permission
@@ -45,6 +52,14 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- 本机 Run 的前台服务（M7）：只保活 + 通知，执行仍在 harness 协程里。
+             dataSync 类型与上面的 FOREGROUND_SERVICE_DATA_SYNC 权限配对；
+             exported=false：只由 App 自己起。 -->
+        <service
+            android:name=".RunForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

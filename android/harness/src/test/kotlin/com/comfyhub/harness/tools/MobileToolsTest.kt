@@ -43,11 +43,15 @@ class MobileToolsTest {
 
     private class FakeTransport(private val routes: MutableMap<String, HttpReply> = mutableMapOf()) :
         HttpTransport {
+        val posts = mutableListOf<Triple<String, String, Map<String, String>>>()
+
         override fun get(url: String, headers: Map<String, String>): HttpReply =
             routes[url] ?: HttpReply(404, "no route")
 
-        override fun postJson(url: String, body: String, headers: Map<String, String>): HttpReply =
-            routes[url] ?: HttpReply(404, "no route")
+        override fun postJson(url: String, body: String, headers: Map<String, String>): HttpReply {
+            posts += Triple(url, body, headers)
+            return routes[url] ?: HttpReply(404, "no route")
+        }
 
         override fun postJsonStreaming(
             url: String,
@@ -99,6 +103,8 @@ class MobileToolsTest {
         emitted: MutableList<Pair<String, JsonObject>> = mutableListOf(),
         conversationId: String = "c1",
         remoteSkills: RemoteSkills? = null,
+        desktopBaseUrl: String = "",
+        authToken: String? = null,
     ) = ToolContext(
         runId = "r1",
         conversationId = conversationId,
@@ -109,6 +115,8 @@ class MobileToolsTest {
         askGate = askGate,
         emit = { type, payload -> emitted += type to payload },
         remoteSkills = remoteSkills,
+        desktopBaseUrl = desktopBaseUrl,
+        authToken = authToken,
     )
 
     // --- R13：只宣称真实现了的 ---------------------------------------------
@@ -220,32 +228,49 @@ class MobileToolsTest {
     // --- 长期记忆 -----------------------------------------------------------
 
     @Test
-    fun `remember 落盘带日期前缀，重复内容不重复添加`() = runBlocking {
-        val tool = RememberTool()
-        val ctx = context()
-        val first = tool.invoke(buildJsonObject { put("text", "用户偏好赛博朋克") }, ctx)
-        assertTrue(first.ok)
+    fun `remember 写桌面长期记忆：带日期前缀与配对令牌`() = runBlocking {
+        val transport = FakeTransport(
+            mutableMapOf(
+                "http://desk/api/ai/memory/entries" to HttpReply(200, """{"entryCount":3}"""),
+            ),
+        )
+        val ctx = context(transport, desktopBaseUrl = "http://desk/", authToken = "token-1")
+        val out = RememberTool().invoke(buildJsonObject { put("text", "用户偏好赛博朋克") }, ctx)
+        assertTrue(out.content, out.ok)
         assertEquals(1, ctx.memoryWrites)
+        assertTrue("回执要说清共几条：${out.content}", out.content.contains("3 条"))
 
-        val again = tool.invoke(buildJsonObject { put("text", " 用户偏好赛博朋克 ") }, ctx)
-        assertTrue(again.ok)
-        assertEquals("又说了一遍不算新增（不占每轮额度）", 1, ctx.memoryWrites)
-
-        val lines = files.memoryFile.readText(Charsets.UTF_8).lines().filter { it.isNotBlank() }
-        assertEquals(1, lines.size)
-        assertTrue(lines.single().startsWith("- ["))
+        val (url, body, headers) = transport.posts.single()
+        assertEquals("http://desk/api/ai/memory/entries", url)
+        assertTrue("AI 记的要带日期前缀：$body", body.contains("] 用户偏好赛博朋克"))
+        assertEquals("token-1", headers["X-ComfyHub-Token"])
+        assertFalse("本机不再写第二份记忆", files.memoryFile.exists())
     }
 
     @Test
     fun `remember 到每轮上限就明确拒绝，并说明怎么办`() = runBlocking {
+        val transport = FakeTransport(
+            mutableMapOf(
+                "http://desk/api/ai/memory/entries" to HttpReply(200, """{"entryCount":1}"""),
+            ),
+        )
+        val ctx = context(transport, desktopBaseUrl = "http://desk", authToken = "t")
         val tool = RememberTool()
-        val ctx = context()
         ctx.memoryWritesLimit = 1
         assertTrue(tool.invoke(buildJsonObject { put("text", "第一条") }, ctx).ok)
         val out = tool.invoke(buildJsonObject { put("text", "第二条") }, ctx)
         assertFalse(out.ok)
         assertEquals("RATE_LIMITED", out.errorCode)
         assertTrue(out.content.contains("合并成一条"))
+    }
+
+    @Test
+    fun `remember 桌面不在线时如实失败，不假装记住`() = runBlocking {
+        val ctx = context() // 没有 desktopBaseUrl / token
+        val out = RememberTool().invoke(buildJsonObject { put("text", "记一条") }, ctx)
+        assertFalse(out.ok)
+        assertEquals("MEMORY_OFFLINE", out.errorCode)
+        assertEquals(0, ctx.memoryWrites)
     }
 
     @Test

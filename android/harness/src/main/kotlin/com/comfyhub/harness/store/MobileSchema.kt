@@ -244,6 +244,7 @@ object MobileSchema {
           id          INTEGER PRIMARY KEY AUTOINCREMENT,
           run_key     TEXT    NOT NULL,
           source      TEXT    NOT NULL DEFAULT 'ComfyUI',
+          submitted_by TEXT   NOT NULL DEFAULT 'ComfyUI',
           source_kind TEXT    NOT NULL DEFAULT 'ComfyUI',
           recipe_id   INTEGER NULL,
           prompt_id   INTEGER NULL REFERENCES prompts(id) ON DELETE SET NULL,

@@ -1,9 +1,13 @@
 package com.comfyhub.harness.tools
 
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.File
 import java.text.SimpleDateFormat
@@ -17,7 +21,7 @@ import java.util.Locale
  *
  * | 工具 | 状态 | 说明 |
  * | --- | --- | --- |
- * | `remember` | ✅ | 长期记忆是本地文件，两端各一份；上限与桌面同值，**超限报错不静默截断** |
+ * | `remember` | ✅ | 写**桌面**的 `memory.md`（系统提示与界面读的是同一份）；桌面不在线时**如实失败**，不再假装记住 |
  * | `list_skills` / `load_skill` | ✅ | skill 正文真源在磁盘（本地投放口），**刻意不缓存** |
  * | `ask_user_question` | ✅ | 走本端事件流；**先 open 再发事件**（R8） |
  * | `comfy_queue_submit` | ✅ | 只写本地 outbox，**绝不返回 mediaIds**（R11） |
@@ -151,32 +155,78 @@ class MemoryFile(private val file: File) {
     class MemoryFailure(val code: String, message: String) : RuntimeException(message)
 }
 
-/** `remember`：记一条长期记忆。 */
-class RememberTool(private val memory: MemoryFile? = null) : MobileTool {
+/**
+ * `remember`：记一条长期记忆。
+ *
+ * ## 为什么写**桌面**而不是本机文件（2026-11-15 修正）
+ *
+ * 手机上的系统提示由桌面 run-kit 下发，`kit.systemPrompt` 里那段记忆是桌面
+ * `memory::prompt()` 渲染的（`server-rs/src/ai/run_kit.rs`）；界面「长期记忆」也一直
+ * 读桌面的 `/api/ai/memory`。以前这个工具写的是手机本地 `<files>/ai/memory.md`，
+ * 结果三处各说各话：AI 说"记住了"，下一轮系统提示里根本没有它；用户去界面清理，
+ * 编辑的又是桌面那份。**一份真源在桌面**，这里就写到桌面。
+ *
+ * 桌面不在线时**如实失败**（`MEMORY_OFFLINE`），不再假装成功 —— 写了没人读的记忆
+ * 比"这次没记住"更糟。
+ */
+class RememberTool : MobileTool {
     override val name = "remember"
 
     override suspend fun invoke(args: JsonObject, ctx: ToolContext): ToolOutcome {
-        val store = memory ?: MemoryFile(ctx.files.memoryFile)
         val text = args.str("text") ?: args.str("content") ?: args.str("entry")
             ?: return ToolOutcome.failure("INVALID_ARGUMENT", "remember 需要 text 参数")
-        // 判重命中不算新增（与桌面同语义：不占每轮额度）
-        val isNew = !store.hasEntry(text)
-        if (isNew && ctx.memoryWrites >= ctx.memoryWritesLimit) {
+        if (ctx.memoryWrites >= ctx.memoryWritesLimit) {
             return ToolOutcome.failure(
                 "RATE_LIMITED",
                 "本次回复已经记了 ${ctx.memoryWrites} 条（上限 ${ctx.memoryWritesLimit} 条）；" +
                     "剩下的请合并成一条，或下一轮再记。",
             )
         }
-        return store.append(text).fold(
-            onSuccess = { content ->
-                if (isNew) ctx.memoryWrites++
-                ToolOutcome.success("已记住。当前长期记忆：\n$content")
-            },
-            onFailure = { e ->
-                val code = (e as? MemoryFile.MemoryFailure)?.code ?: "TOOL_INTERNAL_ERROR"
-                ToolOutcome.failure(code, e.message.orEmpty())
-            },
+        val base = ctx.desktopBaseUrl.trim().trimEnd('/')
+        if (base.isEmpty() || ctx.authToken.isNullOrBlank()) {
+            return ToolOutcome.failure(
+                "MEMORY_OFFLINE",
+                "长期记忆保存在电脑上；这台手机现在没连上电脑（没有配对地址或令牌），" +
+                    "这次没有记下。连上电脑后再记。",
+            )
+        }
+        // 手动入口不加日期前缀；AI 这条要加（与桌面 `memory::append` 同语义）。
+        val body = buildJsonObject {
+            put("content", "[${MemoryFile.today()}] ${text.trim()}")
+        }.toString()
+        val headers = buildMap {
+            put("Content-Type", "application/json")
+            ctx.authToken?.takeIf { it.isNotBlank() }?.let { put("X-ComfyHub-Token", it) }
+        }
+        val reply = runCatching {
+            ctx.transport.postJson("$base/api/ai/memory/entries", body, headers)
+        }.getOrElse { e ->
+            return ToolOutcome.failure(
+                "MEMORY_OFFLINE",
+                "记不了：连不上电脑上的长期记忆（${e.message ?: "网络不可达"}）。这次没有记下。",
+            )
+        }
+        if (!reply.ok) {
+            // 桌面错误信封：`error` = 稳定码（MEMORY_FULL / INVALID_ARGUMENT …），
+            // `detail` = 人话。两个都原样带回去，模型才能按码决定"让用户清理"还是"拆短"。
+            val envelope = runCatching {
+                Json.parseToJsonElement(reply.body).jsonObject
+            }.getOrNull()
+            val code = envelope?.get("error")?.jsonPrimitive?.contentOrNull
+                ?.takeIf { it.isNotBlank() } ?: "MEMORY_WRITE_FAILED"
+            val detail = envelope?.get("detail")?.jsonPrimitive?.contentOrNull
+                ?: reply.body.take(300)
+            return ToolOutcome.failure(
+                code,
+                "电脑拒绝了这条记忆（HTTP ${reply.status}）：$detail",
+            )
+        }
+        val count = runCatching {
+            Json.parseToJsonElement(reply.body).jsonObject["entryCount"]?.jsonPrimitive?.content
+        }.getOrNull()
+        ctx.memoryWrites++
+        return ToolOutcome.success(
+            "已记住（电脑上的长期记忆${count?.let { "共 $it 条" } ?: "已更新"}）。",
         )
     }
 }

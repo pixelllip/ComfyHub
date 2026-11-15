@@ -16,6 +16,8 @@ class RunStartRequest {
     this.modelId,
     this.api,
     this.baseUrl,
+    this.desktopBaseUrl,
+    this.token,
     this.credentialRef,
     this.headers = const {},
     this.query = const {},
@@ -37,7 +39,15 @@ class RunStartRequest {
 
   /// 手机本地 harness 专用：协议 / 端点 / 凭据引用（桌面那侧由后端自己查库）。
   final String? api;
+
+  /// Provider 的上游端点（OpenAI / Anthropic / …）。
   final String? baseUrl;
+
+  /// **桌面后端**地址（不是 Provider 端点）：长期记忆、附件等入站请求都打它。
+  final String? desktopBaseUrl;
+
+  /// 桌面配对令牌（写长期记忆要带；闸门打开后没有它一律 403）。
+  final String? token;
   final String? credentialRef;
 
   /// Provider 的额外请求头与查询参数（手机本地 harness 自己发上游请求，必须带上）。
@@ -637,6 +647,9 @@ class LocalHarnessRunEventSource implements RunEventSource, LocalSkillSource {
       'modelId': ?request.modelId,
       'api': ?request.api,
       'baseUrl': ?request.baseUrl,
+      // 桌面后端（与 provider 端点分开）：`remember` 要写那台桌面的 memory.md
+      'desktopBaseUrl': ?request.desktopBaseUrl,
+      'token': ?request.token,
       'credentialRef': ?request.credentialRef,
       // 额外请求参数：手机 harness 自己发上游请求，必须和桌面用同一份配置
       if (request.headers.isNotEmpty) 'headers': jsonEncode(request.headers),

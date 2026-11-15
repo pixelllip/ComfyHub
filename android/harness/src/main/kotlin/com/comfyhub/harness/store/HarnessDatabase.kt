@@ -83,6 +83,7 @@ class HarnessDatabase private constructor(val session: SqlSession) : AutoCloseab
             //   会逐列比对两端 —— 漏掉这里就是"手机镜像少两列"，而同步是整行覆盖的，
             //   少了列的表现是那条捕获记录在手机上少一块内容（不报错）。
             "capture_runs" to listOf(
+                "submitted_by" to "TEXT NOT NULL DEFAULT 'ComfyUI'",
                 "source_kind" to "TEXT NOT NULL DEFAULT 'ComfyUI'",
                 "recipe_id" to "INTEGER NULL",
             ),

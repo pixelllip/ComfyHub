@@ -159,6 +159,16 @@ class ToolContext(
      */
     val lookupSecret: (String?) -> SecretLookup = { SecretLookup.Missing },
     /**
+     * 桌面的**后端**地址（不是 Provider 的 baseURL）。
+     *
+     * 手机上的长期记忆真源在桌面（`<storage>\ai\memory.md`，界面与系统提示都读它）；
+     * `remember` 要写那里，不能用 `RunRequest.baseUrl`（那是 OpenAI / Anthropic 的端点）。
+     * 空 = 这台手机还没配对 / 没拿到地址，此时 `remember` 应如实报"连不上桌面"。
+     */
+    val desktopBaseUrl: String = "",
+    /** 桌面的配对令牌；没有它，闸门打开后的写请求一律 403。 */
+    val authToken: String? = null,
+    /**
      * 桌面上那份 skill（手机本地没有时去拿）。
      *
      * `null` = 这次 Run 不知道该连哪台桌面（没取过 run-kit / 没同步过）——
