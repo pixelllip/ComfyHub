@@ -811,5 +811,5 @@ SSE 新增事件：`reasoning.delta`、`tool.requested`、`tool.started`、`tool
   「AI 模型与凭据 → 模型能力目录」打开「允许实测校准」后可触发（默认关）：对每个 Provider
   最多 8 个推理模型，从最高档降档发 `reasoning_effort` 极小请求，把**网关实际接受**的档位写回
   （4xx 与思考参数无关时如实中止；`manual` 行绝不覆盖；只把 builtin 行升为 tested）。
-- **可见性**：设置页卡片 + `GET /api/ai/capabilities/status` + `comfyhub.ps1 doctor` 都报新鲜度。
+- **可见性**：设置页卡片 + `GET /api/ai/capabilities/status` 都报新鲜度。
   接口自述（DISCOVERED）永远优先 —— models.dev 只是"网关什么都没说"时的兜底。

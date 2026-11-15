@@ -65,7 +65,7 @@ DefaultHeaders → CallLogging → ContentNegotiation → Compression → Partia
 
 ### C2. 本机脚本与第三方客户端**一个头都不带**
 
-- 探活：`autorun-app.ps1:62`、`server.ps1:177`、`comfyhub.ps1:231` 都是裸 `Invoke-RestMethod .../api/health`。
+- 探活：`scripts\backend.ps1` 与三条 e2e 都是裸 `Invoke-RestMethod .../api/health`，不带任何头。
 - 三条 e2e（`e2e-capture-test.ps1:55-64`、`e2e-submit-test.ps1:79-84`、`e2e-ai-tools-test.ps1:136-145`）
   的 `Invoke-Api` 只设 `Content-Type`；SSE 客户端只设 `Accept`（`e2e-ai-tools-test.ps1:188`）。
 
@@ -181,7 +181,7 @@ t = base64url(HMAC-SHA256(secret = 令牌, msg = "<path>|<exp>"))     e = <exp>�
 启动日志把 `Application.kt:305-310` 的 warn 改成明确的"已监听 0.0.0.0，但未启用配对令牌 → 非回环请求会被拒绝"。
 
 **代价**：现在有人靠 `COMFYHUB_ALLOW_REMOTE=1` 裸用（例如临时用手机浏览器看画廊）会**变红**——
-这正是要发生的事；文档与 doctor 都要给出"那就去设置里开令牌"的一步指引。
+这正是要发生的事；文档与界面都要给出"那就去设置里开令牌"的一步指引。
 
 ### D8. CORS 白名单要加 `X-ComfyHub-Token`
 
@@ -296,7 +296,6 @@ t = base64url(HMAC-SHA256(secret = 令牌, msg = "<path>|<exp>"))     e = <exp>�
 | JVM 单测 | `AuthStoreTest`：坏 JSON 回落 `enabled=false` 不抛；轮换后旧令牌不再匹配 | 配置损坏不能让服务起不来（承 `NsfwConfig` 纪律） |
 | e2e | `scripts/e2e-pair-test.ps1`：① 不带令牌的非回环请求 401；② 带令牌 200；③ 回环不带令牌 200；④ 轮换后旧令牌 401、新令牌 200；⑤ 关闭后非回环 403 | **非回环怎么在本机造**：`COMFYHUB_ALLOW_REMOTE=1` 绑 `0.0.0.0`，然后打**本机网卡 IP**（不是 `127.0.0.1`）→ 源地址就是网卡 IP，走非回环分支。这是本机能实测的手法 |
 | 反向回归 | 三条既有 e2e（capture / submit / ai-tools）**不带任何头**，必须在"令牌默认关闭"下**全绿** | 它们就是 C2 的化身；一红说明默认行为变了 |
-| doctor | 报一行"入站鉴权：关闭 / 已启用（回环豁免开）/ 监听 0.0.0.0 但未启用 → 非回环会被拒" | 用户"开了远程却没开令牌"的现场，一眼可见 |
 
 ---
 
@@ -306,7 +305,7 @@ t = base64url(HMAC-SHA256(secret = 令牌, msg = "<path>|<exp>"))     e = <exp>�
 | --- | --- | --- | --- |
 | RSK-A | **端口转发伪装回环**，绕过令牌 | `netsh portproxy` / `adb reverse` / 同机反代 | 提供 `COMFYHUB_AUTH_LOOPBACK_EXEMPT=0`；文档写明；P2 可考虑对回环请求也要求"本机进程凭据" |
 | RSK-B | 签名/令牌进日志、URL 历史、外部程序命令行 | CallLogging 会记 path（`Application.kt:316`）；`?t=` 进 URL | P1 先给 CallLogging 打码；签名 TTL 5 分钟；长期令牌永不进 URL（D5） |
-| RSK-C | 用户绑 `0.0.0.0` 却忘开令牌 → 裸奔 | 今天就是这样 | D7 默认拒绝 + doctor 明确报 |
+| RSK-C | 用户绑 `0.0.0.0` 却忘开令牌 → 裸奔 | 今天就是这样 | D7 默认拒绝 + 启动日志与界面明确报 |
 | RSK-D | 令牌明文落库 | D3 的取舍 | 只回给可信请求（D4）；界面分段显示；文档写明它**不是**上游密钥 |
 | RSK-E | 轮换后手机突然全断 | 无宽限期 | 轮换按钮旁写明"手机上要重新填"；P2 若要做宽限期，就要引入"上一把令牌 + 过期时间" |
 | RSK-F | 令牌经 HTTP 明文传输（局域网内可被嗅探） | 后端是纯 HTTP，没有 TLS | 局域网内可接受（与用户家 Wi-Fi 的信任级别一致）；**公网暴露明确不做**（README `:1188-1190` 的立场不变），真要做就得先有 TLS |
@@ -326,9 +325,9 @@ t = base64url(HMAC-SHA256(secret = 令牌, msg = "<path>|<exp>"))     e = <exp>�
 
 ## 11. 验收判据（DoD）
 
-1. 令牌关闭时：桌面 App、三条 e2e、`comfyhub.ps1 doctor`、探活脚本 **行为与今天逐字一致**（无一处需要改）。
+1. 令牌关闭时：桌面 App、三条 e2e、探活脚本 **行为与今天逐字一致**（无一处需要改）。
 2. 令牌开启 + `COMFYHUB_ALLOW_REMOTE=1`：从本机网卡 IP 打 → 无令牌 `401`，带令牌 `200`；从 `127.0.0.1` 打 → `200`。
-3. 关闭令牌但绑 `0.0.0.0`：非回环 `403`，且启动日志/doctor 都说明原因。
+3. 关闭令牌但绑 `0.0.0.0`：非回环 `403`，且启动日志与界面都说明原因。
 4. `POST /api/auth/rotate` 之后：旧令牌 `401`、新令牌 `200`。
 5. `GET /api/auth` 在**非回环且未带令牌**时不回明文令牌。
 6. `flutter analyze` + `flutter test` 全绿（设置页新卡片不能碰 `test/localization_test.dart` 盯的 `locale`/delegate/落地页）。

@@ -95,7 +95,8 @@
 
 `pwsh` 的映像在工作区外，脚本本身不受限；它们做的是**替用户把关**：
 
-* `comfyhub.ps1 doctor` 读 `.run\confinement.json`（带 pid，换后端就重新判）并打印修法；
+* 受限时怎么看见：后端启动自查写 `.run\confinement.json`（带 pid），界面顶部常驻横幅，
+  `GET /api/system/confinement` 把判据与修法一起回（`remedy`）；
 * `pack-release.ps1 -OutDir` 默认写到工作区外 —— **别把默认改回 `build\`**（那等于把发布包
   放回工作区内，装了也照样受限）；
 * `backend.ps1` 的 `Resolve-RustExe` 优先认 `COMFYHUB_SERVER_EXE`：源码树布局下三个默认候选
@@ -118,9 +119,7 @@
 ## 5. 复现与自检
 
 ```powershell
-# 现在这个后端受不受限？（doctor 会读后端自己留的证，带 pid 比对）
-pwsh -File scripts\comfyhub.ps1 doctor
-# 直接问后端（带判据）
+# 现在这个后端受不受限？（直接问后端，判据与修法一起回）
 Invoke-RestMethod http://127.0.0.1:<端口>/api/system/confinement
 
 # 想自己量一遍机制（诊断用例，默认 --ignore）
@@ -162,8 +161,6 @@ pwsh -File scripts\e2e-image-edit-test.ps1 -TwoStage -BgColor green -PlaceX 0.5 
 
 **还剩（留给下一次）**
 
-* `comfyhub.ps1 up` 目前是**事后**由 `doctor` 报出受限；可以在起后端之前就判一次映像位置并提示，
-  省得用户等界面横幅。
 * 横幅只在 `HomeShell` 挂载时问一次；重起后端解除了，要回到设置页点一次「保存并测试连接」
   才会刷新（可考虑挂到 `BackendLauncher` 的重启回调上）。
 * 移动端 harness（Android）还没接这个端点；真机提交走 `comfy_queue_submit`，暂不受影响。

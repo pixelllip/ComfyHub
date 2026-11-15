@@ -198,8 +198,8 @@ D:\dist\ComfyHub\ComfyHub.exe
 | `train-engine.ps1` | 可选能力：本地 LoRA 训练引擎（探测器 / 起停守护进程与自有 WebUI / 打开界面）。见 [docs/training-engine.md](docs/training-engine.md) |
 | `video-poster.ps1` | 给视频产物取封面 / 预览帧（可选能力） |
 | `gen-builtin-catalog.ps1` | 重新生成内置模型目录的冻结副本 |
-| `build-apk.ps1` | 打 Android 包（只出 arm64-v8a） |
-| `e2e-*.ps1` | 端到端自测（都不出网）：`ai-tools` 111 项、`capture`、`submit`、`image-edit`、`inpaint`、`pair`、`recipe`、`credential` |
+| `build-apk.ps1` | 打 Android 包（只出 arm64-v8a）；加 `-Install` 编完直接 `adb install -r` 到接上的手机 |
+| `e2e-*.ps1` | 端到端自测（都不出网）：`ai-tools` 111 项、`capture`、`submit`、`image-edit`、`pair`、`recipe` |
 
 ## 8. 捕获与接口
 
