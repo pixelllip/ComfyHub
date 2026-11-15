@@ -210,6 +210,25 @@ class MediaCache {
     }
   }
 
+  /// 缓存文件的**同步**查询：命中返回磁盘文件，否则 `null`。
+  ///
+  /// 只查内存索引（目录已解析过、且这一条被 [cached] 命中 / 下载过），
+  /// 不做同步磁盘 IO。缩略图第一帧因此可以直接画磁盘图，不必先画网络图、
+  /// 等异步结果回来再换成 `Image.file` —— 后者会让格子先空白或闪一下，
+  /// 手机上换页 / 重进画廊时最明显。
+  ///
+  /// 索引还没建立（冷启动第一次）、目录还没解析时返回 `null`，
+  /// 调用方照常走异步 [cached]，不会因此漏图。
+  File? cachedSync(int mediaId, {required bool thumb}) {
+    if (!enabled) return null;
+    final dirPath = _dirPath;
+    if (dirPath == null) return null;
+    final name = _nameFor(mediaId, thumb: thumb);
+    final entry = _index[name];
+    if (entry == null || entry.size <= 0) return null;
+    return File('$dirPath/$name');
+  }
+
   /// 确保有缓存；没有就下载。失败返回 `null`，**绝不抛到界面**。
   ///
   /// [url] 可以是相对路径（`ApiClient.absolute` 会补 baseUrl）。

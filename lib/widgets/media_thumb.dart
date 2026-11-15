@@ -359,10 +359,13 @@ class MediaThumb extends StatelessWidget {
   }
 }
 
-/// 缩略图：**先显示网络图，缓存下载完成后换成磁盘图**。
+/// 缩略图：**有磁盘缓存时第一帧就用磁盘图**，没有才走网络。
 ///
-/// 这样"看过的格子"在桌面离线时仍然有图，而首次滑动不会为了等缓存而空着。
-/// 缓存失败不改变界面（继续使用网络图），也不显示错误提示。
+/// "看过的格子"在桌面离线时仍然有图；网络图只用于还没缓存过的格子。
+///
+/// ⚠ **网络图加载完成后不切换成磁盘图**：同一个格子中途换 provider 会让它先
+/// 空白一帧（新 provider 要重新解码），手机上换页 / 重进画廊时每张图闪一下。
+/// 下一次创建这个格子时由 [MediaCache.cachedSync] 直接命中磁盘，不经过网络。
 class CachedThumbImage extends StatefulWidget {
   const CachedThumbImage({
     super.key,
@@ -373,6 +376,7 @@ class CachedThumbImage extends StatefulWidget {
     required this.theme,
     required this.loading,
     required this.failed,
+    this.cache,
   });
 
   final int mediaId;
@@ -383,16 +387,27 @@ class CachedThumbImage extends StatefulWidget {
   final Widget Function() loading;
   final Widget Function() failed;
 
+  /// 仅供测试注入；生产为 `null` = [MediaCache.instance]。
+  final MediaCache? cache;
+
   @override
   State<CachedThumbImage> createState() => CachedThumbImageState();
 }
 
 class CachedThumbImageState extends State<CachedThumbImage> {
+  late final MediaCache _cache = widget.cache ?? MediaCache.instance;
   File? _file;
+
+  /// 网络图已经真的画出来了（不是占位图）。
+  ///
+  /// 异步查到磁盘文件时用它判断"现在换 provider 会不会闪"：已经画出来的网络图
+  /// 不换；还没画出来（离线 / 慢网）才换成磁盘图，此时切换看不出闪烁。
+  bool _networkReady = false;
 
   @override
   void initState() {
     super.initState();
+    _file = _cache.cachedSync(widget.mediaId, thumb: true);
     _resolve();
   }
 
@@ -400,29 +415,37 @@ class CachedThumbImageState extends State<CachedThumbImage> {
   void didUpdateWidget(covariant CachedThumbImage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.mediaId != widget.mediaId || oldWidget.url != widget.url) {
-      _file = null;
+      _networkReady = false;
+      _file = _cache.cachedSync(widget.mediaId, thumb: true);
       _resolve();
     }
   }
 
   Future<void> _resolve() async {
-    if (!MediaCache.instance.enabled) return;
-    final cached = await MediaCache.instance.cached(
-      widget.mediaId,
-      thumb: true,
-    );
+    if (!_cache.enabled) return;
+    // 即使 `cachedSync` 已经命中，也要走一次 `cached`：它负责把这条缓存的
+    // 访问时间推到现在（LRU 的唯一依据），否则常看的图反而先被淘汰。
+    final cached = await _cache.cached(widget.mediaId, thumb: true);
     if (!mounted) return;
+    final hadFile = _file != null;
     if (cached != null) {
-      setState(() => _file = cached);
+      // 网络图已经显示出来：保持不动，避免换 provider 闪一帧。
+      // 网络没出来（离线 / 慢网）：切到磁盘图，用户看到的是"终于出图"。
+      if (!hadFile && !_networkReady) setState(() => _file = cached);
       return;
     }
-    final file = await MediaCache.instance.ensure(
+    if (hadFile) {
+      // 索引里还在、磁盘上已经被删掉了（外部清理）：退回网络图。
+      setState(() => _file = null);
+    }
+    // 还没缓存：先落盘，下一次创建这个格子时 cachedSync 会直接命中。
+    // **不**在这里 setState 换成磁盘图：当前这一格继续显示网络图。
+    await _cache.ensure(
       widget.mediaId,
       url: widget.url,
       thumb: true,
       api: widget.api,
     );
-    if (mounted && file != null) setState(() => _file = file);
   }
 
   @override
@@ -442,8 +465,13 @@ class CachedThumbImageState extends State<CachedThumbImage> {
       fit: BoxFit.cover,
       filterQuality: FilterQuality.low,
       cacheWidth: widget.cacheWidth,
-      loadingBuilder: (context, child, progress) =>
-          progress == null ? child : widget.loading(),
+      loadingBuilder: (context, child, progress) {
+        if (progress == null) {
+          _networkReady = true;
+          return child;
+        }
+        return widget.loading();
+      },
       errorBuilder: (context, error, stack) => widget.failed(),
     );
   }

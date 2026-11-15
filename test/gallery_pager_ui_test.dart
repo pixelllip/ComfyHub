@@ -11,6 +11,7 @@ import 'package:viewer/core/api_client.dart';
 import 'package:viewer/core/settings_store.dart';
 import 'package:viewer/pages/gallery_page.dart';
 import 'package:viewer/state/library_store.dart';
+import 'package:viewer/widgets/media_thumb.dart';
 
 MockClient _client({int total = 60}) {
   return MockClient((request) async {
@@ -121,5 +122,54 @@ void main() {
     await tester.tap(find.byTooltip('下一页'));
     await tester.pumpAndSettle();
     expect(find.text('第 2 / 3 页'), findsOneWidget);
+  });
+
+  testWidgets('手机画廊换页：目标页的格子与缩略图提前建好，翻页不重建', (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final store = await _store();
+    addTearDown(store.dispose);
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<LibraryStore>.value(value: store),
+          ChangeNotifierProvider<SettingsStore>.value(value: store.settings),
+        ],
+        child: const MaterialApp(home: GalleryPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 邻页（第 2 页，id 25 起）此时是 Offstage，但格子应该已经建好：
+    // 翻页那一帧只移动图层，不重新建图 / 重新加载缩略图。
+    final targetThumb = find.byWidgetPredicate(
+      (w) => w is MediaThumb && w.media.id == 25,
+      skipOffstage: false,
+    );
+    expect(targetThumb, findsOneWidget, reason: '邻页要提前建好，否则翻页时才加载会闪');
+    final targetImage = find.byWidgetPredicate(
+      (w) => w is CachedThumbImage && w.mediaId == 25,
+      skipOffstage: false,
+    );
+    expect(targetImage, findsOneWidget, reason: '邻页的缩略图控件也要提前在树里');
+    final before = tester.state<CachedThumbImageState>(targetImage);
+
+    await tester.tap(find.byTooltip('下一页'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('第 2 / 3 页'), findsOneWidget);
+    final after = tester.state<CachedThumbImageState>(
+      find.byWidgetPredicate(
+        (w) => w is CachedThumbImage && w.mediaId == 25,
+        skipOffstage: false,
+      ),
+    );
+    expect(
+      identical(after, before),
+      isTrue,
+      reason: '翻页不许重建目标页的格子（重建 = 缩略图重新走一遍加载，表现为闪烁）',
+    );
   });
 }
