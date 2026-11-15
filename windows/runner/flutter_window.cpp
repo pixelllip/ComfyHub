@@ -4,6 +4,7 @@
 
 #include "clipboard_channel.h"
 #include "file_drop_channel.h"
+#include "notification_channel.h"
 #include "flutter/generated_plugin_registrant.h"
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
@@ -35,6 +36,10 @@ bool FlutterWindow::OnCreate() {
   // 拖入的文件会因 Dart 侧没有接收者而丢失（见 file_drop_channel.h）。
   FileDropChannel::instance().Register(flutter_controller_->engine()->messenger(),
                                        GetHandle());
+  // AI 答完 / 失败的系统提醒（`comfyhub/notifications`）。
+  // 挂在主窗口上：点气泡时能把窗口叫回前台，定时器也由同一窗口消息驱动。
+  RegisterNotificationChannel(flutter_controller_->engine()->messenger(),
+                              GetHandle());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -53,6 +58,8 @@ void FlutterWindow::OnDestroy() {
   // 窗口要没了：撤销拖放接受（用 Register 时记下的 hwnd —— 走到这里时
   // `Win32Window::window_handle_` 可能已经置空了，见 file_drop_channel.h）。
   FileDropChannel::instance().Revoke();
+  // 通知区域的临时图标也要撤掉，否则会留到下次登录。
+  RemoveNotificationIcon();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -72,6 +79,11 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     if (result) {
       return *result;
     }
+  }
+
+  // 通知气泡的点击 / 自动收尾定时器（见 notification_channel.h）。
+  if (HandleNotificationMessage(hwnd, message, wparam, lparam)) {
+    return 0;
   }
 
   switch (message) {

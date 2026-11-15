@@ -64,10 +64,10 @@ class PromptsPage extends StatefulWidget {
   const PromptsPage({super.key, this.onSendToWorkspace, this.cardsApi});
 
   @override
-  State<PromptsPage> createState() => _PromptsPageState();
+  State<PromptsPage> createState() => PromptsPageState();
 }
 
-class _PromptsPageState extends State<PromptsPage>
+class PromptsPageState extends State<PromptsPage>
     with SingleTickerProviderStateMixin {
   final _searchController = TextEditingController();
 
@@ -124,6 +124,13 @@ class _PromptsPageState extends State<PromptsPage>
       _cardViews[_section.cardKind]?.currentState?.reload();
     }
   }
+
+  /// 进入预设主页时刷新一次（`HomeShell` 切到这一页时调用）。
+  ///
+  /// 页面在 `IndexedStack` 里**常驻**，切页不会重建、也就不会重新拉数据；
+  /// 不补这一下，从 AI 工作台生成 / 删除预设后切回来看到的还是旧列表。
+  /// 只刷新**当前页签**：卡片页签各自有自己的加载与错误状态，未打开的不必白拉。
+  void refreshOnEnter() => _refreshCurrent();
 
   void _exitSelection() {
     setState(() {

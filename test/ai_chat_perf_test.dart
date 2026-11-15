@@ -45,11 +45,15 @@ http.StreamedResponse _jsonResponse(Object? body) => http.StreamedResponse(
 
 /// 假后端的状态与 JSON 路由（SSE 那一路由两个 client 各自处理）。
 class _Fake {
-  _Fake({this.text = '段0，'});
+  _Fake({this.text = '段0，', this.uniqueRunIds = false});
 
   /// 助手消息的完整正文（`message.completed` / 历史消息都用它）。
   final String text;
   int runCount = 0;
+
+  /// 多轮用例要"每轮一条不同的助手消息 id"（否则乐观插入会出现重复 key）。
+  /// 默认 false：其余用例的 SSE 都写死了 `a1`。
+  final bool uniqueRunIds;
 
   /// 权限档（用例需验证"生成中切换档位"）：默认 `ask`。
   String permissionMode = 'ask';
@@ -162,8 +166,8 @@ class _Fake {
       runCount++;
       return {
         'runId': 'r$runCount',
-        'assistantMessageId': 'a1',
-        'userMessageId': 'u1',
+        'assistantMessageId': uniqueRunIds ? 'a$runCount' : 'a1',
+        'userMessageId': uniqueRunIds ? 'u$runCount' : 'u1',
       };
     }
     if (RegExp(r'^/api/ai/conversations/[^/]+/messages$').hasMatch(path)) {
@@ -628,6 +632,121 @@ void main() {
       ),
     );
     unawaited(events.close());
+    await tester.pumpAndSettle();
+  });
+
+  // 现象："触发新对话之后，视口停在上一轮对话的尾部。"
+  //
+  // 根因是**滚动的时机**：点发送时就把视口滚到当时的 `maxScrollExtent`，而那一刻
+  // 新的提问 / 回答气泡还没插进树里 —— 滚到的其实是上一轮的末尾。随后新气泡出现，
+  // 之前那次滚动动画还在跑，`_onScroll` 把"贴底"判成 false，跟随也就停了。
+  //
+  // 现在：发送时只记"等新气泡"，等消息条数真的变多、完成布局之后才滚。
+  testWidgets('发送新提问：先出现新气泡，再滚到新气泡底部（不再停在上一轮末尾）', (tester) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    // 每轮一条独立的 SSE（第一轮要收尾，才轮到第二轮发送）+ 独立的助手消息 id。
+    final controllers = <StreamController<List<int>>>[];
+    final fake = _Fake(text: _lines(1, 120), uniqueRunIds: true);
+    final client = MockClient.streaming((request, _) async {
+      final path = request.url.path;
+      if (_isSsePath(path)) {
+        final events = StreamController<List<int>>();
+        controllers.add(events);
+        return http.StreamedResponse(
+          events.stream,
+          200,
+          headers: {'content-type': 'text/event-stream; charset=utf-8'},
+        );
+      }
+      return _jsonResponse(
+        fake.body(request.method, path, requestBody: _requestBody(request)),
+      );
+    });
+
+    await tester.pumpWidget(await _homePage(client));
+    await tester.pumpAndSettle();
+
+    // 第一轮：喂一条够长的回复，把列表撑到可滚并贴底。
+    await tester.enterText(find.byType(TextField).first, '第一轮');
+    await tester.tap(find.text('发送'));
+    await tester.pump();
+    await tester.pump();
+    expect(controllers, hasLength(1), reason: '第一轮要真的把 SSE 订阅起来');
+    controllers.first.add(
+      utf8.encode(
+        _sse(1, 'run.started', '{"runId":"r1"}') +
+            _sse(
+              2,
+              'text.delta',
+              jsonEncode({'messageId': 'a1', 'text': _lines(1, 120)}),
+            ) +
+            _sse(
+              3,
+              'message.completed',
+              jsonEncode({
+                'messageId': 'a1',
+                'text': _lines(1, 120),
+                'steps': 0,
+              }),
+            ) +
+            _sse(4, 'run.completed', '{"runId":"r1"}'),
+      ),
+    );
+    await controllers.first.close();
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+
+    final position = tester
+        .state<ScrollableState>(
+          find.descendant(
+            of: find.byKey(const Key('ai-message-list')),
+            matching: find.byType(Scrollable),
+          ),
+        )
+        .position;
+    position.jumpTo(position.maxScrollExtent);
+    await tester.pump();
+    final oldMax = position.maxScrollExtent;
+    expect(position.pixels, closeTo(oldMax, 1.5), reason: '第一轮结束时是贴底的');
+
+    // 第二轮：发送后只让"新气泡插入"发生，然后走完贴底动画。
+    await tester.enterText(find.byType(TextField).first, '第二轮');
+    await tester.tap(find.text('发送'));
+    await tester.pump();
+    await tester.pump();
+    expect(controllers, hasLength(2), reason: '第二轮也要有自己的 SSE 流');
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+
+    expect(
+      position.pixels,
+      greaterThan(oldMax + 10),
+      reason: '视口必须越过上一轮末尾（修复前就停在 oldMax）',
+    );
+    expect(
+      position.pixels,
+      closeTo(position.maxScrollExtent, 1.5),
+      reason: '新提问 / 新回答气泡出现之后，要停在最新内容下方',
+    );
+    expect(find.text('第二轮'), findsOneWidget);
+
+    // 收尾：把第二轮正常结束掉，别留下未完成的流。
+    controllers.last.add(
+      utf8.encode(
+        _sse(
+              10,
+              'message.completed',
+              jsonEncode({'messageId': 'a2', 'text': '第二轮的回复', 'steps': 0}),
+            ) +
+            _sse(11, 'run.completed', '{"runId":"r2"}'),
+      ),
+    );
+    await controllers.last.close();
     await tester.pumpAndSettle();
   });
 

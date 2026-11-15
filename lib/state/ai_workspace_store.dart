@@ -16,6 +16,28 @@ import '../core/workflow_blueprint.dart';
 import '../models/ai_models.dart';
 import '../models/models.dart' show ComfyWorkflowList;
 
+/// 一条「AI 回复结束」通知的内容。
+///
+/// Store 只负责**组装**它（标题用触发的那条会话名，摘要用这一轮的正文 / 错误），
+/// 发不发、发到哪个平台由界面层决定（见 `core/system_notifications.dart`）。
+/// 这样单元测试可以直接断言"该发什么"，不需要真的碰系统通道。
+class AiReplyNotice {
+  const AiReplyNotice({
+    required this.conversationTitle,
+    required this.body,
+    required this.failed,
+  });
+
+  /// 触发这次回复的会话标题（通知主标题）。
+  final String conversationTitle;
+
+  /// 通知摘要（成功 = 回复的第一句，失败 = 原因）。
+  final String body;
+
+  /// true = 这一轮没答成功。
+  final bool failed;
+}
+
 /// AI 工作台状态。
 ///
 /// 单独一个 Store，**不塞进 LibraryStore**：画廊 / 提示词的刷新不应该让聊天页整体 rebuild。
@@ -28,6 +50,7 @@ class AiWorkspaceStore extends ChangeNotifier {
   /// [authApiFactory] 仅供测试注入（`syncCredentialsFromDesktop` 用的那个客户端）；
   /// [backendReady] **冷启动闸门**：等本地服务有个结论再发第一批请求
   /// （`BackendLauncher.settled`；不注入 = 不等）。
+  /// [notifyReply] 一轮答复结束（成功 / 失败）时的通知出口；不注入 = 只组装不发。
   AiWorkspaceStore({
     this.baseUrlProvider,
     AiApiClient? api,
@@ -37,6 +60,7 @@ class AiWorkspaceStore extends ChangeNotifier {
     ProviderStore? providers,
     InboundAuthApi Function(String baseUrl)? authApiFactory,
     this.backendReady,
+    this.notifyReply,
   }) : _injected = api,
        _injectedPrefs = prefs,
        _injectedSource = source,
@@ -50,6 +74,11 @@ class AiWorkspaceStore extends ChangeNotifier {
   ///
   /// 不注入 = 不等（测试与手机那几条路本来就不需要）。
   final Future<void> Function()? backendReady;
+
+  /// 一轮答复结束后的通知出口（见 [AiReplyNotice]）。
+  ///
+  /// **只在一轮真的结束（成功 / 失败）时调用**：用户主动停止不算失败，不发通知。
+  final void Function(AiReplyNotice notice)? notifyReply;
 
   /// 页面在**打后端的初始化动作**之前先 `await` 它（转发 [backendReady]）。
   ///
@@ -483,6 +512,11 @@ class AiWorkspaceStore extends ChangeNotifier {
   /// 正在执行的 Run（用于"停止"按钮，AIH-022）。
   String? _activeRunId;
   bool get running => _activeRunId != null;
+
+  /// 用户点了「停止」。取消**不是**失败：收尾时据此跳过失败通知。
+  ///
+  /// 每次发起新一轮时清零（`sendMessage` / `retry`），`_consumeRun` 收尾时消费掉。
+  bool _stopRequested = false;
 
   /// **正在流式生成的那条助手消息**：
   /// 「AI 正在生成」的转圈动画要画在**它自己那个气泡的底部**，而不是页脚浮层。
@@ -1932,7 +1966,9 @@ class AiWorkspaceStore extends ChangeNotifier {
   Duration get _pullDelay {
     final factor = 1 << _pullFailures.clamp(0, 4);
     final ms = _kPullInterval.inMilliseconds * factor;
-    return Duration(milliseconds: ms.clamp(_kPullInterval.inMilliseconds, 300000));
+    return Duration(
+      milliseconds: ms.clamp(_kPullInterval.inMilliseconds, 300000),
+    );
   }
 
   /// 周期拉取的前置：手机 + 已配对（地址与令牌都在）。
@@ -1982,6 +2018,12 @@ class AiWorkspaceStore extends ChangeNotifier {
 
   /// 上行的如实说明（推成功 / 还有几条没上去 / 为什么没上去）。
   String? pushNotice;
+
+  /// 连续几次从桌面拉取都失败 → 界面上给一句"桌面暂时连不上"。
+  ///
+  /// 手机离线是常态，**不拦发送**；这条只解释"为什么回执还没来"，
+  /// 并让用户知道消息仍在本地队列里。连续失败两次才亮，避免一次抖动就报警。
+  bool get desktopUnreachable => _source.isLocal && _pullFailures >= 2;
 
   /// **从桌面取密钥**（`GET /api/ai/credentials?refs=…`，`docs/pairing-design.md` §11.2）。
   ///
@@ -2742,6 +2784,8 @@ class AiWorkspaceStore extends ChangeNotifier {
     sending = true;
     error = null;
     notice = null;
+    // 新一轮开始：上一次的「停止」不能影响这一轮的通知判断
+    _stopRequested = false;
 
     try {
       if (conversation == null) {
@@ -2865,10 +2909,12 @@ class AiWorkspaceStore extends ChangeNotifier {
       error = '启动失败，${e.message}';
       sending = false;
       notifyListeners();
+      _notifyReplyFailure(conversation?.id, error!);
     } catch (e) {
       error = '发送失败，$e';
       sending = false;
       notifyListeners();
+      _notifyReplyFailure(conversation?.id, error!);
     }
   }
 
@@ -2878,6 +2924,10 @@ class AiWorkspaceStore extends ChangeNotifier {
     String conversationId,
   ) async {
     var streamed = '';
+    // 这一轮的终态：成功 / 失败 / 用户停止。收尾时据此决定要不要发通知。
+    var completed = false;
+    var cancelled = false;
+    var failure = '';
     // 这一条助手消息的实时思考 / 工具调用（气泡边流边渲染）
     _liveReasoning.remove(assistantMessageId);
     _liveSegments.remove(assistantMessageId);
@@ -3089,6 +3139,7 @@ class AiWorkspaceStore extends ChangeNotifier {
             );
             _notifyNow();
           case 'message.completed':
+            completed = true;
             streamed = event.text ?? streamed;
             // parts 是**权威的有序块**（正文 / 思考 / 工具调用 / 工具结果交错）；
             // 老后端不给 parts 时退回实时累积，二者取其一，不混用。
@@ -3117,8 +3168,10 @@ class AiWorkspaceStore extends ChangeNotifier {
               text: streamed,
               status: 'failed',
             );
-            error = '[${event.code ?? 'ERROR'}] ${event.message ?? '运行失败'}';
+            failure = event.message ?? '运行失败';
+            error = '[${event.code ?? 'ERROR'}] $failure';
           case 'run.cancelled':
+            cancelled = true;
             _replaceMessage(
               assistantMessageId,
               text: streamed,
@@ -3149,12 +3202,27 @@ class AiWorkspaceStore extends ChangeNotifier {
       }
     } catch (e) {
       error = '事件流中断，$e';
+      if (failure.isEmpty) failure = '事件流中断，$e';
     } finally {
       _activeRunId = null;
       sending = false;
       // 与服务端对齐一次（seq、状态、usage 都以库为准）
       await _reloadMessages(conversationId);
       conversations = await _safeListConversations();
+      // 通知要在"对齐会话列表之后、推拉同步之前"发：标题可能刚被后端自动生成，
+      // 而手机离线时的上行 / 下行可能拖好几秒，不能把提醒拖到那时候。
+      final wasStopped = cancelled || _stopRequested;
+      _stopRequested = false;
+      if (!wasStopped) {
+        if (completed && failure.isEmpty) {
+          _notifyReplySuccess(conversationId, streamed);
+        } else {
+          _notifyReplyFailure(
+            conversationId,
+            failure.isEmpty ? '这一轮没有收到完成信号，结果可能不完整。' : failure,
+          );
+        }
+      }
       // 这一刻库里已经是权威（正文 / parts 都落库了）：内存里那份"正在长"的正文功成身退。
       // ⚠ 必须在 _reloadMessages **之后**清 —— 对齐时还要靠它兜"库里没落全"的底。
       _liveText.remove(assistantMessageId);
@@ -3169,10 +3237,85 @@ class AiWorkspaceStore extends ChangeNotifier {
     }
   }
 
+  /// 这一轮答完了：通知摘要取**回复的第一句**（去掉 Markdown 记号、折叠空白）。
+  ///
+  /// 为什么不直接把整段正文塞进去：系统通知的可视区域只有一两行，整段正文会被
+  /// 截成一句没头没尾的话；取开头一句足够判断"这是不是我要等的那条"，
+  /// 想知道全文点开 App 就行。
+  void _notifyReplySuccess(String conversationId, String reply) {
+    final notify = notifyReply;
+    if (notify == null) return;
+    final preview = _plainReplyPreview(reply);
+    notify(
+      AiReplyNotice(
+        conversationTitle: _conversationTitleOf(conversationId),
+        body: preview.isEmpty ? '已答完，点开查看回复。' : '已答完：$preview',
+        failed: false,
+      ),
+    );
+  }
+
+  /// 这一轮没答成功（启动失败 / 运行失败 / 流中断）。
+  ///
+  /// **用户主动停止不走这里**：停止是用户的决定，不是"失败"，再弹一条只会像报错。
+  void _notifyReplyFailure(String? conversationId, String reason) {
+    final notify = notifyReply;
+    if (notify == null) return;
+    notify(
+      AiReplyNotice(
+        conversationTitle: conversationId == null
+            ? 'AI 工作台'
+            : _conversationTitleOf(conversationId),
+        body: '没答成功：${_plainReplyPreview(reason, maxRunes: 80)}',
+        failed: true,
+      ),
+    );
+  }
+
+  /// 会话标题：先看当前会话，再从会话列表里找；都找不到才回退到「AI 工作台」。
+  ///
+  /// 不能只读 `conversation`：用户可能在等回复时切到别的会话，通知的标题仍应是
+  /// **触发这次回复的那条会话**。
+  String _conversationTitleOf(String id) {
+    final current = conversation;
+    if (current != null && current.id == id) {
+      final title = current.title.trim();
+      if (title.isNotEmpty) return title;
+    }
+    for (final c in conversations) {
+      if (c.id != id) continue;
+      final title = c.title.trim();
+      if (title.isNotEmpty) return title;
+    }
+    return 'AI 工作台';
+  }
+
+  /// 把一段 Markdown / 错误文本压成一行可读摘要（不改变原文语义）。
+  ///
+  /// 只去掉**纯排版记号**：代码围栏、图片、链接目标、标题 / 强调符号。
+  /// 链接保留可见文字；代码块整体省略 —— 通知里放一段代码没有意义。
+  static String _plainReplyPreview(String text, {int maxRunes = 60}) {
+    var value = text;
+    value = value.replaceAll(RegExp(r'```[\s\S]*?```'), ' ');
+    value = value.replaceAll(RegExp(r'!\[[^\]]*\]\([^)]*\)'), ' ');
+    value = value.replaceAllMapped(
+      RegExp(r'\[([^\]]*)\]\([^)]*\)'),
+      (m) => m.group(1) ?? '',
+    );
+    value = value.replaceAll(RegExp(r'[#>*_`~]+'), ' ');
+    value = value.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (value.isEmpty) return '';
+    final runes = value.runes.toList();
+    if (runes.length <= maxRunes) return value;
+    return '${String.fromCharCodes(runes.take(maxRunes))}…';
+  }
+
   /// 停止：取消上游请求（AIH-022）。
   Future<void> stop() async {
     final runId = _activeRunId;
     if (runId == null) return;
+    // 取消不是失败：收尾时据此跳过失败通知（见 `_consumeRun`）。
+    _stopRequested = true;
     try {
       await _source.cancelRun(runId);
       notice = '已请求停止…';
@@ -3217,6 +3360,7 @@ class AiWorkspaceStore extends ChangeNotifier {
     sending = true;
     error = null;
     notice = null;
+    _stopRequested = false;
     notifyListeners();
 
     try {
@@ -3286,10 +3430,12 @@ class AiWorkspaceStore extends ChangeNotifier {
       error = '重试失败，${e.message}';
       sending = false;
       notifyListeners();
+      _notifyReplyFailure(conv.id, error!);
     } catch (e) {
       error = '重试失败，$e';
       sending = false;
       notifyListeners();
+      _notifyReplyFailure(conv.id, error!);
     }
   }
 

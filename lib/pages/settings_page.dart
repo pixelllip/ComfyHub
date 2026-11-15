@@ -9,6 +9,7 @@ import '../core/layout_constants.dart';
 import '../core/media_cache.dart';
 import '../core/platform_caps.dart';
 import '../core/settings_store.dart';
+import '../core/system_notifications.dart';
 import '../state/library_store.dart';
 import '../state/nsfw_store.dart';
 import '../widgets/export_dialog.dart';
@@ -58,9 +59,7 @@ class _SettingsPageState extends State<SettingsPage> {
   /// 打开独立的结果页：从结果点进去的目标页返回时，先回到这一页。
   void _openSearch(BuildContext context, bool isWindowsDesktop) {
     Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => _searchPage(isWindowsDesktop),
-      ),
+      MaterialPageRoute<void>(builder: (_) => _searchPage(isWindowsDesktop)),
     );
   }
 
@@ -266,6 +265,11 @@ class _SettingsPageState extends State<SettingsPage> {
           onTap: () => _push(context, const InterfaceSettingsPage()),
         ),
       ),
+      const SettingsSection(
+        title: '通知',
+        id: 'notifications',
+        child: _AiReplyNotificationCard(),
+      ),
       // NSFW 只有两个选项，而且从属关系要一眼看见 —— 留在首页。
       const SettingsSection(
         title: 'NSFW 内容',
@@ -337,6 +341,11 @@ class PreferencesSettingsPage extends StatelessWidget {
       showBack: showBack,
       initialSectionId: initialSectionId,
       sections: [
+        const SettingsSection(
+          title: '通知',
+          id: 'notifications',
+          child: _AiReplyNotificationCard(),
+        ),
         const SettingsSection(
           title: 'NSFW 内容',
           id: 'nsfw',
@@ -546,6 +555,71 @@ class _LibraryStatsRows extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+// -------------------------------------------------------------------------
+//  AI 回复通知（偏好）
+//
+//  完成 / 失败都发一条系统通知：主标题是触发这次回复的对话名，摘要是回复的第一句
+//  （失败时是原因）。默认开启，用户可以在这里整体关掉 —— 关掉之后一条都不发。
+//
+//  Android 13+ 的通知是运行时权限：第一次打开这个开关时顺带请求；Windows 不需要权限。
+// -------------------------------------------------------------------------
+
+class _AiReplyNotificationCard extends StatelessWidget {
+  const _AiReplyNotificationCard();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final settings = context.watch<SettingsStore>();
+    final enabled = settings.aiReplyNotifications;
+
+    Future<void> apply(bool value) async {
+      await settings.setAiReplyNotifications(value);
+      if (!value || !context.mounted) return;
+      // 申请权限是异步的：**当前**没授权不要紧，系统弹窗可能还在等用户点。
+      // 因此这里不把它说成失败，只提醒"没弹窗时去哪里开"。
+      final granted = await SystemNotifications.requestPermission();
+      if (!context.mounted || granted || !SystemNotifications.supported) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('已开启。如果系统没有弹出通知权限请求，请到系统设置里允许 ComfyHub 发通知。'),
+        ),
+      );
+    }
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(8, 8, 8, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
+              child: Text(
+                'AI 答完或没答成功时发一条系统通知。主标题是这条对话的名字，'
+                '摘要取回复的第一句（失败时是原因）。',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+            SettingsSwitchRow(
+              title: 'AI 回复通知',
+              subtitle: enabled
+                  ? (SystemNotifications.supported
+                        ? '已开启。Android 13 及以上首次开启会请求通知权限。'
+                        : '已开启，但这台设备还没有接入系统通知。')
+                  : '已关闭，不会发任何通知。',
+              value: enabled,
+              onChanged: apply,
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

@@ -126,6 +126,11 @@ class SettingsStore extends ChangeNotifier {
   /// 默认 [kAiContextPaneWidth]。约束同 [_kAiConversationPaneWidth]。
   static const _kAiContextPaneWidth = 'comfyhub.aiContextPaneWidth';
 
+  /// AI **完成答复 / 回复失败**时发系统通知。
+  ///
+  /// 默认开启（这个功能本身就是"可选关闭"）；关掉之后一条都不发。
+  static const _kAiReplyNotifications = 'comfyhub.aiReplyNotifications';
+
   /// 上次后端**实际**监听的端口（0 / 缺省 = 尚未记录）。
   ///
   /// 后端默认 `--port 0`（由操作系统选择空闲端口，避免被占用或落在 Windows
@@ -156,6 +161,7 @@ class SettingsStore extends ChangeNotifier {
   int? _lastApiPort;
   double _aiConversationPaneWidth = kAiConversationPaneWidth;
   double _aiContextPaneWidth = kAiContextPaneWidth;
+  bool _aiReplyNotifications = true;
 
   /// 上次用的是**哪一份库**（身份 + 位置），见 `library_identity.dart`。
   ///
@@ -190,6 +196,9 @@ class SettingsStore extends ChangeNotifier {
 
   /// 预设页筛选栏是否收起（默认展开）。
   bool get promptFiltersCollapsed => _promptFiltersCollapsed;
+
+  /// AI 完成答复 / 回复失败时是否发系统通知。
+  bool get aiReplyNotifications => _aiReplyNotifications;
 
   /// 历史地址（最近用的在前）。界面拿它渲染"最近用过"那一组候选。
   List<String> get baseUrlHistory => List.unmodifiable(_baseUrlHistory);
@@ -444,6 +453,8 @@ class SettingsStore extends ChangeNotifier {
       prefs.getDouble(_kAiContextPaneWidth),
       kAiContextPaneWidth,
     );
+    // "可选关闭的通知"：缺省开启；关掉之后 AI 答完 / 失败都不再发系统通知。
+    _aiReplyNotifications = prefs.getBool(_kAiReplyNotifications) ?? true;
     // "上次用的是哪份库"：坏记录当没记录（`LibraryRef.fromJson` 是宽容解析）。
     final rawLibrary = prefs.getString(kLastLibraryPrefsKey);
     if (rawLibrary != null && rawLibrary.isNotEmpty) {
@@ -639,6 +650,15 @@ class SettingsStore extends ChangeNotifier {
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_kStopServicesOnExit, value);
+  }
+
+  /// 打开 / 关闭「AI 回复通知」。**先通知再落盘**：开关是"看得见"的操作。
+  Future<void> setAiReplyNotifications(bool value) async {
+    if (_aiReplyNotifications == value) return;
+    _aiReplyNotifications = value;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_kAiReplyNotifications, value);
   }
 
   /// 允许手机 / 局域网设备连接（改完要**重启后端**才生效：监听地址起进程时定）。

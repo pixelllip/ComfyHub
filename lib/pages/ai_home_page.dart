@@ -4,6 +4,8 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -129,6 +131,16 @@ class _AiHomePageState extends State<AiHomePage> {
   /// 视口是否贴底：**贴底才自动跟随**，翻旧消息时不跟随。
   bool _atBottom = true;
 
+  /// 刚点了发送、正在等**新的提问 / 回答气泡**出现。
+  ///
+  /// 这段时间里**不做任何"滚到底"动作**：发送请求要等后端建 Run 才返回，
+  /// 提前滚到底只会停在**上一轮的末尾**（用户看到的就是"新对话跳到了上一轮尾部"）。
+  /// 等到消息条数真的变了，再把视口移到新气泡下方（见 [_onStoreChanged]）。
+  bool _awaitingNewRound = false;
+
+  /// 上一次通知时消息区里有多少条消息（配合 [_awaitingNewRound] 识别"新气泡已插入"）。
+  int _lastMessageCount = 0;
+
   /// 上一次通知时**消息区里装的是哪条会话**。
   ///
   /// 用来识别"内容整批被换掉"这个时机（换会话 / 重新加载）——
@@ -193,10 +205,25 @@ class _AiHomePageState extends State<AiHomePage> {
   /// 会话切换时把上一条的草稿存好、把新一条的草稿取回来。
   void _onStoreChanged() {
     if (!mounted) return;
-    _followIfAtBottom();
     _applyHandoffIfAny();
     final id = _store.conversation?.id;
     _resetScrollForConversation(id);
+    final count = _store.messages.length;
+    if (_awaitingNewRound) {
+      // 只认"消息真的变多了"：发送过程中的建会话 / 清草稿也会通知，
+      // 那时滚到底只会停在上一轮末尾（正是要修的那个现象）。
+      if (count > _lastMessageCount) {
+        _awaitingNewRound = false;
+        _lastMessageCount = count;
+        if (mounted) setState(() => _atBottom = true);
+        // `_scrollToBottom` 自己是**帧后**执行：这一刻新气泡已经插进树里并完成布局，
+        // 滚动目标才是新气泡下方的真实底部。
+        _scrollToBottom();
+      }
+    } else {
+      _lastMessageCount = count;
+      _followIfAtBottom();
+    }
     if (id == _draftConversationId) return;
 
     final previous = _draftConversationId;
@@ -323,6 +350,9 @@ class _AiHomePageState extends State<AiHomePage> {
   void _resetScrollForConversation(String? id) {
     if (id == _shownConversationId) return;
     _shownConversationId = id;
+    // 换会话：消息条数的基准也跟着换。否则"上一轮有 20 条、新会话 0 条"会被
+    // 误判成"消息变多"，在还没出现新气泡时就滚一次。
+    _lastMessageCount = _store.messages.length;
     if (id == null) return;
     if (mounted) setState(() => _atBottom = true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -396,12 +426,17 @@ class _AiHomePageState extends State<AiHomePage> {
       // 放到后面就会出现"点了发送输入框里的话还在"，看起来像没反应。
       if (store.sendBlockReason() == null) {
         _input.clear();
-        // 刚发送消息：无论此前滚动到哪里，都回到底部查看回复
+        // **不在这里滚到底**：这一刻新的提问 / 回答气泡还没出现，
+        // 滚下去只会停在上一轮的末尾。等 Store 通知"消息变多了"，再由
+        // `_onStoreChanged` 在帧后滚到新气泡下方。
+        _lastMessageCount = store.messages.length;
+        _awaitingNewRound = true;
+        // 发送后无论此前翻到哪里，都准备回到底部看新回复
         if (mounted) setState(() => _atBottom = true);
-        _scrollToBottom();
       }
       await store.sendMessage(message);
-      _scrollToBottom();
+      // 没有出现新气泡（启动失败 / 被拒）：不要把等待状态留给下一轮
+      _awaitingNewRound = false;
     }
 
     final thread = _Thread(
@@ -797,6 +832,22 @@ class _Thread extends StatelessWidget {
             // 「有人等你点批准」的全局提示：钉在对话顶部，只有桌面画
             // （手机上审批归桌面）。没有待办时它自己返回空，不占位。
             if (!store.isLocal) _PendingApprovalBanner(store: store),
+            // 手机：连续两次拉不到桌面时给一句状态，不拦发送，也不假装同步成功。
+            if (store.desktopUnreachable)
+              Container(
+                width: double.infinity,
+                color: Theme.of(context).colorScheme.errorContainer,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 8,
+                ),
+                child: Text(
+                  '桌面暂时连不上，消息会先留在本机；恢复后自动重试。',
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.onErrorContainer,
+                  ),
+                ),
+              ),
             Expanded(
               child: Stack(
                 children: [
@@ -3925,9 +3976,15 @@ class _ComposerState extends State<_Composer> {
                   // ⚠ 右键「粘贴」必须换成我们自己的那条，否则它只读文本、
                   // 会把"文件路径"当内容贴进来（见 `_composerContextMenu`）
                   contextMenuBuilder: _composerContextMenu,
-                  decoration: const InputDecoration(
-                    hintText: '描述你的生图需求。/ 可以调用 Skill，@ 可以插入角色卡（可多张）或画风卡。Enter 发送，Shift+Enter 换行。',
-                    border: OutlineInputBorder(),
+                  decoration: InputDecoration(
+                    // 手机键盘的 Enter 就是换行，没有"Shift+Enter"这一说；
+                    // 桌面才提示这套快捷键。
+                    hintText: switch (defaultTargetPlatform) {
+                      TargetPlatform.android || TargetPlatform.iOS =>
+                        '描述你的生图需求。/ 可以调用 Skill，@ 可以插入角色卡（可多张）或画风卡。',
+                      _ => '描述你的生图需求。/ 可以调用 Skill，@ 可以插入角色卡（可多张）或画风卡。Enter 发送，Shift+Enter 换行。',
+                    },
+                    border: const OutlineInputBorder(),
                     isDense: true,
                   ),
                 ),
@@ -4085,12 +4142,12 @@ class _ComposerState extends State<_Composer> {
             dividerBefore: true,
           ),
           // 从设定图建卡（2026-11-04）：选图 → 新会话 → AI 逐部位带图来问。
-          if (!widget.store.isLocal)
-            const MenuOption(
-              value: 'sheet',
-              icon: Icons.badge_outlined,
-              label: '从设定图生成角色卡…',
-            ),
+          // 2026-11-15 起手机也能走：本地模型问完后用 `save_character_card` 写桌面卡片库。
+          const MenuOption(
+            value: 'sheet',
+            icon: Icons.badge_outlined,
+            label: '从设定图生成角色卡…',
+          ),
         ],
         // 与右边三枚一样是 44×44 的描边方块：图标按钮光秃秃地待在一排
         // 描边按钮最左边时，它自带的 10px 内边距会让"+"离下一枚明显更远
@@ -4503,7 +4560,8 @@ class _ComposerState extends State<_Composer> {
   /// 大图上传前压一份副本；压缩失败 / 非图片原样返回（不因为压缩丢掉附件）。
   static Future<String> _preparedUploadPath(String name, String path) async {
     final lower = name.toLowerCase();
-    final image = lower.endsWith('.jpg') ||
+    final image =
+        lower.endsWith('.jpg') ||
         lower.endsWith('.jpeg') ||
         lower.endsWith('.png') ||
         lower.endsWith('.webp') ||
@@ -4525,7 +4583,10 @@ class _ComposerState extends State<_Composer> {
       if (path == null || path.isEmpty) {
         missing.add(f.name);
       } else {
-        picked.add((name: f.name, path: await _preparedUploadPath(f.name, path)));
+        picked.add((
+          name: f.name,
+          path: await _preparedUploadPath(f.name, path),
+        ));
       }
     }
     if (missing.isNotEmpty) {
@@ -4540,9 +4601,10 @@ class _ComposerState extends State<_Composer> {
   /// （题目带裁图、选项带候选 / 示例图）。此处只负责送入图片并发起，
   /// 具体提问方式由系统提示第 26 条约束。
   ///
-  /// 只在桌面后端上出现入口：手机本地 harness 没有卡片库，也没有后端的裁图能力。
+  /// 手机本地 Run 也走这条：卡片由本地模型逐项问、最后经
+  /// `save_character_card` 写到桌面卡片库；题目裁图仍用桌面的附件端点，
+  /// 所以这条流程本身要求桌面在线（离线时选完图会在上传处如实失败）。
   Future<void> _startCardFromSheet() async {
-    if (widget.store.isLocal) return;
     final files = await FilePicker.pickFiles(
       type: FileType.image,
       dialogTitle: '选择角色设定图',

@@ -80,6 +80,7 @@ class MobileToolsTest {
                 listOf(
                     """{"name":"web_fetch","description":"取网页","inputSchema":{"type":"object"},"scope":"BOTH"}""",
                     """{"name":"remember","description":"记一条","inputSchema":{"type":"object"},"scope":"BOTH"}""",
+                    """{"name":"save_character_card","description":"存角色卡","inputSchema":{"type":"object"},"scope":"MOBILE"}""",
                     """{"name":"comfy_queue_submit","description":"排队","inputSchema":{"type":"object"},"scope":"MOBILE"}""",
                     // ★ 2026-09-27 起这两件都**有实现**了 → 声明清单里必须出现它们
                     """{"name":"civitai_search","description":"搜站","inputSchema":{"type":"object"},"scope":"BOTH"}""",
@@ -271,6 +272,54 @@ class MobileToolsTest {
         assertFalse(out.ok)
         assertEquals("MEMORY_OFFLINE", out.errorCode)
         assertEquals(0, ctx.memoryWrites)
+    }
+
+    @Test
+    fun `save_character_card 走桌面卡片 API，同名冲突不覆盖`() = runBlocking {
+        val transport = FakeTransport(
+            mutableMapOf(
+                "http://desk/api/ai/character-cards" to HttpReply(201, """{"id":7,"name":"小满"}"""),
+            ),
+        )
+        val ctx = context(transport, desktopBaseUrl = "http://desk", authToken = "t")
+        val out = SaveCharacterCardTool().invoke(
+            buildJsonObject {
+                put("name", "小满")
+                put("prompt", "从头到脚的一段角色正文")
+            },
+            ctx,
+        )
+        assertTrue(out.content, out.ok)
+        val (url, body, headers) = transport.posts.single()
+        assertEquals("http://desk/api/ai/character-cards", url)
+        assertTrue(body.contains("小满"))
+        assertTrue(body.contains("从头到脚"))
+        assertEquals("t", headers["X-ComfyHub-Token"])
+
+        val duplicate = FakeTransport(
+            mutableMapOf(
+                "http://desk/api/ai/character-cards" to HttpReply(
+                    409,
+                    """{"error":"CARD_EXISTS","detail":"同名角色卡已存在"}""",
+                ),
+            ),
+        )
+        val denied = SaveCharacterCardTool().invoke(
+            buildJsonObject { put("name", "小满") },
+            context(duplicate, desktopBaseUrl = "http://desk", authToken = "t"),
+        )
+        assertFalse("同名不许静默覆盖", denied.ok)
+        assertEquals("CARD_EXISTS", denied.errorCode)
+    }
+
+    @Test
+    fun `save_character_card 桌面离线时如实失败，不写本机第二份`() = runBlocking {
+        val out = SaveCharacterCardTool().invoke(
+            buildJsonObject { put("name", "小满") },
+            context(),
+        )
+        assertFalse(out.ok)
+        assertEquals("CARD_OFFLINE", out.errorCode)
     }
 
     @Test

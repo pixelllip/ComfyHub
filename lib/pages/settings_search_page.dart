@@ -132,7 +132,7 @@ List<SettingsSearchEntry> buildSettingsSearchIndex({
   add(
     title: '偏好',
     location: _where(['设置']),
-    keywords: const ['NSFW', '成人内容', '模糊', '缓存', '内容策略'],
+    keywords: const ['NSFW', '成人内容', '模糊', '缓存', '内容策略', '通知', '系统通知'],
     icon: Icons.tune,
     destination: (_) => homePageBuilder('preferences'),
   );
@@ -154,6 +154,13 @@ List<SettingsSearchEntry> buildSettingsSearchIndex({
   }
 
   // ---- 偏好里的状态块 -----------------------------------------------------
+  add(
+    title: 'AI 回复通知',
+    location: _where(['设置', '偏好', '通知']),
+    keywords: const ['通知', '系统通知', '完成', '失败', '提醒', 'AI 回复'],
+    icon: Icons.notifications_outlined,
+    destination: (_) => homePageBuilder('notifications'),
+  );
   add(
     title: 'NSFW 模式',
     location: _where(['设置', '偏好', 'NSFW 内容']),

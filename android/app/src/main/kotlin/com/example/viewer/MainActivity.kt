@@ -28,6 +28,7 @@ class MainActivity : FlutterActivity() {
 
     private var bridge: HarnessBridge? = null
     private var discovery: DiscoveryBridge? = null
+    private var replyNotifications: ReplyNotificationBridge? = null
 
     override fun onResume() {
         super.onResume()
@@ -80,6 +81,11 @@ class MainActivity : FlutterActivity() {
         discovery = DiscoveryBridge(applicationContext).also {
             it.attach(flutterEngine.dartExecutor.binaryMessenger)
         }
+        // AI 答完 / 失败的系统通知（`comfyhub/notifications`）。
+        // 与前台服务的"正在生成"通知是两件事：一个保活，一个提醒结果。
+        replyNotifications = ReplyNotificationBridge(this).also {
+            it.attach(flutterEngine.dartExecutor.binaryMessenger)
+        }
         // 平台主题色（`lib/core/system_accent.dart`）：Android 12+ 从系统资源里读
         // Material You 的强调色；更老的版本没有壁纸取色，回 null（Dart 侧回默认紫）。
         MethodChannel(
@@ -115,6 +121,8 @@ class MainActivity : FlutterActivity() {
         bridge = null
         discovery?.detach()
         discovery = null
+        replyNotifications?.detach()
+        replyNotifications = null
         super.onDestroy()
     }
 

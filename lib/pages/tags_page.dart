@@ -22,10 +22,10 @@ class TagsPage extends StatefulWidget {
   const TagsPage({super.key});
 
   @override
-  State<TagsPage> createState() => _TagsPageState();
+  State<TagsPage> createState() => TagsPageState();
 }
 
-class _TagsPageState extends State<TagsPage> {
+class TagsPageState extends State<TagsPage> {
   final _searchController = TextEditingController();
 
   /// 大标题 → AppBar 标题的联动进度（见 [ScrollTitleProgress]）。
@@ -33,6 +33,12 @@ class _TagsPageState extends State<TagsPage> {
   String _query = '';
   String _sort = 'popular';
   String? _category;
+
+  /// 进入标签主页时刷新一次（`HomeShell` 切到这一页时调用）。
+  ///
+  /// 页面在 `IndexedStack` 里**常驻**，切页不会重建、也就不会重新拉数据；
+  /// 不补这一下，刚在 AI 回复里新打的标签要手动点刷新才出现。
+  Future<void> refreshOnEnter() => context.read<LibraryStore>().refreshTags();
 
   @override
   void dispose() {

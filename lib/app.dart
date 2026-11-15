@@ -14,6 +14,7 @@ import 'core/pairing_token.dart';
 import 'core/settings_store.dart';
 import 'core/sync_endpoints.dart';
 import 'core/system_accent.dart';
+import 'core/system_notifications.dart';
 import 'core/theme.dart';
 import 'models/models.dart';
 import 'pages/ai_home_page.dart';
@@ -57,6 +58,18 @@ class ComfyHubApp extends StatelessWidget {
           create: (ctx) => AiWorkspaceStore(
             baseUrlProvider: () => ctx.read<SettingsStore>().baseUrl,
             backendReady: () => ctx.read<BackendLauncher>().settled(),
+            // 「AI 回复通知」：偏好只管开关，具体发到哪个平台由 SystemNotifications 决定。
+            // 发不出去（系统权限被拒 / 通知被系统关掉）不影响聊天本身。
+            notifyReply: (notice) {
+              if (!settings.aiReplyNotifications) return;
+              unawaited(
+                SystemNotifications.showReply(
+                  title: notice.conversationTitle,
+                  body: notice.body,
+                  failed: notice.failed,
+                ),
+              );
+            },
           ),
         ),
         // NSFW 开关（2026-09-20）：**全局**一份 —— 打码要同时作用于画廊、提示词、
@@ -419,9 +432,16 @@ class _HomeShellState extends State<HomeShell> {
     _Dest('设置', Icons.settings_outlined, Icons.settings),
   ];
 
-  /// 五页**只建一次**，之后一直挂着（见 [build] 里的 `IndexedStack`）。
+  /// 三个"数据页"的 key：切到它们时由壳子调一次 `refreshOnEnter`。
   ///
-  /// ⚠ 为什么不能像以前那样"在 `build` 里现拼一个 `pages` 列表"：
+  /// ⚠ 不能靠 `initState`：这三页在 `IndexedStack` 里**常驻**，只有第一次访问才建，
+  /// 之后切回来不会重建 —— 也就不可能再拉一次数据。
+  final _galleryKey = GlobalKey<GalleryPageState>();
+  final _promptsKey = GlobalKey<PromptsPageState>();
+  final _tagsKey = GlobalKey<TagsPageState>();
+
+  /// 五页**只建一次**，之后一直挂着（见 [build] 里的 `IndexedStack`）。
+  ///  /// ⚠ 为什么不能像以前那样"在 `build` 里现拼一个 `pages` 列表"：
   /// 那样每次 `setState` 都产生**新的 widget 实例**，Flutter 于是把旧页面
   /// **销毁重建**（`initState` 再跑一遍、滚动位置归零、正在输入的框被清空），
   /// 而且整棵树（含左侧 `NavigationRail`）一起重建 —— 此前报告的问题为
@@ -432,11 +452,14 @@ class _HomeShellState extends State<HomeShell> {
   /// 不许盖住侧边栏。
   late final List<Widget> _pages = [
     const _ContentNavigator(child: AiHomePage()),
-    const _ContentNavigator(child: GalleryPage()),
+    _ContentNavigator(child: GalleryPage(key: _galleryKey)),
     _ContentNavigator(
-      child: PromptsPage(onSendToWorkspace: _handoffToWorkspace),
+      child: PromptsPage(
+        key: _promptsKey,
+        onSendToWorkspace: _handoffToWorkspace,
+      ),
     ),
-    const _ContentNavigator(child: TagsPage()),
+    _ContentNavigator(child: TagsPage(key: _tagsKey)),
     const _ContentNavigator(child: SettingsPage()),
   ];
 
@@ -459,9 +482,24 @@ class _HomeShellState extends State<HomeShell> {
   /// 同时把目标页标记为"已访问"—— 这样它才会被实际创建（见 [`_visited`]）。
   /// 散着写 `setState(() => _index = i)` 的后果是：页面切过去了，但那一格还是占位。
   void _goToPage(int index) {
+    final entering = index != _index;
     setState(() {
       _index = index;
       _visited.add(index);
+    });
+    if (!entering) return;
+    // 这三页常驻，切页不重建；由壳子在这里补一次"进入即刷新"。
+    // 放在帧后：第一次访问时页面这一刻才刚被创建，立刻调 state 会还是空的。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      switch (index) {
+        case 1:
+          _galleryKey.currentState?.refreshOnEnter();
+        case 2:
+          _promptsKey.currentState?.refreshOnEnter();
+        case 3:
+          _tagsKey.currentState?.refreshOnEnter();
+      }
     });
   }
 

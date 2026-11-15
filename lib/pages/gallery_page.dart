@@ -26,7 +26,7 @@ class GalleryPage extends StatefulWidget {
   const GalleryPage({super.key});
 
   @override
-  State<GalleryPage> createState() => _GalleryPageState();
+  State<GalleryPage> createState() => GalleryPageState();
 }
 
 /// 集合面板的尺寸区间。
@@ -51,7 +51,7 @@ const double kCollectionPanelMaxWidth = 480;
 @visibleForTesting
 bool? debugMouseFirstOverride;
 
-class _GalleryPageState extends State<GalleryPage> {
+class GalleryPageState extends State<GalleryPage> {
   final _searchController = TextEditingController();
 
   /// 大标题 → AppBar 标题的联动进度（见 [ScrollTitleProgress]）。
@@ -151,6 +151,13 @@ class _GalleryPageState extends State<GalleryPage> {
       _pickOf(media);
     });
   }
+
+  /// 进入画廊主页时刷新一次（`HomeShell` 切到这一页时调用）。
+  ///
+  /// 页面在 `IndexedStack` 里**常驻**，切页不会重建、也就不会重新拉数据；
+  /// 不补这一下，AI 工作台刚生成 / 删掉的产物要手动点刷新才出现。
+  /// 用 `refreshAll`：画廊同时显示产物、标签与提示词关联，只刷产物会留下旧的标签计数。
+  Future<void> refreshOnEnter() => context.read<LibraryStore>().refreshAll();
 
   /// 打开详情页，回来后刷新（删除 / 收藏 / 打标签都会改变列表）。
   Future<void> _openDetail(int mediaId) async {
@@ -809,11 +816,7 @@ class _GalleryPageState extends State<GalleryPage> {
           icon: Icons.link,
           label: media.hasPrompt ? '更换关联提示词…' : '关联提示词…',
         ),
-        MenuOption(
-          value: 'tags',
-          icon: Icons.sell_outlined,
-          label: '编辑标签…',
-        ),
+        MenuOption(value: 'tags', icon: Icons.sell_outlined, label: '编辑标签…'),
         MenuOption(
           value: 'favorite',
           icon: media.favorite ? Icons.star_border : Icons.star,
@@ -2020,11 +2023,7 @@ class _SelectionBar extends StatelessWidget {
             children: [
               Text('$count 张', style: theme.textTheme.titleSmall),
               const Spacer(),
-              action(
-                icon: Icons.link,
-                label: '关联提示词',
-                onPressed: onLink,
-              ),
+              action(icon: Icons.link, label: '关联提示词', onPressed: onLink),
               action(
                 icon: Icons.star_border,
                 label: '收藏',

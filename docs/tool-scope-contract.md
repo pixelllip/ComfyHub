@@ -23,7 +23,7 @@
 | `ALL` | **两端合起来**的全集 | **桌面自己跑 Run 时的默认值** —— 它的存在是为了让这一步**纯加字段、零行为变化** |
 | `DESKTOP` | 只有桌面能履行 | comfy_*、MCP 拉来的 39 个、本机文件读写、skill 注册/删除 |
 | `BOTH` | 两端都能做（移植过去的那一套） | 见 §2 的 7 个 |
-| `MOBILE` | 只有手机有 | 手机独有的 `comfy_queue_submit`（R11） |
+| `MOBILE` | 只有手机有 / 只有手机这一端需要 | `comfy_queue_submit`（R11）、`save_character_card`（从设定图建卡的落点） |
 
 **默认值刻意是 `DESKTOP`，不是 `BOTH`**：新增工具时忘了写 `scope`，后果是
 "**手机上少一个工具**"（看得见、能发现），而不是"手机上多一个调不到的工具"
@@ -38,7 +38,7 @@
 
 ---
 
-## 2. MOBILE 可执行的工具（正好这 8 个，唯一真源 = `ToolRegistry` 里的 `scope =`）
+## 2. MOBILE 可执行的工具（正好这 9 个，唯一真源 = `ToolRegistry` 里的 `scope =`）
 
 | 工具 | 为什么手机能做 |
 | --- | --- |
@@ -47,9 +47,10 @@
 | `civitai_search` | 同上 |
 | `list_skills` | skill 目录真源在本地磁盘，两端各有一份 |
 | `load_skill` | 同上（正文从本地读） |
-| `remember` | 长期记忆是本地文件（`memory.md`），两端各有一份 |
+| `remember` | 长期记忆的**真源在桌面** `memory.md`；手机经 `POST /api/ai/memory/entries` 写它，桌面离线时如实失败（`MEMORY_OFFLINE`） |
 | `ask_user_question` | 走**本端**事件流（`user.question` / `.answered`），不需要桌面在场 |
 | **`comfy_queue_submit`** | **只有手机有**（`scope = MOBILE`）：它只把"提交意图"排进本机 `_outbox`，**不是提交**（R11）。真正提交由桌面在它自己的审批通过后执行 —— 所以它**不进桌面的 `implemented()`**，但**必须在 run-kit 的手机清单里**：`declaredTo = kit ∩ 本地实现`，不在 kit 里的话手机 harness 实现了也**不会被宣称**，模型永远看不到它（2026-09-27 实测踩到过） |
+| **`save_character_card`** | 手机本地 Run 的「从设定图建卡」用它落卡：正文由本地模型写，写入经桌面 `POST /api/ai/character-cards`（卡片真源在桌面）；桌面离线返回 `CARD_OFFLINE`，同名返回 `CARD_EXISTS` 不覆盖。桌面自己的 `save_character_card` 仍是 `DESKTOP` 那个合并版本 |
 
 > `ToolScopeTest` 会**从这张表里读**名字去比对 `toolsFor(MOBILE)`，所以
 > **改这里必须同时改代码、改测试之外的任一处都会被拦下**（漏了哪边都红）。

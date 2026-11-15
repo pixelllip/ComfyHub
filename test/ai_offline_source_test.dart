@@ -917,6 +917,25 @@ void main() {
     expect(store.pushNotice, contains('游标没动'));
   });
 
+  test('连续两次拉取失败才亮"桌面暂时连不上"，成功一次就灭', () async {
+    final source = _FakeLocalSource()
+      ..pullOk = false
+      ..pullError = '连不上';
+    final store = AiWorkspaceStore(
+      api: _okApi(),
+      source: source,
+      credentials: _FakeDeviceCredentials(configured: true),
+    );
+
+    await store.load();
+    expect(store.desktopUnreachable, isFalse, reason: '一次抖动不该报警');
+    await store.pullChanges();
+    expect(store.desktopUnreachable, isTrue);
+    source.pullOk = true;
+    await store.pullChanges();
+    expect(store.desktopUnreachable, isFalse, reason: '成功一次就清零');
+  });
+
   testWidgets('回到前台也会拉一次下行（哪怕本机队列是空的）', (tester) async {
     mockPairingChannel();
     final source = _FakeLocalSource();

@@ -421,6 +421,7 @@ CREATE TABLE _outbox (
 | 周期拉取省电 | 连续失败按 25s → 50s → 100s → 200s → 5min 退避，成功一次清零；切后台/停止后绝不再排 | `AiWorkspaceStore._pullDelay` |
 | 分享产物 | 缓存原件 → 系统 `ACTION_SEND`（FileProvider，只读授权） | `ShareBridge.kt`、`media_detail_page.dart` |
 | 拍照 / 上传前压缩 | `ACTION_IMAGE_CAPTURE` 拍进缓存；大于 8MB 的图片压到长边 2048 / JPEG 88 再上传（压缩失败保留原图） | `PhotoBridge.kt`、`PhotoCapture` |
+| 从设定图建卡 | 手机输入区直接选设定图 → 本地模型逐项问（题目可带桌面裁图）→ `save_character_card` 写**桌面**卡片库；同名 409 如实报 `CARD_EXISTS`，不静默覆盖 | `SaveCharacterCardTool`、`mobile_tools.rs`、`_startCardFromSheet` |
 
 **仍然没做（如实说）**：
 
@@ -428,5 +429,3 @@ CREATE TABLE _outbox (
    不做内置 fallback，是因为那等于在手机里放第二份规则，漂移时没有任何东西会报错。
 2. **离线选附件**：附件仍要先上传到桌面拿 `id`（本地 Run 靠 `localPath` 内联）；
    桌面完全不可达时选附件会失败，不会假装"发出去了"。
-3. **从设定图建卡**：入口仍只在桌面；手机本地 harness 没有卡片库，也没有后端裁图，
-   只放半条链会让用户走到一半才发现建不了卡。

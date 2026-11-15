@@ -112,6 +112,19 @@ pub const MOBILE_TOOLS: &[MobileToolSpec] = &[
         mutating: true,
     },
     MobileToolSpec {
+        name: "save_character_card",
+        description: r#"把角色的**名称 / 正面提示词 / 负面提示词**存成桌面上的角色卡（手机本地 Run 也能建卡）。
+同名 = 已存在会明确报 CARD_EXISTS，不静默覆盖；要让用户改名或去桌面界面编辑。
+正文只存**一版自然语言**（600+ token，从头到脚），不要存 Danbooru tag 栈；tag 版当场另写给用户看，但不入卡。
+卡是"人物"的标准容器：主提示词只管场景 / 氛围，人物外貌服饰交给角色卡。规则见 skill `card-writer`。"#,
+        input_schema: r#"{"type":"object","properties":{"name":{"type":"string","description":"角色名（用户叫的名字；同名视为同一张卡）"},"prompt":{"type":"string","description":"正面提示词（整段自然语言）：600+ token，从头到脚描述这个角色"},"negative":{"type":"string","description":"负面提示词（整段）：这个角色常踩的那些词"}},"required":["name"],"additionalProperties":false}"#,
+        // 卡片真源在桌面（手机只写经桌面 API）；手机上要用它，是因为"从设定图建卡"
+        // 这条流程就发生在手机输入区，不能把用户踢回桌面。
+        scope: "MOBILE",
+        access: "ASK",
+        mutating: true,
+    },
+    MobileToolSpec {
         name: "web_fetch",
         description: r#"把一个公开网页取回来读全文（已去掉导航/广告，转成 markdown）。**搜索只给片段、你需要读完整篇时才用**，别拿它当浏览器到处逛。
 只接受公开网络地址：内网、本机（127.0.0.1 / localhost）与云元数据地址一律被拒绝。

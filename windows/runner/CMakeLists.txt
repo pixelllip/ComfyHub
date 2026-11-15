@@ -13,6 +13,8 @@ add_executable(${BINARY_NAME} WIN32
   "file_drop_channel.h"
   "flutter_window.cpp"
   "main.cpp"
+  "notification_channel.cpp"
+  "notification_channel.h"
   "utils.cpp"
   "win32_window.cpp"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"

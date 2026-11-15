@@ -231,6 +231,73 @@ class RememberTool : MobileTool {
     }
 }
 
+/**
+ * `save_character_card`：把一段角色正文写到**桌面**的角色卡库。
+ *
+ * 为什么手机要这一件：手机输入区有「从设定图生成角色卡」——流程会在本地 Run 里
+ * 先逐项问清、再落卡。卡片的真源在桌面（列表 / 编辑 / 示例都在那边），所以这里
+ * 只经桌面 REST 写入；桌面离线就如实失败，不写一份手机本地卡。
+ *
+ * 同名卡**不静默覆盖**：桌面返回 409 时原样报 `CARD_EXISTS`，让模型请用户改名
+ * 或去界面编辑。合并语义太容易把用户已有的负面词抹掉，不在这里猜。
+ */
+class SaveCharacterCardTool : MobileTool {
+    override val name = "save_character_card"
+
+    override suspend fun invoke(args: JsonObject, ctx: ToolContext): ToolOutcome {
+        val cardName = args.str("name")?.trim().orEmpty()
+        if (cardName.isEmpty()) {
+            return ToolOutcome.failure("INVALID_ARGUMENT", "save_character_card 需要 name 参数")
+        }
+        val prompt = args.str("prompt")?.trim().orEmpty()
+        val negative = args.str("negative")?.trim().orEmpty()
+        val base = ctx.desktopBaseUrl.trim().trimEnd('/')
+        if (base.isEmpty() || ctx.authToken.isNullOrBlank()) {
+            return ToolOutcome.failure(
+                "CARD_OFFLINE",
+                "角色卡存在电脑上；这台手机现在没连上电脑（没有配对地址或令牌），这张卡没有保存。",
+            )
+        }
+        val payload = buildJsonObject {
+            put("name", cardName)
+            if (prompt.isNotEmpty()) put("prompt", prompt)
+            if (negative.isNotEmpty()) put("negative", negative)
+        }.toString()
+        val headers = buildMap {
+            put("Content-Type", "application/json")
+            ctx.authToken?.takeIf { it.isNotBlank() }?.let { put("X-ComfyHub-Token", it) }
+        }
+        val reply = runCatching {
+            ctx.transport.postJson("$base/api/ai/character-cards", payload, headers)
+        }.getOrElse { e ->
+            return ToolOutcome.failure(
+                "CARD_OFFLINE",
+                "存不了角色卡：连不上电脑（${e.message ?: "网络不可达"}）。这张卡没有保存。",
+            )
+        }
+        if (!reply.ok) {
+            val envelope = runCatching {
+                Json.parseToJsonElement(reply.body).jsonObject
+            }.getOrNull()
+            val code = envelope?.get("error")?.jsonPrimitive?.contentOrNull
+                ?.takeIf { it.isNotBlank() }
+                ?: if (reply.status == 409) "CARD_EXISTS" else "CARD_WRITE_FAILED"
+            val detail = envelope?.get("detail")?.jsonPrimitive?.contentOrNull
+                ?: reply.body.take(300)
+            return ToolOutcome.failure(
+                code,
+                if (code == "CARD_EXISTS") {
+                    "桌面上已经有同名角色卡「$cardName」。请让用户改名，或去桌面「角色卡」里编辑那张卡；" +
+                        "这里不覆盖已有正文。"
+                } else {
+                    "电脑拒绝了这张角色卡（HTTP ${reply.status}）：$detail"
+                },
+            )
+        }
+        return ToolOutcome.success("已把角色卡「$cardName」保存到桌面角色卡库。")
+    }
+}
+
 // ---------------------------------------------------------------------------
 //  Skills（只读）
 // ---------------------------------------------------------------------------
@@ -634,8 +701,10 @@ object BuiltinTools {
         LoadSkillTool(),
         AskUserQuestionTool(),
         ComfyQueueSubmitTool(),
+        // 从设定图建卡的最后一步：把模型写好的角色正文存到桌面卡片库
+        SaveCharacterCardTool(),
         WebFetchTool(),
-        // ★ 2026-09-27 补齐：ToolScope 契约 §2 的 MOBILE 七个到这一步**全部有实现**。
+        // ★ ToolScope 契约 §2 的 MOBILE 工具到这一步**全部有实现**。
         WebSearchTool(),
         CivitaiSearchTool(),
     )

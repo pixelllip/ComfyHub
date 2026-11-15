@@ -26,9 +26,12 @@ import 'package:viewer/state/ai_workspace_store.dart';
 import 'package:viewer/state/library_store.dart';
 
 /// 空后端：AI 侧返回空列表，画廊 / 提示词返回空分页。
-MockClient _emptyBackend() {
+///
+/// [hits] 用来数"某一页被进入时有没有真的重新拉数据"（见下面第一条用例）。
+MockClient _emptyBackend([Map<String, int>? hits]) {
   return MockClient((request) async {
     final path = request.url.path;
+    if (hits != null) hits[path] = (hits[path] ?? 0) + 1;
     Object body;
     if (path.startsWith('/api/ai/')) {
       body = <Object>[];
@@ -61,11 +64,11 @@ MockClient _emptyBackend() {
   });
 }
 
-Future<Widget> _makeShell() async {
+Future<Widget> _makeShell({Map<String, int>? hits}) async {
   SharedPreferences.setMockInitialValues({});
   final settings = SettingsStore();
   await settings.load();
-  final mock = _emptyBackend();
+  final mock = _emptyBackend(hits);
   final library = LibraryStore(
     settings,
     api: ApiClient(settings.baseUrl, client: mock),
@@ -98,7 +101,8 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
-    await tester.pumpWidget(await _makeShell());
+    final hits = <String, int>{};
+    await tester.pumpWidget(await _makeShell(hits: hits));
     await tester.pumpAndSettle();
 
     // 1) 首屏就是 AI 工作台，不是画廊
@@ -118,8 +122,14 @@ void main() {
     //    ⚠ 判据是 `findsNothing` **且这不是"被销毁了"** —— `IndexedStack` 把没选中的页
     //    放进 `Offstage`，而 finder 默认跳过 offstage 子树，所以"找不到"= "没在显示"。
     //    页面本身仍然挂在树上（状态、滚动位置都保住了），见第 5 条的侧边栏断言。
+    final mediaBefore = hits['/api/media'] ?? 0;
     await tester.tap(find.text('画廊'));
     await tester.pumpAndSettle();
+    expect(
+      hits['/api/media'] ?? 0,
+      greaterThan(mediaBefore),
+      reason: '进入画廊主页要自动刷新一次（页面常驻，initState 不会再跑）',
+    );
     expect(find.byType(GalleryPage), findsOneWidget);
     expect(
       tester.getRect(find.byType(GalleryPage)).height,
@@ -129,8 +139,14 @@ void main() {
     expect(find.byType(AiHomePage), findsNothing, reason: '工作台被藏起来了（不是被销毁）');
 
     // 4) 第三个是预设库
+    final promptsBefore = hits['/api/prompts'] ?? 0;
     await tester.tap(find.text('预设'));
     await tester.pumpAndSettle();
+    expect(
+      hits['/api/prompts'] ?? 0,
+      greaterThan(promptsBefore),
+      reason: '进入预设主页要自动刷新一次',
+    );
     expect(find.byType(PromptsPage), findsOneWidget);
     expect(tester.getRect(find.byType(PromptsPage)).height, greaterThan(0));
 
@@ -146,8 +162,14 @@ void main() {
     // （表现为"侧边栏闪一下 / 非常驻"）。
     final railState = tester.state(find.byType(NavigationRail));
 
+    final tagsBefore = hits['/api/tags'] ?? 0;
     await tester.tap(find.text('标签'));
     await tester.pumpAndSettle();
+    expect(
+      hits['/api/tags'] ?? 0,
+      greaterThan(tagsBefore),
+      reason: '进入标签主页要自动刷新一次',
+    );
     await tester.tap(find.text('画廊'));
     await tester.pumpAndSettle();
     expect(
