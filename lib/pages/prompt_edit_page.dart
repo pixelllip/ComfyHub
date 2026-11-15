@@ -41,6 +41,9 @@ class _PromptEditPageState extends State<PromptEditPage> {
   /// 发送模式：`keep` / `positive_only`（见 `Prompt.negativeMode` 的注释）。
   late String _negativeMode;
   late bool _favorite;
+
+  /// AI 编辑锁：默认锁定；用户显式关掉这个开关才允许 AI 修改。
+  late bool _locked;
   late List<String> _tags;
   late List<LoraRef> _loras;
   bool _saving = false;
@@ -68,6 +71,8 @@ class _PromptEditPageState extends State<PromptEditPage> {
     // 老后端 / 老数据没有这个字段时退回 keep（**绝不能默认成只发正面**）
     _negativeMode = p?.negativeMode ?? 'keep';
     _favorite = p?.favorite ?? false;
+    // 新预设默认锁定；老后端没给这一列时也按锁定处理（只读永远比可写安全）
+    _locked = p?.locked ?? true;
     _tags = [
       ...(p?.tags.map((e) => e.name) ?? const <String>[]),
       ...widget.initialTags.where(
@@ -136,6 +141,7 @@ class _PromptEditPageState extends State<PromptEditPage> {
       notes: _notes.text.trim().isEmpty ? null : _notes.text.trim(),
       negativeMode: _negativeMode,
       favorite: _favorite,
+      locked: _locked,
       tags: _tags.map((e) => Tag(id: 0, name: e)).toList(),
     );
 
@@ -335,6 +341,23 @@ class _PromptEditPageState extends State<PromptEditPage> {
               ),
             ),
             const SizedBox(height: 12),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              value: !_locked,
+              onChanged: (v) => setState(() => _locked = !v),
+              title: const Text('允许 AI 编辑'),
+              subtitle: Text(
+                _locked
+                    ? '已锁定：AI 只能读取这条预设。需要它在对话里改这一条时再打开。'
+                    : '已解锁：AI 可以在对话里修改这条预设。',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.outline,
+                ),
+              ),
+              secondary: Icon(
+                _locked ? Icons.lock_outline : Icons.lock_open_outlined,
+              ),
+            ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               value: _favorite,

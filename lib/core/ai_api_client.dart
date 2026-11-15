@@ -706,6 +706,24 @@ class AiApiClient {
     return {if (token != null && token.isNotEmpty) 'X-ComfyHub-Token': token};
   }
 
+  /// 常规预设（提示词库）—— `@` 菜单点名用。
+  ///
+  /// 与 `ApiClient.listPrompts` 打同一个端点，但**默认不包含自动捕获的行**：
+  /// 预设库只放"手动保存的"，自动捕获的提示词在画廊详情里看得到，不该混进
+  /// `@` 菜单让用户以为那是自己的预设。
+  Future<Paged<Prompt>> listPrompts({String? q, int size = 50}) async {
+    final query = <String, String>{
+      'size': '$size',
+      'sort': 'newest',
+      if (q != null && q.trim().isNotEmpty) 'q': q.trim(),
+    };
+    final raw = await _get('/api/prompts?${Uri(queryParameters: query).query}');
+    return Paged.fromJson(
+      Map<String, dynamic>.from(raw as Map),
+      (m) => Prompt.fromJson(m),
+    );
+  }
+
   /// 本次生成真正入库的提示词 / 工作流原文（"生成的产物"包括生成的工作流）。
   ///
   /// 后端没存过工作流时返回 null（HTTP 204），界面据此说"这次没有工作流"。

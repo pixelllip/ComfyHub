@@ -83,6 +83,11 @@ pub struct PromptInput {
     pub negative_mode: Option<String>,
     #[serde(default)]
     pub favorite: bool,
+    /// AI 编辑锁：缺省 = 新建时锁定、更新时**保持原值**（老客户端不带这个键也不解锁）。
+    ///
+    /// 只有用户在界面显式开关才会带 `false`；AI 工具一律不传这个键。
+    #[serde(default)]
+    pub locked: Option<bool>,
     #[serde(default)]
     pub tags: Vec<String>,
 }

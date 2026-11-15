@@ -82,6 +82,10 @@ pub struct PromptDto {
     /// **总是给**（不是 Option）：界面拿它决定那个开关的位置，缺了会显示成"未设置"。
     pub negative_mode: String,
     pub favorite: bool,
+    /// 常规预设的 AI 编辑锁：true = 只读（AI 不能改），false = 允许 AI 编辑。
+    ///
+    /// **总是给**：界面与 AI 工具都按它判断，缺了这个键就会被当成"可以改"。
+    pub locked: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -158,6 +162,8 @@ pub fn prompt_from_row(row: &Row<'_>) -> rusqlite::Result<PromptDto> {
             .get::<_, Option<String>>("negative_mode")?
             .unwrap_or_else(|| "keep".to_string()),
         favorite: row.get::<_, i64>("favorite")? != 0,
+        // 老查询 / 老库里没有这一列时按"锁定"处理（只读永远比可写安全）
+        locked: row.get::<_, Option<i64>>("locked")?.unwrap_or(1) != 0,
         source: row.get("source")?,
         source_ref: row.get("source_ref")?,
         has_workflow: workflow_text.map(|t| !t.trim().is_empty()).unwrap_or(false),

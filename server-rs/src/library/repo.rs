@@ -281,8 +281,9 @@ pub fn create_prompt(conn: &Connection, input: &PromptInput) -> Result<i64, Writ
     conn.execute(
         "INSERT INTO prompts
            (title, kind, positive_prompt, negative_prompt, checkpoint, loras, sampler, scheduler,
-            steps, cfg_scale, seed, width, height, batch_size, extra_params, notes, negative_mode, favorite)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+            steps, cfg_scale, seed, width, height, batch_size, extra_params, notes, negative_mode, favorite,
+            locked)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
         params![
             title,
             normalized_kind(&input.kind),
@@ -302,6 +303,8 @@ pub fn create_prompt(conn: &Connection, input: &PromptInput) -> Result<i64, Writ
             blank_to_none(input.notes.as_ref()),
             crate::web::inputs::normalized_negative_mode(input.negative_mode.as_deref()),
             if input.favorite { 1 } else { 0 },
+            // 缺省锁定：用户手动新建 / 老客户端不带这个键时，绝不让 AI 直接改。
+            if input.locked.unwrap_or(true) { 1 } else { 0 },
         ],
     )?;
     let id = conn.last_insert_rowid();
@@ -324,8 +327,9 @@ pub fn update_prompt(conn: &Connection, id: i64, input: &PromptInput) -> Result<
            title = ?1, kind = ?2, positive_prompt = ?3, negative_prompt = ?4, checkpoint = ?5,
            loras = ?6, sampler = ?7, scheduler = ?8, steps = ?9, cfg_scale = ?10, seed = ?11,
            width = ?12, height = ?13, batch_size = ?14, extra_params = ?15, notes = ?16,
-           negative_mode = ?17, favorite = ?18
-         WHERE id = ?19",
+           negative_mode = ?17, favorite = ?18,
+           locked = COALESCE(?19, locked)
+         WHERE id = ?20",
         params![
             title,
             normalized_kind(&input.kind),
@@ -345,6 +349,8 @@ pub fn update_prompt(conn: &Connection, id: i64, input: &PromptInput) -> Result<
             blank_to_none(input.notes.as_ref()),
             crate::web::inputs::normalized_negative_mode(input.negative_mode.as_deref()),
             if input.favorite { 1 } else { 0 },
+            // `None` = 保持原值（老客户端 / AI 工具不碰锁）
+            input.locked.map(|v| if v { 1 } else { 0 }),
             id
         ],
     )?;
@@ -415,6 +421,8 @@ pub fn duplicate_prompt(
         // 复制一份时**带上发送模式**：专为 turbo 设置的"只发正面"不应在复制后丢失
         negative_mode: Some(source.prompt.negative_mode.clone()),
         favorite: false,
+        // 副本继承原条的锁：锁定预设的副本仍是锁定的，AI 不能借"复制一份"绕过
+        locked: Some(source.prompt.locked),
         tags: source.tags.iter().map(|t| t.name.clone()).collect(),
     };
     let _ = id;

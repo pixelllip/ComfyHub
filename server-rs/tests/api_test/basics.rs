@@ -325,6 +325,7 @@ async fn prompt_object_has_every_key_dart_reads() {
             "hasWorkflow",
             "id",
             "kind",
+            "locked",
             "loras",
             "mediaCount",
             "negativeMode",
@@ -360,6 +361,10 @@ async fn prompt_object_has_every_key_dart_reads() {
     assert_eq!(body["cfgScale"], 3.5);
     assert_eq!(body["favorite"], true, "favorite 是布尔（库里是 0/1）");
     assert_eq!(
+        body["locked"], true,
+        "用户已有的预设默认锁定：AI 只能读取"
+    );
+    assert_eq!(
         body["hasWorkflow"], true,
         "接口只给'有没有'，不给整份 workflow_json"
     );
@@ -381,6 +386,7 @@ async fn prompt_object_has_every_key_dart_reads() {
             "hasWorkflow",
             "id",
             "kind",
+            "locked",
             "loras",
             "mediaCount",
             "negativeMode",
@@ -756,6 +762,10 @@ async fn post_prompts_creates_with_tags_and_writes_sync_log() {
     assert_eq!(body["title"], "1girl", "标题为空时按正文第一段自动起名");
     assert_eq!(body["cfgScale"], 4.5);
     assert_eq!(body["extraParams"], serde_json::json!({"steps": "30"}));
+    assert_eq!(
+        body["locked"], true,
+        "用户手动新建的预设默认锁定（AI 只读）"
+    );
     let new_id = body["id"].as_i64().unwrap();
 
     // 标签自动建出来并去重（"新标签A" 说两遍只关联一次）
@@ -850,6 +860,48 @@ async fn put_prompt_replaces_tags_and_missing_is_404() {
     )
     .await;
     assert_eq!(fallback.1["kind"], "IMAGE");
+}
+
+/// 常规预设的 AI 编辑锁（2026-11-15）：
+///   1. 老数据 / 新建都默认锁定；
+///   2. 只有用户显式带 `locked: false` 才能解锁；
+///   3. 后续 PUT 不带这个键时**保持原值**（老客户端不会把锁悄悄打开）；
+///   4. 复制一份继承原条的锁（不能借复制绕过）。
+#[tokio::test]
+async fn prompt_lock_defaults_locked_and_preserves_unless_explicit() {
+    let state = state();
+    let (_, before) = get_json(router_for(state.clone()), "/api/prompts/10").await;
+    assert_eq!(before["locked"], true, "老数据默认锁定");
+
+    let unlocked = send_json(
+        router_for(state.clone()),
+        "PUT",
+        "/api/prompts/10",
+        serde_json::json!({"positivePrompt": "1girl, cyberpunk", "locked": false}),
+    )
+    .await;
+    assert_eq!(unlocked.1["locked"], false, "用户显式解锁");
+
+    let preserved = send_json(
+        router_for(state.clone()),
+        "PUT",
+        "/api/prompts/10",
+        serde_json::json!({"positivePrompt": "1girl, cyberpunk"}),
+    )
+    .await;
+    assert_eq!(
+        preserved.1["locked"], false,
+        "没带 locked 时必须保持原值：老客户端不该把锁悄悄打开 / 关上"
+    );
+
+    let copy = send_json(
+        router_for(state.clone()),
+        "POST",
+        "/api/prompts/10/duplicate",
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(copy.1["locked"], false, "副本继承原条的锁");
 }
 
 /// 收藏回执是 `{id, favorite}` 两个键（Kotlin 侧出现过"混类型 map → 500"的问题）。

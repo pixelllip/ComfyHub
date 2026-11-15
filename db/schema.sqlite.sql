@@ -46,6 +46,10 @@ CREATE TABLE IF NOT EXISTS prompts (
   -- 后者是工作流的属性，兜底检查在提交那条路上（`comfy_submit`）。
   negative_mode     TEXT    NOT NULL DEFAULT 'keep',
   favorite          INTEGER NOT NULL DEFAULT 0 CHECK (favorite IN (0,1)),
+  -- 常规预设默认**锁定**（2026-11-15）：AI 只能读取，不能改。
+  -- 用户在这一条上显式解锁之后，save_prompt / update_prompt 才允许改动它。
+  -- 老库由 NEW_COLUMNS 补列，补上之后全是 1（用户已有的预设一律锁定）。
+  locked            INTEGER NOT NULL DEFAULT 1 CHECK (locked IN (0,1)),
 
   source            TEXT    NULL DEFAULT 'Manual',
   source_ref        TEXT    NULL,
@@ -904,4 +908,5 @@ BEGIN INSERT INTO _sync_log(tbl,pk,op,at) VALUES ('ai_tool_calls', OLD.id, 'dele
 -- 2026-11-09 由 14 提到 15：**配方的已验证绑定** —— `workflow_recipes` 加 `verified_json`
 -- （这一族骨架配这个模型**真跑通过**的记录，`comfy_submit` 成功后才回写；下次同模型优先）。
 -- 加列 → 必须同时写进 `infra::db` 的 `NEW_COLUMNS`（`CREATE TABLE IF NOT EXISTS` 补不了老表）。
-PRAGMA user_version = 15;
+-- 2026-11-15：prompts.locked（常规预设的 AI 编辑锁，默认 1 = 只读）—— 加列走 NEW_COLUMNS。
+PRAGMA user_version = 16;

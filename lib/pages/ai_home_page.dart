@@ -1806,6 +1806,9 @@ class _MessageBubble extends StatelessWidget {
     } else if (kind == 'character_card') {
       label = '角色卡';
       icon = Icons.person_outline;
+    } else if (kind == 'regular_preset') {
+      label = '常规预设';
+      icon = Icons.text_snippet_outlined;
     } else if (kind == 'skill') {
       label = '技能';
       icon = Icons.auto_awesome_outlined;
@@ -1842,6 +1845,8 @@ class _MessageBubble extends StatelessWidget {
         ? '技能 · $name'
         : kind == 'style_card'
         ? '画风卡 · $name'
+        : kind == 'regular_preset'
+        ? '常规预设 · $name'
         : '角色卡 · $name';
     Widget section(String label, String? value) {
       if (value == null || value.trim().isEmpty) {
@@ -1880,6 +1885,20 @@ class _MessageBubble extends StatelessWidget {
                   section(
                     '调用时的技能正文',
                     payload['body'] as String? ?? '（这条消息发送时没有留下正文快照）',
+                  ),
+                ] else if (kind == 'regular_preset') ...[
+                  section('用法', snapshot['mode'] as String? ?? '（发送时没有记录用法）'),
+                  section(
+                    'AI 编辑权限',
+                    (snapshot['locked'] as bool?) ?? true
+                        ? '锁定（只读）'
+                        : '已解锁（可以修改）',
+                  ),
+                  section('正面提示词', snapshot['prompt'] as String?),
+                  section('负面提示词', snapshot['negative'] as String?),
+                  section(
+                    '是否保存工作流',
+                    (snapshot['hasWorkflow'] as bool?) ?? false ? '是' : '否',
                   ),
                 ] else ...[
                   section('正面提示词', snapshot['prompt'] as String?),
@@ -3288,6 +3307,29 @@ class _EmptyThread extends StatelessWidget {
 //  输入区
 // ---------------------------------------------------------------------------
 
+/// `@` 点名常规预设时的三种用法。
+///
+/// 三条路的区别只在于**模型拿这条预设做什么**：
+///   * [workflow]：直接按预设保存的工作流提交，不改提示词 / 参数；
+///   * [promptOnly]：只取提示词正文，工作流由 AI 按自己的常规流程挑；
+///   * [revise]：以原提示词为底稿修改（不直接覆盖原预设）。
+enum RegularPresetUse {
+  workflow('workflow', '直接用它的工作流', '按这条预设保存的工作流提交，提示词与参数都不改'),
+  promptOnly('prompt_only', '只跑提示词', '只用提示词内容，工作流由 AI 按常规流程挑'),
+  revise('revise', '基于它修改提示词', '以原提示词为底稿改写，不直接覆盖原预设');
+
+  /// 写进消息块与快照的稳定值（不随界面文案变）。
+  final String wire;
+
+  /// 选择器上的标题。
+  final String label;
+
+  /// 选择器上的说明。
+  final String hint;
+
+  const RegularPresetUse(this.wire, this.label, this.hint);
+}
+
 class _Composer extends StatefulWidget {
   final AiWorkspaceStore store;
   final TextEditingController controller;
@@ -3414,6 +3456,19 @@ class _ComposerState extends State<_Composer> {
   final List<CharacterCard> _characterCards = [];
   StyleCard? _styleCard;
 
+  /// 点名的**常规预设**（一条消息最多一条：多条预设的"用哪套工作流 / 改哪条"
+  /// 会互相矛盾，模型只能猜）。
+  Prompt? _regularPreset;
+  RegularPresetUse? _regularPresetUse;
+
+  /// 常规预设页签的数据（懒加载：只有真的点开这个页签才拉，老用例的假后端
+  /// 没有 `/api/prompts` 也不会因为打开卡片面板就报错）。
+  List<Prompt> _presets = const [];
+  bool _presetsLoaded = false;
+  bool _presetsLoading = false;
+  String? _presetsError;
+  bool _presetsTab = false;
+
   /// 卡片面板是否展开。
   ///
   /// 选择一张后收起；选择多张时再次输入 `@`。
@@ -3436,7 +3491,7 @@ class _ComposerState extends State<_Composer> {
   /// 打开面板并（第一次）拉卡片库：**一次拉两类**，页签切换不再打请求。
   ///
   /// 失败不冒充"没有卡"：面板里如实显示错误（[`_cardsError`]）。
-  Future<void> _openCards({bool style = false}) async {
+  Future<void> _openCards({bool style = false, bool preset = false}) async {
     final phone =
         Theme.of(context).platform == TargetPlatform.android ||
         Theme.of(context).platform == TargetPlatform.iOS;
@@ -3444,7 +3499,11 @@ class _ComposerState extends State<_Composer> {
       // 手机：**底部弹层**。面板不参与输入区排版，键盘弹起也不会把
       // 元素挤压成一条（窗口高度不足时难以操作）。
       FocusManager.instance.primaryFocus?.unfocus();
-      await _ensureCards(refresh: true);
+      await Future.wait([
+        _ensureCards(refresh: true),
+        // 手机没有内嵌面板，页签的数据要在弹层打开前就准备好。
+        _ensurePresets(refresh: true),
+      ]);
       if (!mounted) return;
       var picked = false;
       await showModalBottomSheet<void>(
@@ -3464,11 +3523,15 @@ class _ComposerState extends State<_Composer> {
               child: _CardPickerSheet(
                 characters: _characters,
                 styles: _styles,
+                presets: _presets,
                 selectedCharacterIds: _characterCards.map((c) => c.id).toSet(),
                 selectedStyleId: _styleCard?.id,
+                selectedPresetId: _regularPreset?.id,
                 initialStyleTab: style,
+                initialPresetTab: preset,
                 loading: _cardsLoading,
                 error: _cardsError,
+                presetError: _presetsError,
                 onPickCharacter: (card) {
                   picked = true;
                   _chooseCard(card);
@@ -3478,6 +3541,11 @@ class _ComposerState extends State<_Composer> {
                   picked = true;
                   _chooseCard(card);
                   Navigator.of(ctx).pop();
+                },
+                onPickPreset: (preset) {
+                  picked = true;
+                  Navigator.of(ctx).pop();
+                  unawaited(_chooseRegularPreset(preset));
                 },
               ),
             ),
@@ -3507,10 +3575,14 @@ class _ComposerState extends State<_Composer> {
       _cardsOpen = true;
       // 与 `/` 菜单互斥：同一时刻只留一个弹层（否则两个叠在一起必溢出）
       _slashQuery = null;
-      _cardsStyled = style;
+      _presetsTab = preset;
+      _cardsStyled = style && !preset;
       _cardsError = null;
     });
-    await _ensureCards(refresh: true);
+    await Future.wait([
+      _ensureCards(refresh: true),
+      if (preset) _ensurePresets(refresh: true),
+    ]);
   }
 
   /// 拉一次卡片库（两类一起）。失败把原因写进 [\_cardsError]，不抛。
@@ -3553,6 +3625,41 @@ class _ComposerState extends State<_Composer> {
       setState(() {
         _cardsLoading = false;
         _cardsError = '读不到卡片库，$e';
+      });
+    }
+  }
+
+  /// 拉一次常规预设清单（只有切到「常规预设」页签才调用）。
+  Future<void> _ensurePresets({bool refresh = false}) async {
+    if (_presetsLoading) return;
+    if (!refresh && _presetsLoaded) return;
+    setState(() {
+      _presetsLoading = true;
+      _presetsError = null;
+    });
+    try {
+      final presets = await widget.store.listRegularPresets();
+      if (!mounted) return;
+      setState(() {
+        _presets = presets;
+        _presetsLoaded = true;
+        _presetsLoading = false;
+      });
+      // 已选中的预设按 id 换成刚拉到的那一份（正文 / 锁状态可能刚在预设库改过）
+      final picked = _regularPreset;
+      if (picked != null) {
+        setState(() {
+          _regularPreset = presets.firstWhere(
+            (p) => p.id == picked.id,
+            orElse: () => picked,
+          );
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _presetsLoading = false;
+        _presetsError = '读不到预设库，$e';
       });
     }
   }
@@ -3610,7 +3717,160 @@ class _ComposerState extends State<_Composer> {
     widget.focusNode.requestFocus();
   }
 
-  /// 行首的 `/技能名`（与后端 `valid_name` 同一条字符集）。
+  /// 点一条常规预设：先选**怎么用**，再把它挂成这条消息的预设。
+  ///
+  /// 三种用法写在同一处：直接按预设的工作流提交 / 只取提示词 / 以原提示词为底稿修改。
+  /// 没有保存工作流的预设不能选"直接用工作流"（选项置灰并说明原因）。
+  Future<void> _chooseRegularPreset(Prompt preset) async {
+    final mode = await showDialog<RegularPresetUse>(
+      context: context,
+      builder: (ctx) {
+        final theme = Theme.of(ctx);
+        return AlertDialog(
+          title: Text(
+            preset.title.isEmpty ? '怎么用这条预设？' : '怎么用「${preset.title}」？',
+          ),
+          content: SizedBox(
+            width: 460,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (final option in RegularPresetUse.values)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    enabled:
+                        option != RegularPresetUse.workflow ||
+                        preset.hasWorkflow,
+                    leading: Icon(switch (option) {
+                      RegularPresetUse.workflow => Icons.play_circle_outline,
+                      RegularPresetUse.promptOnly =>
+                        Icons.text_snippet_outlined,
+                      RegularPresetUse.revise => Icons.edit_note,
+                    }),
+                    title: Text(option.label),
+                    subtitle: Text(
+                      option == RegularPresetUse.workflow && !preset.hasWorkflow
+                          ? '这条预设没有保存工作流，只能只跑提示词或基于它修改。'
+                          : option.hint,
+                      style: theme.textTheme.bodySmall,
+                    ),
+                    onTap:
+                        option == RegularPresetUse.workflow &&
+                            !preset.hasWorkflow
+                        ? null
+                        : () => Navigator.of(ctx).pop(option),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('取消'),
+            ),
+          ],
+        );
+      },
+    );
+    if (mode == null || !mounted) return;
+    setState(() {
+      _regularPreset = preset;
+      _regularPresetUse = mode;
+      _cardsOpen = false;
+    });
+    widget.focusNode.requestFocus();
+    // 从键盘 `@` 进入的路径：移除行末查询词，只保留已输入的正文。
+    final text = widget.controller.text;
+    final trigger = RegExp(r'(?:^|\s)@[^\s@]*$').firstMatch(text);
+    if (trigger != null) {
+      final next = text.substring(0, trigger.start).trimRight();
+      widget.controller.value = TextEditingValue(
+        text: next,
+        selection: TextSelection.collapsed(offset: next.length),
+      );
+    }
+    widget.focusNode.requestFocus();
+  }
+
+  /// 点已选中的常规预设 chip：只看它发送时的正文与参数（只读）。
+  void _showPresetMentionDetail(Prompt preset, RegularPresetUse mode) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(preset.title.isEmpty ? '常规预设' : '常规预设 · ${preset.title}'),
+        content: SizedBox(
+          width: 560,
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text('用法：${mode.label}'),
+                Text(preset.locked ? 'AI 编辑：只读（已锁定）' : 'AI 编辑：允许'),
+                const SizedBox(height: 8),
+                SelectableText(_regularPresetBlock(preset, mode)),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 一条常规预设投给模型的文本：正文 / 负面 / 参数 / 工作流与锁状态 + 用法要求。
+  String _regularPresetBlock(Prompt preset, RegularPresetUse mode) {
+    final buffer = StringBuffer('[REGULAR PRESET]\n');
+    buffer.writeln(
+      '${preset.title.isEmpty ? '未命名预设' : preset.title}（id=${preset.id}）',
+    );
+    buffer.writeln('用法：${mode.label}');
+    buffer.writeln('正面提示词：${preset.positivePrompt}');
+    final negative = (preset.negativePrompt ?? '').trim();
+    if (negative.isNotEmpty) {
+      buffer.writeln('负面提示词：$negative');
+    }
+    final params = <String>[
+      if ((preset.checkpoint ?? '').trim().isNotEmpty)
+        '底模=${preset.checkpoint}',
+      if ((preset.sampler ?? '').trim().isNotEmpty) '采样器=${preset.sampler}',
+      if ((preset.scheduler ?? '').trim().isNotEmpty) '调度器=${preset.scheduler}',
+      if (preset.steps != null) 'steps=${preset.steps}',
+      if (preset.cfgScale != null) 'cfg=${preset.cfgScale}',
+      if (preset.width != null && preset.height != null)
+        '尺寸=${preset.width}x${preset.height}',
+      if (preset.seed != null) 'seed=${preset.seed}',
+      if (preset.batchSize != null) '批量=${preset.batchSize}',
+    ];
+    if (params.isNotEmpty) {
+      buffer.writeln('参数：${params.join(' / ')}');
+    }
+    buffer.writeln('是否保存工作流：${preset.hasWorkflow ? '是' : '否'}');
+    buffer.writeln('AI 编辑权限：${preset.locked ? '锁定（只读）' : '已解锁（可以修改）'}');
+    buffer.write('[预设来源] 应用内常规预设 · 发送时快照\n[使用要求] ');
+    switch (mode) {
+      case RegularPresetUse.workflow:
+        buffer.write(
+          '直接按本预设保存的工作流（promptId=${preset.id}）提交，不要改写上面的提示词与参数。'
+          '如果工作流不可用或当前没有提交工具，如实说明，不要另搭一份。',
+        );
+      case RegularPresetUse.promptOnly:
+        buffer.write('只使用上面的提示词内容；不要使用本预设绑定的工作流，按你的常规流程选一条合适的工作流。');
+      case RegularPresetUse.revise:
+        buffer.write(
+          '以上面的原提示词为底稿修改。不要直接覆盖这条预设：它${preset.locked ? '是锁定的，' : ''}'
+          '需要保存就调用 save_prompt 另存为一条新预设，并把改后的完整版本给用户看。',
+        );
+    }
+    return buffer.toString();
+  }
+
   static final RegExp _skillPrefix = RegExp(
     r'^\s*/([a-z0-9][a-z0-9-]{0,63})(?:\s+|$)',
   );
@@ -3682,6 +3942,39 @@ class _ComposerState extends State<_Composer> {
           name: character.name,
           modelText: block,
           snapshot: _cardSnapshot(character),
+        ),
+      );
+    }
+    if (_regularPreset != null && _regularPresetUse != null) {
+      final preset = _regularPreset!;
+      final mode = _regularPresetUse!;
+      final block = _regularPresetBlock(preset, mode);
+      blocks.add(block);
+      mentions.add(
+        OutgoingMention(
+          kind: 'regular_preset',
+          name: preset.title.isEmpty ? '未命名预设' : preset.title,
+          modelText: block,
+          snapshot: {
+            'id': preset.id,
+            'title': preset.title,
+            'mode': mode.wire,
+            'locked': preset.locked,
+            'hasWorkflow': preset.hasWorkflow,
+            'prompt': preset.positivePrompt,
+            'negative': preset.negativePrompt,
+            'params': {
+              'checkpoint': preset.checkpoint,
+              'sampler': preset.sampler,
+              'scheduler': preset.scheduler,
+              'steps': preset.steps,
+              'cfgScale': preset.cfgScale,
+              'width': preset.width,
+              'height': preset.height,
+              'seed': preset.seed,
+              'batchSize': preset.batchSize,
+            },
+          },
         ),
       );
     }
@@ -3804,7 +4097,10 @@ class _ComposerState extends State<_Composer> {
   /// 超过该行数时文本在输入框**内部**滚动，
   /// 整个输入区不会顶到 AppBar 上 —— 键盘高度可变，所以每次 build 都现算。
   int get _inputMaxLines {
-    final cards = _characterCards.length + (_styleCard != null ? 1 : 0);
+    final cards =
+        _characterCards.length +
+        (_styleCard != null ? 1 : 0) +
+        (_regularPreset != null ? 1 : 0);
     // 一行大约放两张 chip；留一点余量。
     final chipRows = cards == 0 ? 0 : (cards + 1) ~/ 2;
     // 底行 76 + chip 每行 52 + 输入区上下留白 20 + 余量 20
@@ -3997,8 +4293,8 @@ class _ComposerState extends State<_Composer> {
                     // 桌面才提示这套快捷键。
                     hintText: switch (defaultTargetPlatform) {
                       TargetPlatform.android || TargetPlatform.iOS =>
-                        '描述你的生图需求。/ 可以调用 Skill，@ 可以插入角色卡（可多张）或画风卡。',
-                      _ => '描述你的生图需求。/ 可以调用 Skill，@ 可以插入角色卡（可多张）或画风卡。Enter 发送，Shift+Enter 换行。',
+                        '描述你的生图需求。/ 可以调用 Skill，@ 可以插入角色卡（可多张）、画风卡或常规预设。',
+                      _ => '描述你的生图需求。/ 可以调用 Skill，@ 可以插入角色卡（可多张）、画风卡或常规预设。Enter 发送，Shift+Enter 换行。',
                     },
                     border: const OutlineInputBorder(),
                     isDense: true,
@@ -4010,7 +4306,9 @@ class _ComposerState extends State<_Composer> {
           // 已选卡片放在**输入框下面**：输入区为"底部锚定 + 内部滚动"（reverse），
           // 放在输入框上方的 chip 会被长文本顶出可视区；放在下方则始终贴着
           // 底行，长文本只在输入框内部滚动。
-          if (_characterCards.isNotEmpty || _styleCard != null)
+          if (_characterCards.isNotEmpty ||
+              _styleCard != null ||
+              _regularPreset != null)
             _cardChips(theme),
           const SizedBox(height: 8),
           // 底行排版约束：
@@ -4123,6 +4421,7 @@ class _ComposerState extends State<_Composer> {
           if (v == 'attach') _pickFiles();
           if (v == 'camera') _takePhoto();
           if (v == 'cards') _openCards();
+          if (v == 'presets') _openCards(preset: true);
           if (v == 'sheet') _startCardFromSheet();
           if (v == 'workflow') widget.onPickWorkflow?.call();
         },
@@ -4157,6 +4456,11 @@ class _ComposerState extends State<_Composer> {
             label: '角色卡 / 画风卡…',
             dividerBefore: true,
           ),
+          const MenuOption(
+            value: 'presets',
+            icon: Icons.text_snippet_outlined,
+            label: '常规预设…',
+          ),
           // 从设定图建卡（2026-11-04）：选图 → 新会话 → AI 逐部位带图来问。
           // 2026-11-15 起手机也能走：本地模型问完后用 `save_character_card` 写桌面卡片库。
           const MenuOption(
@@ -4170,7 +4474,7 @@ class _ComposerState extends State<_Composer> {
         // （尺寸不统一）。统一外形后，间距只由
         // `FilterChipRow.spacing` 一个值决定。
         button: (context, controller, isOpen) => Tooltip(
-          message: '添加附件 / 插入卡片（@）',
+          message: '添加附件 / 插入卡片或预设（@）',
           child: InkWell(
             borderRadius: BorderRadius.circular(8),
             onTap: () =>
@@ -4199,6 +4503,7 @@ class _ComposerState extends State<_Composer> {
   /// 位置与 `/` 菜单一致（输入框上方），不铺遮罩：同一条理由 —— 弹出层不该吃掉
   /// 整页的滚轮 / 拖动（`AppMenuButton` 那条约定的同源问题）。
   Widget _cardsPanel(ThemeData theme) {
+    final presetsTab = _presetsTab;
     final cards = _cardsStyled ? _styles : _characters;
     final query = _cardQuery.trim().toLowerCase();
     // 按空白分词：输入 "波普 平涂" 时两段都要命中，而不是拿整串去 contains
@@ -4211,6 +4516,15 @@ class _ComposerState extends State<_Composer> {
         : cards.where((c) {
             final haystack = '${c.name} ${c.prompt ?? ''} ${c.negative ?? ''}'
                 .toLowerCase();
+            return tokens.every((token) => haystack.contains(token));
+          }).toList();
+    final shownPresets = tokens.isEmpty
+        ? _presets
+        : _presets.where((p) {
+            final haystack =
+                '${p.title} ${p.positivePrompt} ${p.negativePrompt ?? ''} '
+                        '${p.checkpoint ?? ''}'
+                    .toLowerCase();
             return tokens.every((token) => haystack.contains(token));
           }).toList();
     return Padding(
@@ -4238,23 +4552,43 @@ class _ComposerState extends State<_Composer> {
             children: [
               Row(
                 children: [
-                  _cardsTab(theme, '角色卡', !_cardsStyled, () {
+                  _cardsTab(theme, '角色卡', !presetsTab && !_cardsStyled, () {
                     setState(() {
+                      _presetsTab = false;
                       _cardsStyled = false;
                       _cardQuery = '';
                       _cardSearch.clear();
                     });
                   }),
-                  _cardsTab(theme, '画风卡', _cardsStyled, () {
+                  _cardsTab(theme, '画风卡', !presetsTab && _cardsStyled, () {
                     setState(() {
+                      _presetsTab = false;
                       _cardsStyled = true;
                       _cardQuery = '';
                       _cardSearch.clear();
                     });
                   }),
+                  _cardsTab(theme, '常规预设', presetsTab, () {
+                    setState(() {
+                      _presetsTab = true;
+                      _cardQuery = '';
+                      _cardSearch.clear();
+                    });
+                    _ensurePresets(refresh: true);
+                  }),
                   const Spacer(),
                   // 多选时把"已经选了几张"说清楚（面板不会自动收起）。
-                  if (_characterCards.isNotEmpty)
+                  if (presetsTab && _regularPreset != null)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 4),
+                      child: Text(
+                        '预设 1 条',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: theme.colorScheme.primary,
+                        ),
+                      ),
+                    )
+                  else if (!presetsTab && _characterCards.isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.only(right: 4),
                       child: Text(
@@ -4264,7 +4598,7 @@ class _ComposerState extends State<_Composer> {
                         ),
                       ),
                     ),
-                  if (_cardsLoading)
+                  if (_cardsLoading || _presetsLoading)
                     const Padding(
                       padding: EdgeInsets.only(right: 8),
                       child: SizedBox(
@@ -4298,18 +4632,93 @@ class _ComposerState extends State<_Composer> {
                       minWidth: 30,
                       minHeight: 30,
                     ),
-                    hintText: '搜卡片名 / 正文',
+                    hintText: presetsTab ? '搜预设标题 / 正文 / 底模' : '搜卡片名 / 正文',
                     hintStyle: theme.textTheme.bodySmall,
                     border: const OutlineInputBorder(),
                   ),
                   onChanged: (v) => setState(() => _cardQuery = v),
                 ),
               ),
-              Expanded(child: _cardsBody(theme, shown)),
+              Expanded(
+                child: presetsTab
+                    ? _presetsBody(theme, shownPresets)
+                    : _cardsBody(theme, shown),
+              ),
             ],
           ),
         ),
       ),
+    );
+  }
+
+  /// 常规预设列表（`@` 面板第三页签）。
+  Widget _presetsBody(ThemeData theme, List<Prompt> shown) {
+    if (_presetsError != null) {
+      return Padding(
+        padding: const EdgeInsets.all(12),
+        child: Text(
+          _presetsError!,
+          style: theme.textTheme.labelSmall?.copyWith(
+            color: theme.colorScheme.error,
+          ),
+        ),
+      );
+    }
+    if (_presetsLoading) {
+      return const Center(
+        child: SizedBox(
+          width: 18,
+          height: 18,
+          child: CircularProgressIndicator(strokeWidth: 2),
+        ),
+      );
+    }
+    if (shown.isEmpty) {
+      return Center(
+        child: Text(
+          _cardQuery.trim().isEmpty ? '还没有常规预设，去「预设库 → 常规预设」新建一条。' : '没有匹配的预设',
+          style: theme.textTheme.labelSmall?.copyWith(
+            color: theme.colorScheme.outline,
+          ),
+        ),
+      );
+    }
+    return ListView.builder(
+      padding: EdgeInsets.zero,
+      itemCount: shown.length,
+      itemBuilder: (context, i) {
+        final preset = shown[i];
+        final selected = _regularPreset?.id == preset.id;
+        return ListTile(
+          dense: true,
+          visualDensity: VisualDensity.compact,
+          leading: Icon(
+            preset.locked ? Icons.lock_outline : Icons.lock_open_outlined,
+            size: 18,
+          ),
+          title: Text(
+            preset.title.isEmpty ? '未命名预设' : preset.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.labelMedium,
+          ),
+          subtitle: Text(
+            [
+              preset.kind.label,
+              if (preset.hasWorkflow) '有工作流',
+              if (preset.locked) 'AI 只读' else 'AI 可编辑',
+              preset.positivePrompt,
+            ].join(' · ').replaceAll('\n', ' '),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.labelSmall,
+          ),
+          trailing: selected
+              ? Icon(Icons.check, size: 18, color: theme.colorScheme.primary)
+              : null,
+          onTap: () => _chooseRegularPreset(preset),
+        );
+      },
     );
   }
 
@@ -4412,6 +4821,31 @@ class _ComposerState extends State<_Composer> {
         spacing: 8,
         runSpacing: 6,
         children: [
+          if (_regularPreset != null)
+            InputChip(
+              key: ValueKey('regular-preset-chip-${_regularPreset!.id}'),
+              avatar: Icon(
+                _regularPreset!.locked
+                    ? Icons.lock_outline
+                    : Icons.lock_open_outlined,
+                size: 16,
+                color: theme.colorScheme.primary,
+              ),
+              label: Text(
+                '预设 · ${_regularPreset!.title.isEmpty ? '未命名' : _regularPreset!.title}'
+                '（${_regularPresetUse?.label ?? ''}）',
+                style: theme.textTheme.labelSmall,
+              ),
+              visualDensity: VisualDensity.compact,
+              onPressed: () => _showPresetMentionDetail(
+                _regularPreset!,
+                _regularPresetUse ?? RegularPresetUse.promptOnly,
+              ),
+              onDeleted: () => setState(() {
+                _regularPreset = null;
+                _regularPresetUse = null;
+              }),
+            ),
           if (_styleCard != null)
             InputChip(
               avatar: Icon(
@@ -4547,10 +4981,15 @@ class _ComposerState extends State<_Composer> {
     widget.onSubmit(message);
     // 只有"真的会被发出去"才清掉卡片：被拒时（正在生成 / 附件还在上传）卡片要留着，
     // 不能因为按了一次回车就没了。
-    if (sendable && (_characterCards.isNotEmpty || _styleCard != null)) {
+    if (sendable &&
+        (_characterCards.isNotEmpty ||
+            _styleCard != null ||
+            _regularPreset != null)) {
       setState(() {
         _characterCards.clear();
         _styleCard = null;
+        _regularPreset = null;
+        _regularPresetUse = null;
         _cardsOpen = false;
       });
     }
@@ -5866,24 +6305,34 @@ class _PendingApprovalsState extends State<_PendingApprovals> {
 class _CardPickerSheet extends StatefulWidget {
   final List<CharacterCard> characters;
   final List<StyleCard> styles;
+  final List<Prompt> presets;
   final Set<int> selectedCharacterIds;
   final int? selectedStyleId;
+  final int? selectedPresetId;
   final bool initialStyleTab;
+  final bool initialPresetTab;
   final bool loading;
   final String? error;
+  final String? presetError;
   final ValueChanged<CharacterCard> onPickCharacter;
   final ValueChanged<StyleCard> onPickStyle;
+  final ValueChanged<Prompt> onPickPreset;
 
   const _CardPickerSheet({
     required this.characters,
     required this.styles,
+    required this.presets,
     required this.selectedCharacterIds,
     required this.selectedStyleId,
+    required this.selectedPresetId,
     required this.initialStyleTab,
+    required this.initialPresetTab,
     required this.loading,
     required this.error,
+    required this.presetError,
     required this.onPickCharacter,
     required this.onPickStyle,
+    required this.onPickPreset,
   });
 
   @override
@@ -5891,7 +6340,9 @@ class _CardPickerSheet extends StatefulWidget {
 }
 
 class _CardPickerSheetState extends State<_CardPickerSheet> {
-  late bool _styled = widget.initialStyleTab;
+  late int _tabIndex = widget.initialPresetTab
+      ? 2
+      : (widget.initialStyleTab ? 1 : 0);
   final TextEditingController _search = TextEditingController();
   String _query = '';
 
@@ -5923,11 +6374,30 @@ class _CardPickerSheetState extends State<_CardPickerSheet> {
 
   List<StyleCard> get _styles => _filter(widget.styles);
 
+  List<Prompt> get _presets {
+    final tokens = _query
+        .trim()
+        .toLowerCase()
+        .split(RegExp(r'\s+'))
+        .where((t) => t.isNotEmpty)
+        .toList();
+    if (tokens.isEmpty) return widget.presets;
+    return widget.presets.where((p) {
+      final haystack =
+          '${p.title} ${p.positivePrompt} ${p.negativePrompt ?? ''} '
+                  '${p.checkpoint ?? ''}'
+              .toLowerCase();
+      return tokens.every((token) => haystack.contains(token));
+    }).toList();
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final count = widget.selectedCharacterIds.length;
-    final shown = _styled ? _styles.length : _characters.length;
+    final shown = _tabIndex == 1
+        ? _styles.length
+        : (_tabIndex == 2 ? _presets.length : _characters.length);
     return Material(
       color: theme.colorScheme.surfaceContainerHigh,
       shape: const RoundedRectangleBorder(
@@ -5943,14 +6413,20 @@ class _CardPickerSheetState extends State<_CardPickerSheet> {
                 _tab(
                   theme,
                   '角色卡',
-                  !_styled,
-                  () => setState(() => _styled = false),
+                  _tabIndex == 0,
+                  () => setState(() => _tabIndex = 0),
                 ),
                 _tab(
                   theme,
                   '画风卡',
-                  _styled,
-                  () => setState(() => _styled = true),
+                  _tabIndex == 1,
+                  () => setState(() => _tabIndex = 1),
+                ),
+                _tab(
+                  theme,
+                  '常规预设',
+                  _tabIndex == 2,
+                  () => setState(() => _tabIndex = 2),
                 ),
                 const Spacer(),
                 if (count > 0)
@@ -5984,7 +6460,7 @@ class _CardPickerSheetState extends State<_CardPickerSheet> {
                   minWidth: 30,
                   minHeight: 30,
                 ),
-                hintText: '搜卡片名 / 正文',
+                hintText: _tabIndex == 2 ? '搜预设标题 / 正文 / 底模' : '搜卡片名 / 正文',
                 hintStyle: theme.textTheme.bodySmall,
                 border: const OutlineInputBorder(),
               ),
@@ -6011,15 +6487,17 @@ class _CardPickerSheetState extends State<_CardPickerSheet> {
   }
 
   Widget _body(ThemeData theme, int shown) {
+    final presetTab = _tabIndex == 2;
     if (widget.loading) {
       return const Center(child: CircularProgressIndicator());
     }
-    if (widget.error != null) {
+    final error = presetTab ? widget.presetError : widget.error;
+    if (error != null) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Text(
-            widget.error!,
+            error,
             textAlign: TextAlign.center,
             style: theme.textTheme.bodySmall?.copyWith(
               color: theme.colorScheme.error,
@@ -6031,12 +6509,34 @@ class _CardPickerSheetState extends State<_CardPickerSheet> {
     if (shown == 0) {
       return Center(
         child: Text(
-          _query.trim().isEmpty ? '卡片库还是空的' : '没有匹配的卡片',
+          _query.trim().isEmpty
+              ? (presetTab ? '预设库还是空的' : '卡片库还是空的')
+              : (presetTab ? '没有匹配的预设' : '没有匹配的卡片'),
           style: theme.textTheme.bodySmall,
         ),
       );
     }
-    if (_styled) {
+    if (presetTab) {
+      final items = _presets;
+      return ListView.builder(
+        padding: const EdgeInsets.fromLTRB(4, 0, 4, 16),
+        itemCount: items.length,
+        itemBuilder: (context, i) {
+          final preset = items[i];
+          return _tile(
+            theme,
+            name: preset.title.isEmpty ? '未命名预设' : preset.title,
+            subtitle:
+                '${preset.locked ? 'AI 只读' : 'AI 可编辑'} · '
+                '${preset.hasWorkflow ? '有工作流 · ' : ''}${preset.positivePrompt}',
+            selected: widget.selectedPresetId == preset.id,
+            icon: preset.locked ? Icons.lock_outline : Icons.lock_open_outlined,
+            onTap: () => widget.onPickPreset(preset),
+          );
+        },
+      );
+    }
+    if (_tabIndex == 1) {
       final items = _styles;
       return ListView.builder(
         padding: const EdgeInsets.fromLTRB(4, 0, 4, 16),

@@ -333,6 +333,33 @@ void main() {
     expect(saved?.id, 5);
   });
 
+  testWidgets('新建的预设默认锁定；打开「允许 AI 编辑」才提交 locked=false', (tester) async {
+    await openEditor(tester);
+    await tester.enterText(field('标题'), 'AI 不许改');
+    await tester.enterText(field('正向提示词 *'), 'locked prompt');
+    await save(tester);
+
+    expect(backend.lastBody!['locked'], true, reason: '用户新建的预设默认锁定');
+
+    await openEditor(tester);
+    await tester.enterText(field('标题'), 'AI 可以改');
+    await tester.enterText(field('正向提示词 *'), 'unlocked prompt');
+    final unlockSwitch = find.descendant(
+      of: find.widgetWithText(SwitchListTile, '允许 AI 编辑'),
+      matching: find.byType(Switch),
+    );
+    expect(
+      tester.widget<Switch>(unlockSwitch).value,
+      isFalse,
+      reason: '默认是锁定的',
+    );
+    await tester.tap(unlockSwitch);
+    await tester.pump();
+    await save(tester);
+
+    expect(backend.lastBody!['locked'], false, reason: '用户显式解锁后才允许 AI 编辑');
+  });
+
   testWidgets('从标签筛选里新建：initialTags 与预设标签合并去重', (tester) async {
     const prompt = Prompt(
       id: 6,

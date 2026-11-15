@@ -68,6 +68,8 @@ MockClient _fakeBackend({
   String permissionMode = AiToolPolicy.modeAsk,
   // 画风卡列表可替换：重拉卡片库的用例要在两次打开之间改这张表
   List<Map<String, dynamic>>? styleCards,
+  // 常规预设列表（`@` 面板第三页签）
+  List<Map<String, dynamic>> presets = const [],
 }) {
   var runCount = 0;
   return MockClient((request) async {
@@ -201,6 +203,14 @@ MockClient _fakeBackend({
           'parts': <Object>[],
         },
       ];
+    } else if (path == '/api/prompts') {
+      body = {
+        'items': presets,
+        'total': presets.length,
+        'page': 1,
+        'size': 50,
+        'pages': presets.isEmpty ? 0 : 1,
+      };
     } else if (path == '/api/ai/character-cards') {
       body = [
         {
@@ -276,6 +286,7 @@ Future<Widget> buildAiHomePage({
   String modelName = '纯文本模型',
   String permissionMode = AiToolPolicy.modeAsk,
   List<Map<String, dynamic>>? styleCards,
+  List<Map<String, dynamic>> presets = const [],
 }) async {
   SharedPreferences.setMockInitialValues({});
   final settings = SettingsStore();
@@ -295,6 +306,7 @@ Future<Widget> buildAiHomePage({
         modelName: modelName,
         permissionMode: permissionMode,
         styleCards: styleCards,
+        presets: presets,
       ),
     ),
   );
@@ -780,7 +792,7 @@ void main() {
     );
     final input = tester.getRect(find.byType(TextField).first);
     final send = tester.getRect(find.widgetWithText(FilledButton, '发送'));
-    final attach = tester.getRect(find.byTooltip('添加附件 / 插入卡片（@）'));
+    final attach = tester.getRect(find.byTooltip('添加附件 / 插入卡片或预设（@）'));
     expect(send.right, closeTo(input.right, 1), reason: '发送按钮贴右（和输入框右边缘对齐）');
     expect(
       (send.center.dy - attach.center.dy).abs(),
@@ -805,7 +817,7 @@ void main() {
       reason: 'tooltip 必须写出这个模型来自哪条 Provider',
     );
     final controls = <String, Finder>{
-      '添加附件 / 插入卡片（@）': find.byTooltip('添加附件 / 插入卡片（@）'),
+      '添加附件 / 插入卡片（@）': find.byTooltip('添加附件 / 插入卡片或预设（@）'),
       '权限档': find.byTooltip(
         '当前是${AiToolPolicy.modeFullLabel}，AI 调用工具不会等你批准。'
         '可读 / 可写目录范围不变，越界仍会被拒。点一下改回「${AiToolPolicy.modeAskLabel}」。',
@@ -851,7 +863,7 @@ void main() {
     // 老写法整排 `Wrap(alignment: end)`，附件左边空着一大片，所有控件都被甩到右边。
     // 容差 5px 是 `IconButton` 自己的内缩（48 的命中区里那 40 宽的可见盒居中，左缩 4）。
     expect(
-      tester.getRect(find.byTooltip('添加附件 / 插入卡片（@）')).left,
+      tester.getRect(find.byTooltip('添加附件 / 插入卡片或预设（@）')).left,
       closeTo(input.left, 5),
       reason: '第一枚操作控件（添加附件）必须贴在输入区左边缘，不能整排靠右',
     );
@@ -895,7 +907,7 @@ void main() {
     );
     final input = tester.getRect(find.byType(TextField).first);
     final send = tester.getRect(find.widgetWithText(FilledButton, '发送'));
-    final attach = tester.getRect(find.byTooltip('添加附件 / 插入卡片（@）'));
+    final attach = tester.getRect(find.byTooltip('添加附件 / 插入卡片或预设（@）'));
     expect(send.right, closeTo(input.right, 1), reason: '发送按钮贴右（和输入框右边缘对齐）');
 
     // 附件和发送**同一排**（发送是个固定宽的按钮，不该独占一行），
@@ -916,7 +928,7 @@ void main() {
     // ★ 每个操作控件需**尺寸足够、便于点击**。
     // 44 是 Windows / Material 都认的最小可点尺寸。
     final controls320 = <String, Finder>{
-      '添加附件 / 插入卡片（@）': find.byTooltip('添加附件 / 插入卡片（@）'),
+      '添加附件 / 插入卡片（@）': find.byTooltip('添加附件 / 插入卡片或预设（@）'),
       '权限档': find.byTooltip(
         '当前是${AiToolPolicy.modeFullLabel}，AI 调用工具不会等你批准。'
         '可读 / 可写目录范围不变，越界仍会被拒。点一下改回「${AiToolPolicy.modeAskLabel}」。',
@@ -1039,7 +1051,7 @@ void main() {
 
     expect(find.byKey(const Key('ai-composer-two-row')), findsNothing);
     // 一行时发送按钮和"添加附件"在同一水平带上（换行后发送会落到操作组下面）
-    final attach = tester.getRect(find.byTooltip('添加附件 / 插入卡片（@）'));
+    final attach = tester.getRect(find.byTooltip('添加附件 / 插入卡片或预设（@）'));
     final send = tester.getRect(find.widgetWithText(FilledButton, '发送'));
     expect(
       (send.center.dy - attach.center.dy).abs(),
@@ -1520,7 +1532,7 @@ void main() {
 
     // 入口在底行最左的 "+" 菜单里（4 枚控件 + 发送已经占满 320~440 的宽度）
     Future<void> openCardPicker() async {
-      await tester.tap(find.byTooltip('添加附件 / 插入卡片（@）'));
+      await tester.tap(find.byTooltip('添加附件 / 插入卡片或预设（@）'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('角色卡 / 画风卡…'));
       await tester.pumpAndSettle();
@@ -1643,7 +1655,7 @@ void main() {
     await tester.pumpAndSettle();
 
     Future<void> openPicker() async {
-      await tester.tap(find.byTooltip('添加附件 / 插入卡片（@）'));
+      await tester.tap(find.byTooltip('添加附件 / 插入卡片或预设（@）'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('角色卡 / 画风卡…'));
       await tester.pumpAndSettle();
@@ -1701,7 +1713,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byTooltip('添加附件 / 插入卡片（@）'));
+    await tester.tap(find.byTooltip('添加附件 / 插入卡片或预设（@）'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('角色卡 / 画风卡…'));
     await tester.pumpAndSettle();
@@ -1732,7 +1744,7 @@ void main() {
     await tester.pumpWidget(await buildAiHomePage());
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byTooltip('添加附件 / 插入卡片（@）'));
+    await tester.tap(find.byTooltip('添加附件 / 插入卡片或预设（@）'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('角色卡 / 画风卡…'));
     await tester.pumpAndSettle();
@@ -1740,7 +1752,7 @@ void main() {
     await tester.tap(find.text('凛'));
     await tester.pumpAndSettle();
     // 选择后收起：选择第二张需重新打开
-    await tester.tap(find.byTooltip('添加附件 / 插入卡片（@）'));
+    await tester.tap(find.byTooltip('添加附件 / 插入卡片或预设（@）'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('角色卡 / 画风卡…'));
     await tester.pumpAndSettle();
@@ -1750,7 +1762,7 @@ void main() {
     expect(find.textContaining('角色卡 · 诗音'), findsOneWidget);
 
     // 再选一次诗音 = 取消这一张
-    await tester.tap(find.byTooltip('添加附件 / 插入卡片（@）'));
+    await tester.tap(find.byTooltip('添加附件 / 插入卡片或预设（@）'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('角色卡 / 画风卡…'));
     await tester.pumpAndSettle();
@@ -1772,7 +1784,7 @@ void main() {
       await tester.pumpWidget(await buildAiHomePage());
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byTooltip('添加附件 / 插入卡片（@）'));
+      await tester.tap(find.byTooltip('添加附件 / 插入卡片或预设（@）'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('角色卡 / 画风卡…'));
       await tester.pumpAndSettle();
@@ -1805,7 +1817,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // 先选一张卡（走底部弹层）
-      await tester.tap(find.byTooltip('添加附件 / 插入卡片（@）'));
+      await tester.tap(find.byTooltip('添加附件 / 插入卡片或预设（@）'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('角色卡 / 画风卡…'));
       await tester.pumpAndSettle();
@@ -1875,7 +1887,7 @@ void main() {
     await tester.pumpWidget(await buildAiHomePage());
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byTooltip('添加附件 / 插入卡片（@）'));
+    await tester.tap(find.byTooltip('添加附件 / 插入卡片或预设（@）'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('角色卡 / 画风卡…'));
     await tester.pumpAndSettle();
@@ -1897,6 +1909,114 @@ void main() {
     await tester.tap(find.text('关闭'));
     await tester.pumpAndSettle();
     expect(find.text('正面提示词'), findsNothing);
+  });
+
+  // 常规预设：`@` 面板第三页签点名一条，选用法后整段（正文 / 参数 / 工作流 / 锁状态）
+  // 随消息带给模型；"直接用工作流"和"只跑提示词"是两条不同的要求。
+  testWidgets('@ 常规预设：选用法后把预设与要求一起带给模型', (tester) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      await buildAiHomePage(
+        presets: const [
+          {
+            'id': 7,
+            'title': '夜景底稿',
+            'kind': 'IMAGE',
+            'positivePrompt': 'neon street, rain',
+            'negativePrompt': 'blurry',
+            'locked': true,
+            'hasWorkflow': true,
+            'steps': 28,
+          },
+          {
+            'id': 8,
+            'title': '没有工作流',
+            'kind': 'IMAGE',
+            'positivePrompt': 'a quiet room',
+            'locked': false,
+            'hasWorkflow': false,
+          },
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('添加附件 / 插入卡片或预设（@）'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('常规预设…'));
+    await tester.pumpAndSettle();
+
+    // 预设列表里能一眼看出锁定状态
+    expect(find.textContaining('AI 只读'), findsWidgets);
+    await tester.tap(find.text('夜景底稿'));
+    await tester.pumpAndSettle();
+    expect(find.text('怎么用「夜景底稿」？'), findsOneWidget);
+    await tester.tap(find.text('直接用它的工作流'));
+    await tester.pumpAndSettle();
+
+    final chip = find.byWidgetPredicate(
+      (w) =>
+          w is InputChip &&
+          w.label is Text &&
+          (w.label as Text).data == '预设 · 夜景底稿（直接用它的工作流）',
+    );
+    expect(chip, findsOneWidget, reason: '选中的预设要变成一个可取消的 chip');
+
+    await tester.enterText(find.byType(TextField).first, '照着这条出');
+    await tester.tap(find.text('发送'));
+    await tester.pump();
+
+    final body = lastRunBody!;
+    final text = body['text'] as String;
+    expect(text, contains('[REGULAR PRESET]'));
+    expect(text, contains('夜景底稿（id=7）'));
+    expect(text, contains('用法：直接用它的工作流'));
+    expect(text, contains('正面提示词：neon street, rain'));
+    expect(text, contains('promptId=7'));
+    expect(text, contains('AI 编辑权限：锁定（只读）'));
+    final mentions = body['mentions'] as List;
+    expect(mentions, hasLength(1));
+    expect((mentions.single as Map)['kind'], 'regular_preset');
+
+    // 收尾：让假后端的这一轮正常结束（避免留下未完成的流）
+    await tester.pumpAndSettle();
+  });
+
+  // 先选一条"没有工作流"的预设：直接提交的选项要置灰并说明原因，
+  // 不能给一个点了没反应的按钮。
+  testWidgets('@ 常规预设：没有工作流时「直接用它的工作流」不可选', (tester) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      await buildAiHomePage(
+        presets: const [
+          {
+            'id': 8,
+            'title': '没有工作流',
+            'kind': 'IMAGE',
+            'positivePrompt': 'a quiet room',
+            'locked': false,
+            'hasWorkflow': false,
+          },
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('添加附件 / 插入卡片或预设（@）'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('常规预设…'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('没有工作流'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('没有保存工作流'), findsOneWidget);
+    final disabled = find.widgetWithText(ListTile, '直接用它的工作流');
+    expect(tester.widget<ListTile>(disabled).enabled, isFalse);
   });
 
   // 回车 = 发送仅适用于电脑端。

@@ -49,7 +49,9 @@ async fn run_kit_ships_every_rule_the_phone_needs() {
     // v76（2026-11-14）：收尾提问从"可选"改成"默认该问就问"（`ask_follow_up` 描述同步）。
     // v77（2026-11-14）：`comfy_recent_successes` / `comfy_get_run` 带 `params`，
     //   `comfy_get_run` 新增 `includeGraph`，`comfy_view_outputs` 每条带 `runKey` / `promptId`。
-    assert_eq!(body["promptVersion"], "v77");
+    // v78（2026-11-15）：常规预设的 AI 读写两件（`save_prompt` / `update_prompt`），
+    //   工具清单与描述都变了，签名必须跟着走。
+    assert_eq!(body["promptVersion"], "v78");
     assert_eq!(body["nsfwEnabled"], false, "夹具里没开 NSFW");
     assert_eq!(body["inlineBudget"]["perImageBytes"], 8388608, "单图 8MB");
     assert_eq!(body["inlineBudget"]["totalBytes"], 20971520, "合计 20MB");
@@ -59,7 +61,7 @@ async fn run_kit_ships_every_rule_the_phone_needs() {
         "kitVersion 形如 <日期>.<当日序号>：{kit}"
     );
 
-    // tools[]：**只有手机可执行的那 8 个**（7 个 BOTH + 手机专属的 `comfy_queue_submit`），每项恰好四个键
+    // tools[]：**只有手机可执行的那 9 个**（8 个 BOTH + 手机专属的 `comfy_queue_submit`），每项五个键
     let tools = body["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(
@@ -71,6 +73,8 @@ async fn run_kit_ships_every_rule_the_phone_needs() {
             "list_skills",
             "load_skill",
             "remember",
+            // 手机本地 Run 也能建卡（2026-11-15 补齐）
+            "save_character_card",
             "web_fetch",
             "web_search",
         ],
@@ -79,7 +83,7 @@ async fn run_kit_ships_every_rule_the_phone_needs() {
     for tool in tools {
         assert_eq!(
             keys(tool),
-            vec!["description", "inputSchema", "name", "scope"]
+            vec!["access", "description", "inputSchema", "name", "scope"]
         );
         assert_eq!(tool["inputSchema"]["type"], "object");
         let scope = tool["scope"].as_str().unwrap();
@@ -554,11 +558,14 @@ async fn tool_policy_and_nsfw_endpoints() {
             "remember",
             // 第 46 步：资料库（写角色之前先查本机，而不是凭印象编 tag）
             "save_character_card",
+            // 常规预设的 AI 写侧（2026-11-15）：新建默认解锁，改已有条目要先过 locked 闸门
+            "save_prompt",
             // 画风卡（2026-10-21）：与角色卡同等地位
             "save_style_card",
             "search_character_cards",
             "search_prompts",
             "search_style_cards",
+            "update_prompt",
             // 看卡片示例图（2026-11-13）：只读，把示例缩图交给执行器自动附给能看图的模型
             "view_card_examples",
             "web_fetch",

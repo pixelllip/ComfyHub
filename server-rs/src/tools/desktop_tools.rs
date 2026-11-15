@@ -475,6 +475,15 @@ pub const DESKTOP_TOOLS: &[DesktopToolSpec] = &[
         mutating: true,
     },
     DesktopToolSpec {
+        name: "save_prompt",
+        description: r#"把一份**常规预设**（提示词 + 生成参数）存进本机预设库。用户说"把这段提示词存成预设 / 保存这一版 / 以后就用这个"时用它。
+新建的预设**默认允许 AI 后续编辑**（因为它是你写的）；用户已有的 / 用户手动新建的预设是**锁定只读**的，不能借这个工具覆盖 —— 要改那些先用 `search_prompts` 看 `AI 编辑` 一栏，锁定的只能请用户在预设库解锁，或者另存一条新预设。`positivePrompt` 必填；其余参数只传你确实知道的，不要编造底模 / 采样器。保存后返回新 id。"#,
+        input_schema: r#"{"type":"object","properties":{"title":{"type":"string","description":"预设标题（用户认的名字）"},"positivePrompt":{"type":"string","description":"正面提示词（必填）"},"negativePrompt":{"type":"string","description":"负面提示词"},"kind":{"type":"string","enum":["IMAGE","VIDEO","AUDIO","MIXED"],"description":"用途，默认 IMAGE"},"checkpoint":{"type":"string","description":"底模文件名（知道才填）"},"sampler":{"type":"string","description":"采样器（知道才填）"},"scheduler":{"type":"string","description":"调度器（知道才填）"},"steps":{"type":"integer","description":"步数"},"cfgScale":{"type":"number","description":"CFG"},"seed":{"type":"integer","description":"种子"},"width":{"type":"integer","description":"宽"},"height":{"type":"integer","description":"高"},"batchSize":{"type":"integer","description":"批量"},"notes":{"type":"string","description":"备注"},"negativeMode":{"type":"string","enum":["keep","positive_only"],"description":"发送模式，默认 keep"},"tags":{"type":"array","items":{"type":"string"},"description":"标签名列表"}},"required":["positivePrompt"],"additionalProperties":false}"#,
+        scope: "DESKTOP",
+        access: "ALLOW",
+        mutating: true,
+    },
+    DesktopToolSpec {
         name: "save_style_card",
         description: r#"把一个画风的**名称 / 正面提示词 / 负面提示词**存成画风卡。画风卡与角色卡**同等地位**：角色卡管"画的是谁"，画风卡管"画成什么样"（画师 / 媒介 / 上色 / 打光习惯 / 材质处理 / 后期质感）。同名 = 同一张卡（**合并保存**），正面字段整段替换。
 卡上只有**一版自然语言正文**：`prompt` **100~200 token 起**（这是下限不是上限，复杂画风按需写长），按"媒介与笔触 → 上色风格 → 打光习惯 → 材质处理（面部 / 头发 / 衣物 / 其他物体分开写）→ 画面维度与后期"的顺序写，每条都要可执行（线怎么走、阴影什么色相、高光什么形状、表面什么质感），下限档示例：`A digital anime illustration painted semi-thick: thin warm-gray line work that dissolves where light lands, forms modeled by airbrushed gradients rather than cel steps, a low-chroma blue-gray field cut by small islands of warmth, shadows hue-shifted toward blue-violet and lifted off black, tinted ice-white key, clipped-white bloom around hair strands and collar ridges, cool gray-violet contact shadows, creamy circular bokeh, faint film grain, and a luminous, transparent, high-key finish.` 只写画风，不要写具体人物，也不要用"高质量 / 电影感"这类空话。要 tag 版时按用户要求当场另写一版给他看，但不要存进卡里。规则见 skill `card-writer`。`exampleMediaIds` 可以挂真实存在的产物作示例。"#,
@@ -507,6 +516,15 @@ pub const DESKTOP_TOOLS: &[DesktopToolSpec] = &[
         scope: "DESKTOP",
         access: "ALLOW",
         mutating: false,
+    },
+    DesktopToolSpec {
+        name: "update_prompt",
+        description: r#"修改一条**已解锁**的常规预设。只传要改的字段，没传的保持原样（不会清空参数 / 标签 / 收藏）。
+⚠ 用户的预设默认是**锁定只读**的：先 `search_prompts(id=…)` 看 `AI 编辑` 一栏。锁定时本工具会返回 `PRESET_LOCKED`，**不要绕路**（不要用 write_file 改库、也不要假装改好了）—— 请用户在「预设库 → 这条预设 → 允许 AI 编辑」解锁后再试；或者用 `save_prompt` 另存一条新预设。解锁之后才允许改。"#,
+        input_schema: r#"{"type":"object","properties":{"id":{"type":"integer","description":"要改的预设 id（search_prompts 返回的 #id）"},"title":{"type":"string","description":"新标题"},"positivePrompt":{"type":"string","description":"新的正面提示词（整段替换）"},"negativePrompt":{"type":"string","description":"新的负面提示词（整段替换；空串 = 清空）"},"kind":{"type":"string","enum":["IMAGE","VIDEO","AUDIO","MIXED"],"description":"用途"},"checkpoint":{"type":"string","description":"底模"},"sampler":{"type":"string","description":"采样器"},"scheduler":{"type":"string","description":"调度器"},"steps":{"type":"integer","description":"步数"},"cfgScale":{"type":"number","description":"CFG"},"seed":{"type":"integer","description":"种子"},"width":{"type":"integer","description":"宽"},"height":{"type":"integer","description":"高"},"batchSize":{"type":"integer","description":"批量"},"notes":{"type":"string","description":"备注"},"negativeMode":{"type":"string","enum":["keep","positive_only"],"description":"发送模式"},"tags":{"type":"array","items":{"type":"string"},"description":"标签名列表（整组替换）"}},"required":["id"],"additionalProperties":false}"#,
+        scope: "DESKTOP",
+        access: "ALLOW",
+        mutating: true,
     },
     DesktopToolSpec {
         name: "view_card_examples",

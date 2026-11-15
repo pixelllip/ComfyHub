@@ -171,8 +171,7 @@ class OutboundInfo {
   }
 
   /// 一句话结论：公网到底走不走代理。
-  String get headline =>
-      viaProxy ? '公网请求走 HTTP 代理 $proxy' : '公网请求直连，没有走代理';
+  String get headline => viaProxy ? '公网请求走 HTTP 代理 $proxy' : '公网请求直连，没有走代理';
 }
 
 /// 一次探针的结果（后端写死了目标，前端只显示）。
@@ -349,6 +348,12 @@ class Prompt {
 
   final bool favorite;
 
+  /// AI 编辑锁：true = AI 只能读取（默认），false = 允许 AI 修改。
+  ///
+  /// 用户已有的 / 用户手动新建的预设默认锁定；AI 通过 `save_prompt` 新建的预设
+  /// 默认解锁（它自己写的那条，后续还能继续改）。用户在预设库显式解锁才放开。
+  final bool locked;
+
   /// 来源: Manual（手动新建）/ ComfyUI（自动捕获）/ ComfyUI-Import（历史导入）
   final String? source;
 
@@ -382,6 +387,7 @@ class Prompt {
     this.notes,
     this.negativeMode = 'keep',
     this.favorite = false,
+    this.locked = true,
     this.source,
     this.sourceRef,
     this.hasWorkflow = false,
@@ -417,6 +423,8 @@ class Prompt {
     // （否则会静默丢失负面提示词，非 turbo 模型对此依赖较强）
     negativeMode: (j['negativeMode'] as String?) ?? 'keep',
     favorite: (j['favorite'] as bool?) ?? false,
+    // 老后端没有这个键时按**锁定**处理：只读永远比可写安全
+    locked: (j['locked'] as bool?) ?? true,
     source: j['source'] as String?,
     sourceRef: j['sourceRef'] as String?,
     hasWorkflow: (j['hasWorkflow'] as bool?) ?? false,
@@ -448,6 +456,7 @@ class Prompt {
     'notes': notes,
     'negativeMode': negativeMode,
     'favorite': favorite,
+    'locked': locked,
     'tags': tags.map((e) => e.name).toList(),
   };
 
@@ -471,6 +480,7 @@ class Prompt {
     String? notes,
     String? negativeMode,
     bool? favorite,
+    bool? locked,
     bool? hasWorkflow,
     List<Tag>? tags,
     int? mediaCount,
@@ -494,6 +504,7 @@ class Prompt {
     notes: notes ?? this.notes,
     negativeMode: negativeMode ?? this.negativeMode,
     favorite: favorite ?? this.favorite,
+    locked: locked ?? this.locked,
     source: source,
     sourceRef: sourceRef,
     hasWorkflow: hasWorkflow ?? this.hasWorkflow,
@@ -588,6 +599,7 @@ class MediaAsset {
   final String? promptNegative;
   final String? checkpoint;
   final int? seed;
+
   /// 产物自身标签 ∪ 关联提示词标签（画廊筛选与展示用）。
   final List<String> promptTags;
 

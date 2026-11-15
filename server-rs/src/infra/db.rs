@@ -106,7 +106,9 @@ pub const SCHEMA_SQL: &str = include_str!("../../../db/schema.sqlite.sql");
 /// 2026-11-09 由 14 提到 15：**配方的已验证绑定** —— `workflow_recipes` 加 `verified_json`
 /// （`comfy_submit` 跑通之后回写"这一族骨架 × 这个模型"的验证记录，下次同模型直接优先）。
 /// 又是一个**列**（走 [`NEW_COLUMNS`]）——只加列、不改表，老库补上之后全是 `'[]'`。
-pub const SCHEMA_VERSION: i64 = 15;
+/// 2026-11-15 由 15 提到 16：**常规预设的 AI 编辑锁** —— `prompts` 加 `locked`（默认 1）。
+/// 老库补上之后全是 1：用户已有的预设一律锁定，AI 只能读取；用户显式解锁后才允许编辑。
+pub const SCHEMA_VERSION: i64 = 16;
 
 /// **"这一列必须存在"的声明式清单**（2026-09-30 起）。
 ///
@@ -215,6 +217,13 @@ const NEW_COLUMNS: &[(&str, &str, &str)] = &[
         "workflow_recipes",
         "verified_json",
         "ALTER TABLE workflow_recipes ADD COLUMN verified_json TEXT NOT NULL DEFAULT '[]'",
+    ),
+    // 常规预设的 AI 编辑锁（2026-11-15）：默认 1（锁定 / 只读）。
+    // 老库补上之后全是 1 → 用户已有预设一律不允许 AI 修改；用户在界面显式解锁才放开。
+    (
+        "prompts",
+        "locked",
+        "ALTER TABLE prompts ADD COLUMN locked INTEGER NOT NULL DEFAULT 1",
     ),
 ];
 

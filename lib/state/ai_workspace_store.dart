@@ -14,7 +14,7 @@ import '../core/provider_store.dart';
 import '../core/run_event_source.dart';
 import '../core/workflow_blueprint.dart';
 import '../models/ai_models.dart';
-import '../models/models.dart' show ComfyWorkflowList;
+import '../models/models.dart' show ComfyWorkflowList, Prompt;
 
 /// 一条「AI 回复结束」通知的内容。
 ///
@@ -711,9 +711,7 @@ class AiWorkspaceStore extends ChangeNotifier {
       return '请先选择 Provider 与模型（设置 → AI 模型）';
     }
     // 有未上传成功的附件时禁止发送：否则会误认为图片已发送，实际只发送了文字
-    if (!attachments.every(
-      (a) => a.hasId || isLocalOnlyAttachmentId(a.id),
-    )) {
+    if (!attachments.every((a) => a.hasId || isLocalOnlyAttachmentId(a.id))) {
       return '有附件还没上传成功，已阻断发送。请移除它们或重新选择文件。';
     }
     // 手机上的 Run 由本机 harness 执行，模型只认**本机文件**。上传成功不等于
@@ -2674,7 +2672,8 @@ class AiWorkspaceStore extends ChangeNotifier {
         // 手机：上传失败的文件仍可只在本机用（本地 Run 不需要桌面 id）。
         final fallback = _addLocalFallback({
           for (final f in result.failed)
-            if (localPaths[f.fileName] != null) f.fileName: localPaths[f.fileName]!,
+            if (localPaths[f.fileName] != null)
+              f.fileName: localPaths[f.fileName]!,
         });
         notice = fallback > 0
             ? '有 ${result.failed.length} 个附件没上传到桌面，先只在本机用；排队提交前要重新上传。'
@@ -2824,6 +2823,14 @@ class AiWorkspaceStore extends ChangeNotifier {
   /// 是两套 id 空间，混用必然 404（表现为"生成产物后预览图不可用"）。
   String mediaThumbUrlFor(int mediaId) => _api.mediaThumbUrl(mediaId);
   String mediaPosterUrlFor(int mediaId) => _api.mediaPosterUrl(mediaId);
+
+  /// 常规预设清单（`@` 菜单「常规预设」页签用）。
+  ///
+  /// 失败**原样抛**：面板要把"读不到预设库"如实显示出来，不能伪装成"一条预设都没有"。
+  Future<List<Prompt>> listRegularPresets({
+    String? query,
+    int limit = 200,
+  }) async => (await _api.listPrompts(q: query, size: limit)).items;
 
   /// 一条提示词的工作流原文（画廊接口，但走 AI 的 http client 以便测试能拦到）。
   ///

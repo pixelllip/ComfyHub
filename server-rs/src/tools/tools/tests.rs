@@ -1218,3 +1218,94 @@ fn comfy_get_run_带回那一跑的真实参数() {
 
     std::fs::remove_dir_all(dir).ok();
 }
+
+/// 常规预设的 AI 编辑（2026-11-15）：
+///   * `save_prompt` 新建的一定是**解锁**的（AI 自己写的，后续还能改）；
+///   * `update_prompt` 遇到锁定条目返回 `PRESET_LOCKED`，一个字都不改；
+///   * 解锁条目改正文时，没传的字段（参数 / 标签 / 收藏）保持原样。
+#[test]
+fn update_prompt_refuses_locked_and_updates_unlocked_without_clearing_fields() {
+    use crate::web::routes::AppState;
+
+    let dir = crate::infra::testpaths::scratch("prompt-ai-lock");
+    std::fs::create_dir_all(dir.join("media")).unwrap();
+    let conn = crate::infra::db::open_memory().unwrap();
+    let schema = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("db")
+            .join("schema.sqlite.sql"),
+    )
+    .unwrap();
+    conn.execute_batch(&schema).unwrap();
+    let state = AppState::new(conn, ":memory:", dir.join("media"));
+    state
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO prompts (id, title, kind, positive_prompt, steps, favorite, locked)
+                 VALUES (1, '用户预设', 'IMAGE', 'locked prompt', 20, 1, 1)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO prompts (id, title, kind, positive_prompt, steps, favorite, locked)
+                 VALUES (2, '已解锁', 'IMAGE', 'unlocked prompt', 30, 1, 0)",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let refused = update_prompt(
+        &state,
+        &json!({"id": 1, "positivePrompt": "被 AI 改掉了"}),
+    )
+    .unwrap_err();
+    assert_eq!(refused.code, "PRESET_LOCKED");
+    let still: String = state
+        .with(|conn| {
+            conn.query_row("SELECT positive_prompt FROM prompts WHERE id=1", [], |r| {
+                r.get(0)
+            })
+        })
+        .unwrap();
+    assert_eq!(still, "locked prompt", "锁定条目一个字都不能改");
+
+    update_prompt(
+        &state,
+        &json!({"id": 2, "positivePrompt": "AI 改好的正文"}),
+    )
+    .unwrap();
+    let (text, steps, favorite, locked): (String, i64, i64, i64) = state
+        .with(|conn| {
+            conn.query_row(
+                "SELECT positive_prompt, steps, favorite, locked FROM prompts WHERE id=2",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+        })
+        .unwrap();
+    assert_eq!(text, "AI 改好的正文");
+    assert_eq!(steps, 30, "没传的参数要保留");
+    assert_eq!(favorite, 1, "没传的收藏要保留");
+    assert_eq!(locked, 0, "工具不许反过来把锁关上 / 打开");
+
+    let created = save_prompt(
+        &state,
+        &json!({"title": "AI 新建", "positivePrompt": "a new preset"}),
+    )
+    .unwrap();
+    assert_eq!(created.payload["locked"], false, "AI 新建的预设默认解锁");
+    let new_id = created.payload["id"].as_i64().unwrap();
+    let locked: i64 = state
+        .with(|conn| {
+            conn.query_row(
+                "SELECT locked FROM prompts WHERE id=?1",
+                rusqlite::params![new_id],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(locked, 0);
+
+    std::fs::remove_dir_all(dir).ok();
+}

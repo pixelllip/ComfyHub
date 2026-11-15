@@ -334,6 +334,7 @@ fn prompt_dto(kind: &str, pos: &str, neg: Option<&str>) -> PromptDto {
         notes: None,
         negative_mode: "keep".to_string(),
         favorite: false,
+        locked: true,
         source: None,
         source_ref: None,
         has_workflow: false,

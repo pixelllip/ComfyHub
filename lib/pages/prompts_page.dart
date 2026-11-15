@@ -1008,6 +1008,23 @@ class PromptCard extends StatelessWidget {
                       ),
                     ),
                   ),
+                  Tooltip(
+                    message: prompt.locked
+                        ? '已锁定：AI 只能读取这条预设'
+                        : '已解锁：AI 可以在对话里修改这条预设',
+                    child: Padding(
+                      padding: const EdgeInsets.only(right: 4),
+                      child: Icon(
+                        prompt.locked
+                            ? Icons.lock_outline
+                            : Icons.lock_open_outlined,
+                        size: 17,
+                        color: prompt.locked
+                            ? theme.colorScheme.outline
+                            : theme.colorScheme.primary,
+                      ),
+                    ),
+                  ),
                   if (prompt.mediaCount > 0)
                     Padding(
                       padding: const EdgeInsets.only(right: 4),
@@ -1091,6 +1108,21 @@ class PromptCard extends StatelessWidget {
                               context.read<LibraryStore>().refreshAll();
                             }
                             break;
+                          case 'toggleLock':
+                            await store.api.updatePrompt(
+                              prompt.copyWith(locked: !prompt.locked),
+                            );
+                            await store.refreshAll();
+                            messenger.showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  prompt.locked
+                                      ? '已解锁，AI 可以在对话里修改这条预设。'
+                                      : '已锁定，AI 只能读取这条预设。',
+                                ),
+                              ),
+                            );
+                            break;
                           case 'duplicate':
                             await store.api.duplicatePrompt(prompt.id);
                             await store.refreshAll();
@@ -1114,18 +1146,25 @@ class PromptCard extends StatelessWidget {
                             break;
                         }
                       },
-                      options: const [
-                        MenuOption(
+                      options: [
+                        const MenuOption(
                           value: 'edit',
                           icon: Icons.edit,
                           label: '编辑',
                         ),
                         MenuOption(
+                          value: 'toggleLock',
+                          icon: prompt.locked
+                              ? Icons.lock_open_outlined
+                              : Icons.lock_outline,
+                          label: prompt.locked ? '允许 AI 编辑' : '锁定，只让 AI 读取',
+                        ),
+                        const MenuOption(
                           value: 'duplicate',
                           icon: Icons.copy,
                           label: '复制一份',
                         ),
-                        MenuOption(
+                        const MenuOption(
                           value: 'delete',
                           icon: Icons.delete_outline,
                           label: '删除',

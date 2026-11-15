@@ -236,7 +236,7 @@ pub const VERSION: &str = "nsfw-v3";
 ///   `comfy_view_outputs` 每条多 `runKey` / `promptId`，能从图追到跑。
 ///   第 26 条 ②③ 同步写死："先读那一条的 params，不许把应用上次提交的那份当现状"。
 ///   工具 schema 与规则都变了 → bump。
-pub const PROMPT_VERSION: &str = "v77";
+pub const PROMPT_VERSION: &str = "v78";
 
 /// 第一问时按轮追加的起标题指令（`SystemPrompt.TITLE_INSTRUCTION`）。
 pub const TITLE_INSTRUCTION: &str = r#"【本次附加任务：为这个对话起标题】

@@ -550,17 +550,22 @@ pub fn catalog(policy: &crate::tools::policy::ToolPolicy) -> Vec<ToolView<'stati
 /// 而**下发给模型**的那份必须剔（`catalog`）—— 两份别混用。
 pub fn implemented() -> Vec<ToolView<'static>> {
     let mut out: Vec<ToolView<'static>> = Vec::new();
-    for tool in crate::tools::mobile_tools::MOBILE_TOOLS.iter() {
-        if is_implemented(tool.name) {
-            out.push(ToolView::from(tool));
-        }
-    }
+    // ⚠ 桌面清单先收：同名工具（`save_character_card`）的手机版描述是"手机本地 Run
+    // 也能建卡"，桌面这份是"同名合并保存"——桌面 AI 必须看到后者。
     for tool in crate::tools::desktop_tools::DESKTOP_TOOLS.iter() {
         if is_implemented(tool.name) {
             out.push(ToolView::from(tool));
         }
     }
+    for tool in crate::tools::mobile_tools::MOBILE_TOOLS.iter() {
+        if is_implemented(tool.name) && !out.iter().any(|existing| existing.name == tool.name) {
+            out.push(ToolView::from(tool));
+        }
+    }
     out.sort_by_key(|tool| tool.name);
+    // 同名工具只留一条：`save_character_card` 这类「两端都能做」的工具在手机清单与
+    // 桌面清单各声明了一份，设置页 / `/api/ai/tools` 不该看到重复行。
+    out.dedup_by_key(|tool| tool.name);
     out
 }
 
@@ -569,7 +574,7 @@ pub fn implemented() -> Vec<ToolView<'static>> {
 /// ⚠ 加一个名字之前先确认 [`execute`] 里真的有那条分支 —— 两个清单漂移的后果是
 /// **模型会去调一个必然失败的工具**（`TOOL_NOT_FOUND`），而界面上看不出为什么。
 ///
-/// 当前四十九个：手机那四个只碰本机的（Skills 两个 + 长期记忆 + 提问）+ 桌面文件工具五件
+/// 当前五十一个：手机那四个只碰本机的（Skills 两个 + 长期记忆 + 提问）+ 桌面文件工具五件
 /// （`list_dir` / `read_file` / `write_file` / `register_skill` / `delete_skill`，P4 第 40 步）
 /// + **长期记忆的读侧**（`recall_memory`，2026-11-14：提示词只放最新一截，其余按需检索）
 /// + 联网三件（`web_search` / `web_fetch` / `civitai_search`，见 [`crate::tools::web_tools`] 与
@@ -580,6 +585,8 @@ pub fn implemented() -> Vec<ToolView<'static>> {
 ///   运行的产物"：读画廊最近的图片并交给执行器自动附图，见 [`crate::comfy::media_view`]）
 /// + 资料库五件（角色卡 + 画风卡：`search/save_character_card`、`search/save_style_card`，
 ///   外加 `view_card_examples` —— 把某张卡的示例图附给模型，用来核对新产物画面元素）
+/// + **常规预设的 AI 读写两件**（`save_prompt` / `update_prompt`，2026-11-15：新建的预设
+///   默认解锁，用户已有 / 手动新建的默认锁定只读）
 /// + **图像编辑三件**（`comfy_use_media` / `comfy_use_attachment` /
 ///   `comfy_make_mask`，见 [`crate::comfy::image_edit`]）
 /// + **体检两件**（`comfy_check_inputs` / `comfy_fit_workflow`，见 [`crate::workflow::workflow_fit`]，
@@ -592,7 +599,7 @@ pub fn implemented() -> Vec<ToolView<'static>> {
 /// + **配方三件**（`comfy_learn_workflow` / `comfy_list_recipes` / `comfy_bind_recipe`，
 ///   见 [`crate::workflow::workflow_recipe`]，P4 第 67 步；学与绑都与
 ///   `POST /api/ai/workflow-recipes*` 共用一份实现）。
-pub const IMPLEMENTED: [&str; 49] = [
+pub const IMPLEMENTED: [&str; 51] = [
     "ask_follow_up",
     "ask_user_question",
     "civitai_search",
@@ -634,10 +641,12 @@ pub const IMPLEMENTED: [&str; 49] = [
     "register_skill",
     "remember",
     "save_character_card",
+    "save_prompt",
     "save_style_card",
     "search_character_cards",
     "search_prompts",
     "search_style_cards",
+    "update_prompt",
     "view_card_examples",
     "web_fetch",
     "web_search",
@@ -862,6 +871,9 @@ pub async fn execute(
         "view_card_examples" => crate::library::cards::tool_view_examples(state, arguments),
         // `search_prompts`：同一个落点的另一半 —— 库里可能已经有那个角色的完整 tag 栈
         "search_prompts" => search_prompts(state, arguments),
+        // 常规预设的 AI 写侧（2026-11-15）：新建默认解锁；改已有条目必须先过 locked 闸门。
+        "save_prompt" => save_prompt(state, arguments),
+        "update_prompt" => update_prompt(state, arguments),
         // ---- 联网三件 + 定向查询（P4 第 64 步）------
         // 这个类别是**本项目里唯一会把数据送出本机**的那一类（`ai_settings::category_of`
         // 返回 "web"），因此三件事绑定：出厂 `ASK`（确认后才发送）、
@@ -1995,6 +2007,14 @@ fn search_prompts(state: &AppState, arguments: &Value) -> Result<ToolOutcome, To
             prompt.media_count,
             prompt.created_at.as_deref().unwrap_or("?")
         ));
+        text.push_str(&format!(
+            "   AI 编辑: {}\n",
+            if prompt.locked {
+                "锁定（只读；要改用 update_prompt 之前先让用户在预设库解锁，或 save_prompt 另存一条）"
+            } else {
+                "已解锁（update_prompt 可以修改）"
+            }
+        ));
         let loras = if prompt.loras.is_empty() {
             "（无）".to_string()
         } else {
@@ -2067,6 +2087,7 @@ fn search_prompts(state: &AppState, arguments: &Value) -> Result<ToolOutcome, To
                 out.insert("checkpoint".into(), json!(prompt.checkpoint.clone().unwrap_or_default()));
                 out.insert("loras".into(), json!(prompt.loras.iter().map(|l| l.name.clone()).collect::<Vec<_>>()));
                 out.insert("tags".into(), json!(prompt.tags.iter().map(|t| t.name.clone()).collect::<Vec<_>>()));
+                out.insert("locked".into(), json!(prompt.locked));
                 if include_prompt {
                     out.insert("positivePrompt".into(), json!(prompt.positive_prompt));
                     out.insert("negativePrompt".into(), json!(prompt.negative_prompt.clone().unwrap_or_default()));
@@ -2078,11 +2099,176 @@ fn search_prompts(state: &AppState, arguments: &Value) -> Result<ToolOutcome, To
     Ok(ToolOutcome::new(text, payload))
 }
 
+/// `save_prompt`：新建一条常规预设（AI 自己写的 → 默认**解锁**，后续还能 update）。
+///
+/// 为什么不由 AI 直接调用 `POST /api/prompts`：工具层要给出稳定的结果形状与稳定错误码，
+/// 而且"AI 新建的预设默认解锁、用户新建的默认锁定"这条判据必须在**同一个落点**，
+/// 不能让模型从两套 API 里挑一个绕过锁。
+fn save_prompt(state: &AppState, arguments: &Value) -> Result<ToolOutcome, ToolFailure> {
+    let positive = string_arg(arguments, "positivePrompt")?;
+    if positive.trim().is_empty() {
+        return Err(ToolFailure::new(
+            "INVALID_ARGUMENT",
+            "positivePrompt 不能为空；先把要保存的正面提示词写出来再调用 save_prompt",
+        ));
+    }
+    let input = crate::web::inputs::PromptInput {
+        title: str_arg(arguments, "title").unwrap_or_default(),
+        kind: str_arg(arguments, "kind").unwrap_or_else(|| "IMAGE".to_string()),
+        positive_prompt: positive,
+        negative_prompt: arguments
+            .get("negativePrompt")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        checkpoint: str_arg(arguments, "checkpoint"),
+        loras: Vec::new(),
+        sampler: str_arg(arguments, "sampler"),
+        scheduler: str_arg(arguments, "scheduler"),
+        steps: int_arg(arguments, "steps"),
+        cfg_scale: arguments.get("cfgScale").and_then(Value::as_f64),
+        seed: int_arg(arguments, "seed"),
+        width: int_arg(arguments, "width"),
+        height: int_arg(arguments, "height"),
+        batch_size: int_arg(arguments, "batchSize"),
+        extra_params: Default::default(),
+        notes: str_arg(arguments, "notes"),
+        negative_mode: str_arg(arguments, "negativeMode"),
+        favorite: false,
+        // AI 自己新建的预设：默认允许它后续继续改（用户扣的锁只能由用户来上）
+        locked: Some(false),
+        tags: string_list_arg(arguments, "tags").unwrap_or_default(),
+    };
+    let id = state
+        .write(|tx| crate::library::repo::create_prompt(tx, &input))
+        .map_err(library_failure)?;
+    let title = if input.title.trim().is_empty() {
+        "（自动取正文开头）".to_string()
+    } else {
+        input.title.trim().to_string()
+    };
+    Ok(ToolOutcome::new(
+        format!(
+            "已保存常规预设 #{id}「{title}」。它是**允许 AI 编辑**的；\
+             用户已有的预设默认锁定，不要拿这个 id 去覆盖别人的条目。"
+        ),
+        json!({"id": id, "title": title, "locked": false}),
+    ))
+}
+
+/// `update_prompt`：改一条**已解锁**的常规预设。
+///
+/// 两条边界：
+///  1. **锁定就拒绝**（`PRESET_LOCKED`），并明确告诉模型下一步该做什么；
+///  2. 只改调用方明确给出的字段，其余从库里原样抄回来 —— 不能因为一次"改正文"
+///     把底模 / 采样器 / 标签 / 收藏清空。
+fn update_prompt(state: &AppState, arguments: &Value) -> Result<ToolOutcome, ToolFailure> {
+    let id = int_arg(arguments, "id").ok_or_else(|| {
+        ToolFailure::new(
+            "INVALID_ARGUMENT",
+            "update_prompt 需要 id；先用 search_prompts 找到要改的那一条",
+        )
+    })?;
+    let existing = crate::web::routes::get_prompt_dto(state, id).map_err(|_| {
+        ToolFailure::new(
+            "NOT_FOUND",
+            format!("库里没有 id={id} 的预设；先用 search_prompts 搜一下"),
+        )
+    })?;
+    if existing.locked {
+        return Err(ToolFailure::new(
+            "PRESET_LOCKED",
+            format!(
+                "预设 #{id} 是**锁定只读**的，不能由 AI 修改。\
+                 请用户在「预设库 → 这条预设 → 允许 AI 编辑」里解锁后再试；\
+                 或者用 save_prompt 把改好的版本另存成一条新预设。不要绕过这条限制。"
+            ),
+        ));
+    }
+
+    let tags = string_list_arg(arguments, "tags").unwrap_or_else(|| {
+        existing.tags.iter().map(|t| t.name.clone()).collect()
+    });
+    let input = crate::web::inputs::PromptInput {
+        title: str_arg(arguments, "title").unwrap_or_else(|| existing.title.clone()),
+        kind: str_arg(arguments, "kind").unwrap_or_else(|| existing.kind.clone()),
+        positive_prompt: str_arg(arguments, "positivePrompt")
+            .unwrap_or_else(|| existing.positive_prompt.clone()),
+        // 显式给空串 = 清空负面；缺省 = 保留
+        negative_prompt: arguments
+            .get("negativePrompt")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| existing.negative_prompt.clone()),
+        checkpoint: str_arg(arguments, "checkpoint").or_else(|| existing.checkpoint.clone()),
+        loras: existing
+            .loras
+            .iter()
+            .map(|l| crate::web::inputs::LoraRefInput {
+                name: l.name.clone(),
+                weight: l.weight,
+            })
+            .collect(),
+        sampler: str_arg(arguments, "sampler").or_else(|| existing.sampler.clone()),
+        scheduler: str_arg(arguments, "scheduler").or_else(|| existing.scheduler.clone()),
+        steps: int_arg(arguments, "steps").or(existing.steps),
+        cfg_scale: arguments
+            .get("cfgScale")
+            .and_then(Value::as_f64)
+            .or(existing.cfg_scale),
+        seed: int_arg(arguments, "seed").or(existing.seed),
+        width: int_arg(arguments, "width").or(existing.width),
+        height: int_arg(arguments, "height").or(existing.height),
+        batch_size: int_arg(arguments, "batchSize").or(existing.batch_size),
+        extra_params: existing
+            .extra_params
+            .as_object()
+            .map(|obj| {
+                obj.iter()
+                    .map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_string()))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        notes: str_arg(arguments, "notes").or_else(|| existing.notes.clone()),
+        negative_mode: str_arg(arguments, "negativeMode")
+            .or_else(|| Some(existing.negative_mode.clone())),
+        favorite: existing.favorite,
+        // 工具永远不改锁本身：解锁只能由用户在界面上做
+        locked: Some(existing.locked),
+        tags,
+    };
+    let ok = state
+        .write(|tx| crate::library::repo::update_prompt(tx, id, &input))
+        .map_err(library_failure)?;
+    if !ok {
+        return Err(ToolFailure::new(
+            "NOT_FOUND",
+            format!("预设 #{id} 已经不存在了"),
+        ));
+    }
+    Ok(ToolOutcome::new(
+        format!("已更新常规预设 #{id}。"),
+        json!({"id": id, "locked": false, "updated": true}),
+    ))
+}
+
+/// `tags` 这类"字符串数组"参数：不是数组就是没给（坏形状不静默变成空数组，
+/// 否则一次写错就会把标签全清掉）。
+fn string_list_arg(arguments: &Value, key: &str) -> Option<Vec<String>> {
+    arguments.get(key).and_then(Value::as_array).map(|items| {
+        items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect()
+    })
+}
+
 /// 与 `GET /api/capture/workflows` **同一个实现**（[`crate::comfy::comfy_dirs::workflows_json`]）——
 /// 三份目录来源、`file:<sha256>` 那把幂等钥匙、`inLibrary` 判定全都不另写一份。
 /// 各写一份的后果是"界面可列出、AI 报告不存在"。
-fn comfy_list_workflows(state: &AppState, arguments: &Value) -> Result<ToolOutcome, ToolFailure> {
-    let query = arguments
+fn comfy_list_workflows(state: &AppState, arguments: &Value) -> Result<ToolOutcome, ToolFailure> {    let query = arguments
         .get("query")
         .and_then(Value::as_str)
         .map(str::trim)

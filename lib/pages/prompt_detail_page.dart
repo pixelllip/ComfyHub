@@ -136,6 +136,17 @@ class _PromptDetailPageState extends State<PromptDetailPage> {
                 await store.api.duplicatePrompt(p.id);
                 await store.refreshAll();
                 messenger.showSnackBar(const SnackBar(content: Text('已复制')));
+              } else if (v == 'toggleLock') {
+                await store.api.updatePrompt(p.copyWith(locked: !p.locked));
+                await _load();
+                if (mounted) store.refreshAll();
+                messenger.showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      p.locked ? '已解锁，AI 可以在对话里修改这条预设。' : '已锁定，AI 只能读取这条预设。',
+                    ),
+                  ),
+                );
               } else if (v == 'delete') {
                 final ok = await confirmDialog(
                   context,
@@ -148,9 +159,18 @@ class _PromptDetailPageState extends State<PromptDetailPage> {
                 }
               }
             },
-            options: const [
-              MenuOption(value: 'duplicate', icon: Icons.copy, label: '复制一份'),
+            options: [
               MenuOption(
+                value: 'toggleLock',
+                icon: p.locked ? Icons.lock_open_outlined : Icons.lock_outline,
+                label: p.locked ? '允许 AI 编辑' : '锁定，只让 AI 读取',
+              ),
+              const MenuOption(
+                value: 'duplicate',
+                icon: Icons.copy,
+                label: '复制一份',
+              ),
+              const MenuOption(
                 value: 'delete',
                 icon: Icons.delete_outline,
                 label: '删除',
@@ -179,6 +199,17 @@ class _PromptDetailPageState extends State<PromptDetailPage> {
               runSpacing: 8,
               children: [
                 KindBadge(kind: p.kind),
+                Tooltip(
+                  message: p.locked ? '已锁定：AI 只能读取这条预设' : '已解锁：AI 可以在对话里修改这条预设',
+                  child: Chip(
+                    visualDensity: VisualDensity.compact,
+                    avatar: Icon(
+                      p.locked ? Icons.lock_outline : Icons.lock_open_outlined,
+                      size: 16,
+                    ),
+                    label: Text(p.locked ? 'AI 只读' : 'AI 可编辑'),
+                  ),
+                ),
                 if ((p.source ?? '').isNotEmpty && p.source != 'Manual')
                   _SourceBadge(source: p.source!, sourceRef: p.sourceRef),
                 Text(
