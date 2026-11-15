@@ -250,7 +250,9 @@ void main() {
   testWidgets('多列布局里 420 宽的卡片：长标签与操作都不出卡片', (tester) async {
     const longTag = '这是一个非常非常长而且还会继续变长的标签名字用来验证省略号是否生效';
     final store = await makeStore(tag: longTag);
-    final prompt = store.prompts.items.first;
+    final prompt = store.prompts.items.first.copyWith(
+      checkpoint: 'flux1-dev-fp8-${'x' * 120}.safetensors',
+    );
     await tester.pumpWidget(
       ChangeNotifierProvider<LibraryStore>.value(
         value: store,
