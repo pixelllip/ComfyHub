@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -193,7 +194,7 @@ void main() {
         ),
       ),
     );
-    tester.view.physicalSize = const Size(1200, 800);
+    tester.view.physicalSize = const Size(360, 800);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
@@ -223,6 +224,13 @@ void main() {
       lessThanOrEqualTo(cardRect.right + 0.5),
       reason: '长标签要截成省略号，不能撑出卡片',
     );
+    expect(
+      tester
+          .renderObject<RenderParagraph>(find.text(longTag).first)
+          .didExceedMaxLines,
+      isTrue,
+      reason: '长标签必须真的被截断（只裁掉不算：要出现省略号）',
+    );
 
     await tester.longPress(find.text('雨夜霓虹'));
     await tester.pumpAndSettle();
@@ -239,7 +247,7 @@ void main() {
     expect(deleteRect.right, lessThanOrEqualTo(360), reason: '多选栏按钮不许出屏');
   });
 
-  testWidgets('TEMP PromptCard 420 宽 + 长标签不溢出', (tester) async {
+  testWidgets('多列布局里 420 宽的卡片：长标签与操作都不出卡片', (tester) async {
     const longTag = '这是一个非常非常长而且还会继续变长的标签名字用来验证省略号是否生效';
     final store = await makeStore(tag: longTag);
     final prompt = store.prompts.items.first;
@@ -266,5 +274,12 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
+    expect(
+      tester
+          .renderObject<RenderParagraph>(find.text(longTag))
+          .didExceedMaxLines,
+      isTrue,
+      reason: '多列卡片更窄，长标签同样要截断',
+    );
   });
 }
