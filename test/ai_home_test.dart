@@ -1100,7 +1100,7 @@ void main() {
     expect((await store.loadDraft('c1')).text, isEmpty);
   });
 
-  testWidgets('切走时把空会话删掉，有内容的会话留着', (tester) async {
+  testWidgets('切走时空会话**不再被自动删除**（删除会写永久标记，判空判错就丢数据）', (tester) async {
     tester.view.physicalSize = const Size(1200, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -1113,11 +1113,17 @@ void main() {
         .read<AiWorkspaceStore>();
     expect(store.isEmptyConversation, isTrue);
 
-    // 再点一次「新建对话」：上一个一条消息都没有的会话应该被清掉
+    // 2026-11-08 一次清掉 50 条、2026-11-15 又踩一次：判空是拿"镜像里有没有消息"做的，
+    // 镜像没同步全时每条都像空壳 —— 自动删除 + 永久标记 = 真会话再也回不来。
+    // 现在"新建对话"只**复用**空壳（本次运行自己建的），一条都不删。
     await store.newConversation();
     await tester.pumpAndSettle();
 
-    expect(deletedConversations, contains('c1'), reason: '一条消息都没有的空会话应该被清掉');
+    expect(
+      deletedConversations,
+      isEmpty,
+      reason: '自动清理不许再删任何会话（删除标记只增不删，删错就永远回不来）',
+    );
   });
 
   testWidgets('有内容的会话切走时不会被删', (tester) async {
@@ -1833,6 +1839,57 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull, reason: '多行输入不许 overflow');
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
+  // 2026-11-15 用户报：弹出键盘后再添加附件，输入区被挤压（RenderFlex overflow）。
+  // 附件 / 提示横幅这些块现在放在输入区自己的滚动容器里，放不下就向上滚，
+  // 输入框与底行始终贴在底部。
+  testWidgets('手机 + 键盘 + 多个附件：输入区向上滚，不溢出', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    try {
+      tester.view.physicalSize = const Size(360, 780);
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        await buildAiHomePage(modalities: const ['text', 'image']),
+      );
+      await tester.pumpAndSettle();
+
+      final store = tester
+          .element(find.byType(AiHomePage))
+          .read<AiWorkspaceStore>();
+      for (final name in [
+        'a.png',
+        'b.png',
+        'c.png',
+        'd.png',
+        'e.png',
+        'f.png',
+      ]) {
+        store.addAttachment(
+          AiAttachment(
+            name: name,
+            modality: 'image',
+            mimeType: 'image/png',
+            sizeBytes: 2048,
+          ),
+        );
+      }
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: '多附件 + 键盘不许 overflow');
+      // 输入框与发送按钮必须还在可视区里：溢出时它们会被顶出屏幕。
+      expect(find.byType(TextField), findsWidgets);
+      expect(find.text('发送'), findsOneWidget);
+      expect(
+        tester.getRect(find.text('发送')).bottom,
+        lessThanOrEqualTo(780),
+        reason: '发送按钮必须留在屏幕内',
+      );
     } finally {
       debugDefaultTargetPlatformOverride = null;
     }

@@ -196,6 +196,31 @@ class _AiHomePageState extends State<AiHomePage> {
       // 目录重读一次，改动立即生效（此前模型声明需重启客户端才生效）。
       // 冷启动那一次不用：load() 自己会读目录（loaded 还没翻真，正好跳过）。
       if (mounted && _store.loaded) _store.refreshModels();
+      // 会话清单同样对齐一次：在别的页（设置 → 从桌面拉取）或另一台设备上
+      // 改过库之后，这一页此前只能靠"拉取成功且 applied>0"才刷新 ——
+      // 于是出现过"同步成功了，对话记录却要重启 App 才刷新"（2026-11-15 真机）。
+      if (mounted && _store.loaded) unawaited(_store.refreshConversations());
+    });
+    _startConversationRefreshTimer();
+  }
+
+  /// 会话列表的**周期对齐**（本页可见时才有）。
+  ///
+  /// 桌面是唯一真源，它没有"从桌面拉取"这回事 —— 但它不会知道**手机刚把会话推上来**
+  /// （`POST /api/sync/push` 写的是后端库，不经过界面）。于是用户坐在 AI 工作台时，
+  /// 手机上新建 / 改过的会话要重启电脑端才看得见（2026-11-15 用户报）。
+  ///
+  /// 判据只读一次清单（桌面是一次本地 GET，手机是一次本地库读）；内容没变时
+  /// [AiWorkspaceStore.refreshConversations] **不通知**，所以不会把侧栏变成定时重建。
+  Timer? _conversationRefreshTimer;
+
+  void _startConversationRefreshTimer() {
+    _conversationRefreshTimer?.cancel();
+    _conversationRefreshTimer = Timer.periodic(const Duration(seconds: 20), (
+      _,
+    ) {
+      if (!mounted) return;
+      unawaited(_store.refreshConversations());
     });
   }
 
@@ -288,6 +313,8 @@ class _AiHomePageState extends State<AiHomePage> {
 
   @override
   void dispose() {
+    _conversationRefreshTimer?.cancel();
+    _conversationRefreshTimer = null;
     _input.removeListener(_onInputChanged);
     _scroll.removeListener(_onScroll);
     _store.removeListener(_onStoreChanged);
@@ -865,29 +892,10 @@ class _Thread extends StatelessWidget {
                 ),
               ),
             Expanded(
-              child: Stack(
-                children: [
-                  _MessageList(store: store, controller: controller),
-                  // 「AI 正在生成」的加载提示**不做成底部浮层**：
-                  // 显示在正在生成回复的气泡底部，且只保留转圈动画。
-                  // 它现在是该气泡自身的内容，
-                  // 见 `_MessageBubble` 里 `isStreaming` 那一段。
-                  // 回到聊天底部：**仅在向上滚动之后**才出现，
-                  // 贴在对话主体右下角，不挡输入区。
-                  if (!atBottom)
-                    Positioned(
-                      right: 16,
-                      bottom: 56,
-                      child: Tooltip(
-                        message: '回到最新消息',
-                        child: FloatingActionButton.small(
-                          heroTag: 'ai-jump-bottom',
-                          onPressed: onJumpToBottom,
-                          child: const Icon(Icons.arrow_downward),
-                        ),
-                      ),
-                    ),
-                ],
+              child: _MessageArea(
+                controller: controller,
+                atBottom: atBottom,
+                onJumpToBottom: onJumpToBottom,
               ),
             ),
             // 输入区**由提问接管**：AI 等待回答时，
@@ -896,9 +904,9 @@ class _Thread extends StatelessWidget {
             // 答完（或跳过）`pendingQuestion` 变 null，普通输入框自动回来。
             ConstrainedBox(
               constraints: BoxConstraints(maxHeight: composerMax),
-              // 不套外层滚动：需要在**输入框内部**滑动（2026-11-08），
-              // 外层滚动会把那次拖动抢走。高度由输入框自己的 `maxLines`
-              // 跟着"屏幕 - 键盘 - 卡片 - 底行"算出来（见 `_composerInputMaxLines`）。
+              // 输入区内部自己在放不下时向上滚（见 `_Composer` 根部那个
+              // `SingleChildScrollView`）：拖动落在哪个控件上由那个控件先处理，
+              // 输入框里的长文本仍然由输入框自己滚动。
               child: questions.isNotEmpty
                   ? _AskComposer(
                       store: store,
@@ -922,6 +930,103 @@ class _Thread extends StatelessWidget {
         );
       },
     );
+  }
+}
+
+/// 对话消息区 + 「回到最新消息」按钮。
+///
+/// **键盘高度变化不重建这一段**：手机弹出 / 收回虚拟键盘时，`Scaffold` 的
+/// body 高度逐帧变化，`_Thread` 里那个算输入区上限的 `LayoutBuilder` 每帧都要
+/// 重跑。消息区如果直接跟着重建，一屏几十条气泡的包装 widget（以及每条气泡
+/// 里对实时版本的检查）就每帧重建一遍 —— 手机上就是"弹键盘卡一下、
+/// 收键盘再卡一下"。
+///
+/// 这里把消息区缓存在自己的 State 里：
+///   * **store 通知**（新消息 / 流式增量 / 工具卡）→ 主动作废缓存，照常重建；
+///   * **父级重建但没有 store 通知**（键盘动画、窗口改高）→ 原样交回上一次
+///     建好的子树，Flutter 整棵跳过。
+///
+/// 判据只有三个：消息列表实例、是否贴底、是否仍在生成。前两个变了就要重画；
+/// 第三个影响气泡里的转圈，也在缓存键里。
+class _MessageArea extends StatefulWidget {
+  final ScrollController controller;
+
+  /// 视口是否贴底（决定「回到最新消息」按钮出不出现）。
+  final bool atBottom;
+
+  final VoidCallback onJumpToBottom;
+
+  const _MessageArea({
+    required this.controller,
+    required this.atBottom,
+    required this.onJumpToBottom,
+  });
+
+  @override
+  State<_MessageArea> createState() => _MessageAreaState();
+}
+
+class _MessageAreaState extends State<_MessageArea> {
+  late final AiWorkspaceStore _store = context.read<AiWorkspaceStore>();
+
+  Widget? _cached;
+  List<AiMessage>? _cachedMessages;
+  bool? _cachedAtBottom;
+  String? _cachedStreamingId;
+
+  @override
+  void initState() {
+    super.initState();
+    _store.addListener(_invalidate);
+  }
+
+  @override
+  void dispose() {
+    _store.removeListener(_invalidate);
+    super.dispose();
+  }
+
+  /// store 的任何通知都可能改变气泡内容（正文 / 思考 / 工具卡 / 权限档），
+  /// 不能只看消息列表实例。通知进来就作废，下一次 build 重建。
+  void _invalidate() {
+    if (mounted) setState(() => _cached = null);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final messages = _store.messages;
+    final streamingId = _store.streamingMessage?.id;
+    final cacheHit =
+        _cached != null &&
+        identical(messages, _cachedMessages) &&
+        widget.atBottom == _cachedAtBottom &&
+        streamingId == _cachedStreamingId;
+    if (cacheHit) return _cached!;
+
+    _cachedMessages = messages;
+    _cachedAtBottom = widget.atBottom;
+    _cachedStreamingId = streamingId;
+    _cached = Stack(
+      children: [
+        _MessageList(store: _store, controller: widget.controller),
+        // 回到聊天底部：**仅在向上滚动之后**才出现，
+        // 贴在对话主体右下角，不挡输入区。
+        if (!widget.atBottom)
+          Positioned(
+            right: 16,
+            bottom: 56,
+            child: Tooltip(
+              message: '回到最新消息',
+              child: FloatingActionButton.small(
+                heroTag: 'ai-jump-bottom',
+                onPressed: widget.onJumpToBottom,
+                child: const Icon(Icons.arrow_downward),
+              ),
+            ),
+          ),
+      ],
+    );
+    return _cached!;
   }
 }
 
@@ -992,10 +1097,25 @@ class _ConversationListState extends State<_ConversationList> {
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
-          child: FilledButton.icon(
-            onPressed: () => store.newConversation(),
-            icon: const Icon(Icons.add_comment_outlined, size: 18),
-            label: const Text('新建对话'),
+          child: Row(
+            children: [
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: () => store.newConversation(),
+                  icon: const Icon(Icons.add_comment_outlined, size: 18),
+                  label: const Text('新建对话'),
+                ),
+              ),
+              const SizedBox(width: 6),
+              // 手动对齐一次：另一台设备（手机）刚推上来的会话，本页最多等 20 秒；
+              // 想立刻看到就点这里（2026-11-15 用户："电脑端也是重启才刷新"）。
+              IconButton(
+                onPressed: () => unawaited(store.refreshConversations()),
+                icon: const Icon(Icons.refresh, size: 20),
+                tooltip: '刷新会话列表',
+                visualDensity: VisualDensity.compact,
+              ),
+            ],
           ),
         ),
         // 按钮与列表之间**不画横线**：这里留白本身就够分开，
@@ -1337,6 +1457,7 @@ class _MessageList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (store.messages.isEmpty) return _EmptyThread(store: store);
+    aiMessageListBuilds++;
 
     // 最后一条用户消息的位置：它**之后**的助手消息还"有效"，之前的助手消息
     // 已经被用户的新提问顶掉 —— 结尾提问卡要据此自动收起（见 `_AskFollowUpCard`）。
@@ -1388,6 +1509,10 @@ class _MessageList extends StatelessWidget {
 /// 生产路径上只加一次自增，不参与任何逻辑判断。
 @visibleForTesting
 int aiChatBubbleBuilds = 0;
+
+/// 消息区整棵树 build 的次数（回归用例用它证明"键盘弹起 / 收回不会重建整段对话"）。
+@visibleForTesting
+int aiMessageListBuilds = 0;
 
 /// 侧栏整栏 build 的次数（回归用例用它证明"与侧栏无关的通知不会重建侧栏"）。
 ///
@@ -4092,19 +4217,20 @@ class _ComposerState extends State<_Composer> {
     return view.viewInsets.bottom / dpr;
   }
 
-  /// 输入框最多能长几行：**屏幕 - 键盘 - 已选卡片 - 底行**剩下多少算多少。
+  /// 输入框最多能长几行：**输入区上限 - 已选卡片 - 底行**剩下多少算多少。
   ///
-  /// 超过该行数时文本在输入框**内部**滚动，
-  /// 整个输入区不会顶到 AppBar 上 —— 键盘高度可变，所以每次 build 都现算。
+  /// 超过该行数时文本在输入框**内部**滚动。上方那些可以滚动的块（提示横幅 /
+  /// 附件 / Skill 菜单 / 卡片面板）不占这里的预算 —— 它们由输入区外层的
+  /// `SingleChildScrollView` 吸收，放不下时向上滚，不会把输入框和底行挤出去。
   int get _inputMaxLines {
     final cards =
         _characterCards.length +
         (_styleCard != null ? 1 : 0) +
         (_regularPreset != null ? 1 : 0);
-    // 一行大约放两张 chip；留一点余量。
-    final chipRows = cards == 0 ? 0 : (cards + 1) ~/ 2;
-    // 底行 76 + chip 每行 52 + 输入区上下留白 20 + 余量 20
-    final reserved = 76.0 + chipRows * 52.0 + 20.0 + 20.0;
+    // 已选卡片改成**一行横向滚动**，所以只占一行的高度。
+    final chips = cards == 0 ? 0.0 : 52.0;
+    // 底行 76 + 卡片行 52 + 输入区上下留白 20 + 余量 20
+    final reserved = 76.0 + chips + 20.0 + 20.0;
     final available = widget.maxHeight - reserved;
     final lines = (available / 32).floor();
     if (lines < 1) return 1;
@@ -4129,258 +4255,265 @@ class _ComposerState extends State<_Composer> {
       // 比左右两栏再高一档，避免和导航栏 / 会话列表糊成同一个灰块。
       color: theme.colorScheme.surfaceContainer,
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-      child: Column(
-        // 输入区按内容取高（上限由页面那层 ConstrainedBox 给）：写成 max 会把
-        // 上限当成实际高度，桌面端输入区一下吃掉 960px、消息区只剩一条缝。
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (store.notice != null)
-            _Banner(
-              text: store.notice!,
-              icon: Icons.info_outline,
-              onClose: store.clearNotice,
-            ),
-          if (store.error != null)
-            _Banner(text: store.error!, icon: Icons.error_outline),
-          if (blockers.isNotEmpty)
-            _Banner(
-              text:
-                  '附件未通过准入，发送会被阻断。\n${blockers.map((b) => '· $b').join('\n')}',
-              icon: Icons.block,
-              error: true,
-            ),
-          if (store.attachments.isNotEmpty || store.uploadingAttachments)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (var i = 0; i < store.attachments.length; i++)
-                    _AttachmentTile(
-                      key: ValueKey('attach-${store.attachments[i].id ?? i}'),
-                      attachment: store.attachments[i],
-                      // 图片给缩略图、视频给预览帧（后端同一张 /thumb 接口，抽不出来回 204）
-                      thumbUrl: store.thumbUrlFor(store.attachments[i].id),
-                      fileUrl: store.fileUrlFor(store.attachments[i].id),
-                      blockers: store.preflight?.blockersAt(i) ?? const [],
-                      onRemove: () => store.removeAttachmentAt(i),
-                    ),
-                  if (store.uploadingAttachments)
-                    const SizedBox(
-                      width: 92,
-                      height: 92,
-                      child: Center(
-                        child: SizedBox(
-                          width: 20,
-                          height: 20,
-                          child: CircularProgressIndicator(strokeWidth: 2),
+      // 内容超出上限时**整块向上滚**（`reverse` = 停在底部）：
+      // 附件 / 提示横幅 / Skill 菜单 / 已选卡片再多，输入框与底行也始终贴着底部，
+      // 不会被挤出屏外，也不会把外面的消息区顶掉。超过上限时向上拖才能看到附件，
+      // 这是"内容真的放不下"时的兜底；正常数量下不会出现滚动。
+      child: SingleChildScrollView(
+        reverse: true,
+        child: Column(
+          // 输入区按内容取高（上限由页面那层 ConstrainedBox 给）：写成 max 会把
+          // 上限当成实际高度，桌面端输入区一下吃掉 960px、消息区只剩一条缝。
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (store.notice != null)
+              _Banner(
+                text: store.notice!,
+                icon: Icons.info_outline,
+                onClose: store.clearNotice,
+              ),
+            if (store.error != null)
+              _Banner(text: store.error!, icon: Icons.error_outline),
+            if (blockers.isNotEmpty)
+              _Banner(
+                text:
+                    '附件未通过准入，发送会被阻断。\n${blockers.map((b) => '· $b').join('\n')}',
+                icon: Icons.block,
+                error: true,
+              ),
+            if (store.attachments.isNotEmpty || store.uploadingAttachments)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (var i = 0; i < store.attachments.length; i++)
+                      _AttachmentTile(
+                        key: ValueKey('attach-${store.attachments[i].id ?? i}'),
+                        attachment: store.attachments[i],
+                        // 图片给缩略图、视频给预览帧（后端同一张 /thumb 接口，抽不出来回 204）
+                        thumbUrl: store.thumbUrlFor(store.attachments[i].id),
+                        fileUrl: store.fileUrlFor(store.attachments[i].id),
+                        blockers: store.preflight?.blockersAt(i) ?? const [],
+                        onRemove: () => store.removeAttachmentAt(i),
+                      ),
+                    if (store.uploadingAttachments)
+                      const SizedBox(
+                        width: 92,
+                        height: 92,
+                        child: Center(
+                          child: SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
                         ),
                       ),
-                    ),
-                ],
-              ),
-            ),
-          // Skills 的 `/` 菜单（M5）：只列可见的几条，懒构建，点一条就写进输入框
-          if (slashMatches.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              child: ConstrainedBox(
-                // 键盘弹起时窗口只剩一半：固定 180 会把输入区顶出屏幕
-                //（真机 2026-11-08 实测 `BOTTOM OVERFLOWED BY 17 PIXELS`）。
-                // 跟着可用高度收一收，最多仍是 180。
-                constraints: BoxConstraints(
-                  maxHeight:
-                      ((MediaQuery.sizeOf(context).height -
-                                  _keyboardInset(context)) *
-                              0.28)
-                          .clamp(110.0, 180.0)
-                          .toDouble(),
+                  ],
                 ),
-                // 底色必须由 Material 给：用 Container 的 decoration 会盖掉
-                // ListTile 的水波纹（Flutter 会直接抛断言）
-                child: Material(
-                  color: theme.colorScheme.surfaceContainerHighest.withValues(
-                    alpha: 0.4,
+              ),
+            // Skills 的 `/` 菜单（M5）：只列可见的几条，懒构建，点一条就写进输入框
+            if (slashMatches.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: ConstrainedBox(
+                  // 键盘弹起时窗口只剩一半：固定 180 会把输入区顶出屏幕
+                  //（真机 2026-11-08 实测 `BOTTOM OVERFLOWED BY 17 PIXELS`）。
+                  // 跟着可用高度收一收，最多仍是 180。
+                  constraints: BoxConstraints(
+                    maxHeight:
+                        ((MediaQuery.sizeOf(context).height -
+                                    _keyboardInset(context)) *
+                                0.28)
+                            .clamp(110.0, 180.0)
+                            .toDouble(),
                   ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(8),
-                    side: BorderSide(color: theme.dividerColor),
+                  // 底色必须由 Material 给：用 Container 的 decoration 会盖掉
+                  // ListTile 的水波纹（Flutter 会直接抛断言）
+                  child: Material(
+                    color: theme.colorScheme.surfaceContainerHighest.withValues(
+                      alpha: 0.4,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      side: BorderSide(color: theme.dividerColor),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: ListView.builder(
+                      shrinkWrap: true,
+                      padding: EdgeInsets.zero,
+                      itemCount: slashMatches.length,
+                      itemBuilder: (context, i) {
+                        final skill = slashMatches[i];
+                        return ListTile(
+                          dense: true,
+                          visualDensity: VisualDensity.compact,
+                          title: Text(
+                            '/${skill.name}',
+                            style: theme.textTheme.labelMedium,
+                          ),
+                          subtitle: Text(
+                            skill.oneLine.isEmpty
+                                ? skill.sourceLabel
+                                : skill.oneLine,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelSmall,
+                          ),
+                          trailing: _Badge(skill.sourceLabel),
+                          onTap: () => _insertSlash(skill),
+                        );
+                      },
+                    ),
                   ),
-                  clipBehavior: Clip.antiAlias,
-                  child: ListView.builder(
-                    shrinkWrap: true,
-                    padding: EdgeInsets.zero,
-                    itemCount: slashMatches.length,
-                    itemBuilder: (context, i) {
-                      final skill = slashMatches[i];
-                      return ListTile(
-                        dense: true,
-                        visualDensity: VisualDensity.compact,
-                        title: Text(
-                          '/${skill.name}',
-                          style: theme.textTheme.labelMedium,
-                        ),
-                        subtitle: Text(
-                          skill.oneLine.isEmpty
-                              ? skill.sourceLabel
-                              : skill.oneLine,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.labelSmall,
-                        ),
-                        trailing: _Badge(skill.sourceLabel),
-                        onTap: () => _insertSlash(skill),
-                      );
+                ),
+              ),
+            // 卡片面板（角色卡 / 画风卡）：在输入框上方，和 `/` 菜单同一套位置。
+            // 手机走底部弹层（见 `_openCards`），这里只剩电脑端的内嵌面板。
+            if (_cardsOpen) _cardsPanel(theme),
+            // 排版：上一行整宽输入框，下一行 [附件] [模型选择] …… [发送]
+            Shortcuts(
+              // 回车 = 发送只在**电脑端**。手机软键盘的回车为 `TextInputAction.newline`，
+              // 但个别输入法会将其作为原始 Enter 键事件上报 —— 在此绑定会直接发送。
+              // 手机端不绑定，回车一律走输入框自身的换行行为。
+              shortcuts:
+                  (theme.platform == TargetPlatform.android ||
+                      theme.platform == TargetPlatform.iOS)
+                  ? const <ShortcutActivator, Intent>{}
+                  : const {
+                      SingleActivator(LogicalKeyboardKey.enter): _SendIntent(),
+                    },
+              child: Actions(
+                actions: {
+                  _SendIntent: CallbackAction<_SendIntent>(
+                    onInvoke: (_) {
+                      // `/` 菜单开着时回车不发送（否则会把半截 skill 名发出去）
+                      if (_slashMatches.isNotEmpty) return null;
+                      // 组字期间的判断在 `_submit()` 里（按钮也走同一条路）
+                      _submit();
+                      return null;
                     },
                   ),
+                },
+                child: Focus(
+                  // Ctrl+V 粘贴附件。
+                  //
+                  // ⚠ 为什么把 handler 放在**这里**（紧贴 TextField 外面）：
+                  // 按键是从焦点节点**往上冒泡**的，而"粘文本"是 `DefaultTextEditingShortcuts`
+                  // 挂在很上面的 `Shortcuts` 里处理的。我的节点只要比它更靠近 TextField，
+                  // 就一定能先看到 Ctrl+V。
+                  //
+                  // `canRequestFocus: false`：它只当"按键监听器"用，**不许抢文本框的焦点**。
+                  canRequestFocus: false,
+                  skipTraversal: true,
+                  onKeyEvent: _onComposerKey,
+                  child: TextField(
+                    controller: widget.controller,
+                    focusNode: widget.focusNode,
+                    // 行数上限按"屏幕 - 键盘 - 卡片 - 底行"现算（见 build 里的
+                    // `inputMax`）；超出时文本在输入框**内部**滚动，不顶 AppBar。
+                    minLines: inputMax >= 2 ? 2 : 1,
+                    maxLines: inputMax,
+                    textInputAction: TextInputAction.newline,
+                    // ⚠ 右键「粘贴」必须换成我们自己的那条，否则它只读文本、
+                    // 会把"文件路径"当内容贴进来（见 `_composerContextMenu`）
+                    contextMenuBuilder: _composerContextMenu,
+                    decoration: InputDecoration(
+                      // 手机键盘的 Enter 就是换行，没有"Shift+Enter"这一说；
+                      // 桌面才提示这套快捷键。
+                      hintText: switch (defaultTargetPlatform) {
+                        TargetPlatform.android || TargetPlatform.iOS =>
+                          '描述你的生图需求。/ 可以调用 Skill，@ 可以插入角色卡（可多张）、画风卡或常规预设。',
+                        _ => '描述你的生图需求。/ 可以调用 Skill，@ 可以插入角色卡（可多张）、画风卡或常规预设。Enter 发送，Shift+Enter 换行。',
+                      },
+                      border: const OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
                 ),
               ),
             ),
-          // 卡片面板（角色卡 / 画风卡）：在输入框上方，和 `/` 菜单同一套位置。
-          // 手机走底部弹层（见 `_openCards`），这里只剩电脑端的内嵌面板。
-          if (_cardsOpen) _cardsPanel(theme),
-          // 排版：上一行整宽输入框，下一行 [附件] [模型选择] …… [发送]
-          Shortcuts(
-            // 回车 = 发送只在**电脑端**。手机软键盘的回车为 `TextInputAction.newline`，
-            // 但个别输入法会将其作为原始 Enter 键事件上报 —— 在此绑定会直接发送。
-            // 手机端不绑定，回车一律走输入框自身的换行行为。
-            shortcuts:
-                (theme.platform == TargetPlatform.android ||
-                    theme.platform == TargetPlatform.iOS)
-                ? const <ShortcutActivator, Intent>{}
-                : const {
-                    SingleActivator(LogicalKeyboardKey.enter): _SendIntent(),
-                  },
-            child: Actions(
-              actions: {
-                _SendIntent: CallbackAction<_SendIntent>(
-                  onInvoke: (_) {
-                    // `/` 菜单开着时回车不发送（否则会把半截 skill 名发出去）
-                    if (_slashMatches.isNotEmpty) return null;
-                    // 组字期间的判断在 `_submit()` 里（按钮也走同一条路）
-                    _submit();
-                    return null;
-                  },
-                ),
+            // 已选卡片放在**输入框下面**：输入区为"底部锚定 + 内部滚动"（reverse），
+            // 放在输入框上方的 chip 会被长文本顶出可视区；放在下方则始终贴着
+            // 底行，长文本只在输入框内部滚动。
+            if (_characterCards.isNotEmpty ||
+                _styleCard != null ||
+                _regularPreset != null)
+              _cardChips(theme),
+            const SizedBox(height: 8),
+            // 底行排版约束：
+            //   · **一行放不下时折行**，不使用横向滚动；
+            //   · **操作控件靠左；发送（宽屏另含 token 汇总）靠右**。
+            //
+            //   ① token 汇总被挤没 + 发送按钮不贴右（2026-09-20）：汇总当时是 loose 的
+            //      `Flexible`，用不满的那截空白落在**按钮右边**，按钮就不贴右；它和
+            //      `Spacer` 还各占 1 flex，窗口一窄先被省略。→ 汇总固定占位（≤220，
+            //      只因为自己太长才省略），发送放最后、不参与压缩。
+            //   ② 控件显示不全（2026-09-20）：操作组曾经是"唯一的 `Expanded` + 横向
+            //      滚动"，窄窗口下视口只剩 21px（内容 847px），权限档 / 模型选择被从
+            //      **左边缘**裁掉。→ 换成折行。
+            //   ③ 折行后的排版：将"附件(40) / 权限档(187) / 模型(296 撑满) / 思考(70)"直接折行，
+            //      结果为**三行**、每行右侧大片空白、权限档单独位于第一行。
+            //      原因是各控件的固有宽度相差一个数量级。→ 窄屏时这四项统一退为
+            //      **等宽图标按钮**（各约 48px）：一行放得下则一行，放不下再折行，
+            //      每行均为整齐的等宽图标。
+            //
+            //   ④ 整排靠右：窄屏该排此前为**一个 `Wrap(alignment: end)`**（四项控件 + 发送），
+            //      整排一起靠右，"附件"左侧留出大片空白。→ 窄屏同样拆为 `Row`：
+            //      左侧 `Expanded`（start 对齐）、右侧发送，见下方分支注释。
+            //
+            // 宽屏右侧那两件（token 汇总 + 发送）走同一个 `Wrap`（end 对齐 = 整体贴右，
+            // 换行后最后一行也贴右）。
+            LayoutBuilder(
+              builder: (context, constraints) {
+                // 三档（按钮过小时难以点击，且不显示关键信息；
+                // 特定宽度下控件变为两行排列）：
+                //
+                //   ① ≥ [_fullLabelWidth]：控件带**全称**（"自动允许（无需批准）"、模型名 + 能力徽标）
+                //   ② [_shortLabelWidth] ~ [_fullLabelWidth]：控件带**短标签**
+                //      （"自动"/"询问"、"默认"/"高"）+ 模型名 —— 关键信息都还在，只是压掉了长文案
+                //   ③ < [_shortLabelWidth]：控件退成**图标按钮**（信息进 tooltip，一个都不丢）
+                //
+                // 为什么以前会难看：老版只有"全称 / 图标"两档，而四枚控件的**固有宽度差一个
+                // 数量级**（44 / 187 / 296 / 70），于是中等宽度下 `Wrap` 一折就是
+                // **两行 + 每行右边一大片空白 + 权限档孤零零挂一行**。
+                // 短标签把四枚压到 ~300px 以内，一档就能和发送挤在一排 —— 折行那件事不发生。
+                //
+                // ⚠ 折行仍然保留（`FilterChipRow` 是 `Wrap`）：那是**最后一道保险**，
+                // 不是主要排版手段；真折了也不会被裁掉任何控件。
+                final density = constraints.maxWidth >= _fullLabelWidth
+                    ? _ComposerLabel.full
+                    : constraints.maxWidth >= _shortLabelWidth
+                    ? _ComposerLabel.short
+                    : _ComposerLabel.icon;
+                // token 汇总属于**纯展示项**，宽度不足时优先隐藏，
+                // 但不应在中等宽度就消失，因此单独设置门限。
+                final showSummary = constraints.maxWidth >= _summaryWidth;
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    // 操作组自己折行（宽裕时只占一行，不会把右边的汇总 / 发送顶出去）
+                    Expanded(
+                      child: FilterChipRow(
+                        key: const Key('ai-composer-actions'),
+                        alignment: WrapAlignment.start,
+                        // 四枚按钮的间距**只由这一个值决定**（各按钮自己不再带
+                        // 左右 padding，见 `_PermissionPicker` 与 "+" 的注释）。
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: _composerActions(density),
+                      ),
+                    ),
+                    if (showSummary) ..._composerSummary(store, theme),
+                    _sendButton(store),
+                  ],
+                );
               },
-              child: Focus(
-                // Ctrl+V 粘贴附件。
-                //
-                // ⚠ 为什么把 handler 放在**这里**（紧贴 TextField 外面）：
-                // 按键是从焦点节点**往上冒泡**的，而"粘文本"是 `DefaultTextEditingShortcuts`
-                // 挂在很上面的 `Shortcuts` 里处理的。我的节点只要比它更靠近 TextField，
-                // 就一定能先看到 Ctrl+V。
-                //
-                // `canRequestFocus: false`：它只当"按键监听器"用，**不许抢文本框的焦点**。
-                canRequestFocus: false,
-                skipTraversal: true,
-                onKeyEvent: _onComposerKey,
-                child: TextField(
-                  controller: widget.controller,
-                  focusNode: widget.focusNode,
-                  // 行数上限按"屏幕 - 键盘 - 卡片 - 底行"现算（见 build 里的
-                  // `inputMax`）；超出时文本在输入框**内部**滚动，不顶 AppBar。
-                  minLines: inputMax >= 2 ? 2 : 1,
-                  maxLines: inputMax,
-                  textInputAction: TextInputAction.newline,
-                  // ⚠ 右键「粘贴」必须换成我们自己的那条，否则它只读文本、
-                  // 会把"文件路径"当内容贴进来（见 `_composerContextMenu`）
-                  contextMenuBuilder: _composerContextMenu,
-                  decoration: InputDecoration(
-                    // 手机键盘的 Enter 就是换行，没有"Shift+Enter"这一说；
-                    // 桌面才提示这套快捷键。
-                    hintText: switch (defaultTargetPlatform) {
-                      TargetPlatform.android || TargetPlatform.iOS =>
-                        '描述你的生图需求。/ 可以调用 Skill，@ 可以插入角色卡（可多张）、画风卡或常规预设。',
-                      _ => '描述你的生图需求。/ 可以调用 Skill，@ 可以插入角色卡（可多张）、画风卡或常规预设。Enter 发送，Shift+Enter 换行。',
-                    },
-                    border: const OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                ),
-              ),
             ),
-          ),
-          // 已选卡片放在**输入框下面**：输入区为"底部锚定 + 内部滚动"（reverse），
-          // 放在输入框上方的 chip 会被长文本顶出可视区；放在下方则始终贴着
-          // 底行，长文本只在输入框内部滚动。
-          if (_characterCards.isNotEmpty ||
-              _styleCard != null ||
-              _regularPreset != null)
-            _cardChips(theme),
-          const SizedBox(height: 8),
-          // 底行排版约束：
-          //   · **一行放不下时折行**，不使用横向滚动；
-          //   · **操作控件靠左；发送（宽屏另含 token 汇总）靠右**。
-          //
-          //   ① token 汇总被挤没 + 发送按钮不贴右（2026-09-20）：汇总当时是 loose 的
-          //      `Flexible`，用不满的那截空白落在**按钮右边**，按钮就不贴右；它和
-          //      `Spacer` 还各占 1 flex，窗口一窄先被省略。→ 汇总固定占位（≤220，
-          //      只因为自己太长才省略），发送放最后、不参与压缩。
-          //   ② 控件显示不全（2026-09-20）：操作组曾经是"唯一的 `Expanded` + 横向
-          //      滚动"，窄窗口下视口只剩 21px（内容 847px），权限档 / 模型选择被从
-          //      **左边缘**裁掉。→ 换成折行。
-          //   ③ 折行后的排版：将"附件(40) / 权限档(187) / 模型(296 撑满) / 思考(70)"直接折行，
-          //      结果为**三行**、每行右侧大片空白、权限档单独位于第一行。
-          //      原因是各控件的固有宽度相差一个数量级。→ 窄屏时这四项统一退为
-          //      **等宽图标按钮**（各约 48px）：一行放得下则一行，放不下再折行，
-          //      每行均为整齐的等宽图标。
-          //
-          //   ④ 整排靠右：窄屏该排此前为**一个 `Wrap(alignment: end)`**（四项控件 + 发送），
-          //      整排一起靠右，"附件"左侧留出大片空白。→ 窄屏同样拆为 `Row`：
-          //      左侧 `Expanded`（start 对齐）、右侧发送，见下方分支注释。
-          //
-          // 宽屏右侧那两件（token 汇总 + 发送）走同一个 `Wrap`（end 对齐 = 整体贴右，
-          // 换行后最后一行也贴右）。
-          LayoutBuilder(
-            builder: (context, constraints) {
-              // 三档（按钮过小时难以点击，且不显示关键信息；
-              // 特定宽度下控件变为两行排列）：
-              //
-              //   ① ≥ [_fullLabelWidth]：控件带**全称**（"自动允许（无需批准）"、模型名 + 能力徽标）
-              //   ② [_shortLabelWidth] ~ [_fullLabelWidth]：控件带**短标签**
-              //      （"自动"/"询问"、"默认"/"高"）+ 模型名 —— 关键信息都还在，只是压掉了长文案
-              //   ③ < [_shortLabelWidth]：控件退成**图标按钮**（信息进 tooltip，一个都不丢）
-              //
-              // 为什么以前会难看：老版只有"全称 / 图标"两档，而四枚控件的**固有宽度差一个
-              // 数量级**（44 / 187 / 296 / 70），于是中等宽度下 `Wrap` 一折就是
-              // **两行 + 每行右边一大片空白 + 权限档孤零零挂一行**。
-              // 短标签把四枚压到 ~300px 以内，一档就能和发送挤在一排 —— 折行那件事不发生。
-              //
-              // ⚠ 折行仍然保留（`FilterChipRow` 是 `Wrap`）：那是**最后一道保险**，
-              // 不是主要排版手段；真折了也不会被裁掉任何控件。
-              final density = constraints.maxWidth >= _fullLabelWidth
-                  ? _ComposerLabel.full
-                  : constraints.maxWidth >= _shortLabelWidth
-                  ? _ComposerLabel.short
-                  : _ComposerLabel.icon;
-              // token 汇总属于**纯展示项**，宽度不足时优先隐藏，
-              // 但不应在中等宽度就消失，因此单独设置门限。
-              final showSummary = constraints.maxWidth >= _summaryWidth;
-              return Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  // 操作组自己折行（宽裕时只占一行，不会把右边的汇总 / 发送顶出去）
-                  Expanded(
-                    child: FilterChipRow(
-                      key: const Key('ai-composer-actions'),
-                      alignment: WrapAlignment.start,
-                      // 四枚按钮的间距**只由这一个值决定**（各按钮自己不再带
-                      // 左右 padding，见 `_PermissionPicker` 与 "+" 的注释）。
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: _composerActions(density),
-                    ),
-                  ),
-                  if (showSummary) ..._composerSummary(store, theme),
-                  _sendButton(store),
-                ],
-              );
-            },
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -4811,84 +4944,90 @@ class _ComposerState extends State<_Composer> {
     );
   }
 
-  /// 已选中的卡：输入框上方一排 chip，点 × 取消（角色卡一张一个 chip）。
+  /// 已选中的卡：输入框下方一排 chip，点 × 取消（角色卡一张一个 chip）。
+  ///
+  /// **一行横向滚动**，不折行：卡片多、名字长时，折行会把输入框往上顶掉；
+  /// 横向滚动下它永远只占一行，行高预算（见 `_inputMaxLines`）也就是定值。
   Widget _cardChips(ThemeData theme) {
+    final chips = <Widget>[
+      if (_regularPreset != null)
+        InputChip(
+          key: ValueKey('regular-preset-chip-${_regularPreset!.id}'),
+          avatar: Icon(
+            _regularPreset!.locked
+                ? Icons.lock_outline
+                : Icons.lock_open_outlined,
+            size: 16,
+            color: theme.colorScheme.primary,
+          ),
+          label: Text(
+            '预设 · ${_regularPreset!.title.isEmpty ? '未命名' : _regularPreset!.title}'
+            '（${_regularPresetUse?.label ?? ''}）',
+            style: theme.textTheme.labelSmall,
+          ),
+          visualDensity: VisualDensity.compact,
+          onPressed: () => _showPresetMentionDetail(
+            _regularPreset!,
+            _regularPresetUse ?? RegularPresetUse.promptOnly,
+          ),
+          onDeleted: () => setState(() {
+            _regularPreset = null;
+            _regularPresetUse = null;
+          }),
+        ),
+      if (_styleCard != null)
+        InputChip(
+          avatar: Icon(
+            Icons.palette_outlined,
+            size: 16,
+            color: theme.colorScheme.primary,
+          ),
+          label: Text(
+            '画风卡 · ${_styleCard!.name}',
+            style: theme.textTheme.labelSmall,
+          ),
+          visualDensity: VisualDensity.compact,
+          // 点 chip 看这张卡的正文（只读）—— 选中的卡是"发出去的样子"，
+          // 改它要去卡片库，所以这里只给看。
+          onPressed: () => _showCardDetail(
+            title: '画风卡 · ${_styleCard!.name}',
+            prompt: _styleCard!.prompt ?? '',
+          ),
+          onDeleted: () => setState(() => _styleCard = null),
+        ),
+      for (final card in _characterCards)
+        InputChip(
+          key: ValueKey('character-card-chip-${card.id}'),
+          avatar: Icon(
+            Icons.badge_outlined,
+            size: 16,
+            color: theme.colorScheme.primary,
+          ),
+          label: Text('角色卡 · ${card.name}', style: theme.textTheme.labelSmall),
+          visualDensity: VisualDensity.compact,
+          onPressed: () => _showCardDetail(
+            title: '角色卡 · ${card.name}',
+            prompt: card.prompt ?? '',
+            negative: card.negative,
+          ),
+          onDeleted: () => setState(
+            () => _characterCards.removeWhere((c) => c.id == card.id),
+          ),
+        ),
+    ];
+    if (chips.isEmpty) return const SizedBox.shrink();
     return Padding(
-      // 与输入框间距收紧：上面 4、下面 2，
-      // 行高总预算在 `_inputMaxLines` 里按 52/行算过，收一点不会引出溢出。
       padding: const EdgeInsets.only(top: 4, bottom: 2),
-      child: Wrap(
-        spacing: 8,
-        runSpacing: 6,
-        children: [
-          if (_regularPreset != null)
-            InputChip(
-              key: ValueKey('regular-preset-chip-${_regularPreset!.id}'),
-              avatar: Icon(
-                _regularPreset!.locked
-                    ? Icons.lock_outline
-                    : Icons.lock_open_outlined,
-                size: 16,
-                color: theme.colorScheme.primary,
-              ),
-              label: Text(
-                '预设 · ${_regularPreset!.title.isEmpty ? '未命名' : _regularPreset!.title}'
-                '（${_regularPresetUse?.label ?? ''}）',
-                style: theme.textTheme.labelSmall,
-              ),
-              visualDensity: VisualDensity.compact,
-              onPressed: () => _showPresetMentionDetail(
-                _regularPreset!,
-                _regularPresetUse ?? RegularPresetUse.promptOnly,
-              ),
-              onDeleted: () => setState(() {
-                _regularPreset = null;
-                _regularPresetUse = null;
-              }),
-            ),
-          if (_styleCard != null)
-            InputChip(
-              avatar: Icon(
-                Icons.palette_outlined,
-                size: 16,
-                color: theme.colorScheme.primary,
-              ),
-              label: Text(
-                '画风卡 · ${_styleCard!.name}',
-                style: theme.textTheme.labelSmall,
-              ),
-              visualDensity: VisualDensity.compact,
-              // 点 chip 看这张卡的正文（只读）—— 选中的卡是"发出去的样子"，
-              // 改它要去卡片库，所以这里只给看。
-              onPressed: () => _showCardDetail(
-                title: '画风卡 · ${_styleCard!.name}',
-                prompt: _styleCard!.prompt ?? '',
-              ),
-              onDeleted: () => setState(() => _styleCard = null),
-            ),
-          for (final card in _characterCards)
-            InputChip(
-              key: ValueKey('character-card-chip-${card.id}'),
-              avatar: Icon(
-                Icons.badge_outlined,
-                size: 16,
-                color: theme.colorScheme.primary,
-              ),
-              label: Text(
-                '角色卡 · ${card.name}',
-                style: theme.textTheme.labelSmall,
-              ),
-              visualDensity: VisualDensity.compact,
-              onPressed: () => _showCardDetail(
-                title: '角色卡 · ${card.name}',
-                prompt: card.prompt ?? '',
-                negative: card.negative,
-              ),
-              onDeleted: () => setState(
-                () => _characterCards.removeWhere((c) => c.id == card.id),
-              ),
-            ),
-        ],
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            for (var i = 0; i < chips.length; i++) ...[
+              if (i > 0) const SizedBox(width: 8),
+              chips[i],
+            ],
+          ],
+        ),
       ),
     );
   }
@@ -5775,6 +5914,10 @@ class _MessageAttachment extends StatelessWidget {
     // 会被转到浏览器打开）。
     // 有缩略图 = 后端认得出这是图片，直接按图片预览。
     final isImage = thumbUrl != null;
+    // 桌面**拿不到这个文件**：`local-…` 是手机上的本机附件（选图时桌面不在线，
+    // 内联给模型只用了手机那份），其余情况多半是附件被清掉了。两种情况都要说人话。
+    final fromPhone = (attachmentId ?? '').startsWith('local-');
+    final missingHere = thumbUrl == null && fileUrl == null;
     final label = attachmentDisplayName(name, hasPreview: isImage);
     return GestureDetector(
       // 右键与画廊详情页同一套：复制文件 / 复制文件地址 / 复制文件名。
@@ -5786,7 +5929,9 @@ class _MessageAttachment extends StatelessWidget {
         fileUrl: fileUrl,
       ),
       child: Tooltip(
-        message: '$label\n点击在应用内预览（弹窗）\n右键复制文件 / 地址 / 文件名',
+        message: missingHere
+            ? '$label\n${fromPhone ? '这个附件在手机上，桌面没有它的文件' : '这台机器上找不到这个附件（可能已被删除）'}'
+            : '$label\n点击在应用内预览（弹窗）\n右键复制文件 / 地址 / 文件名',
         child: InkWell(
           onTap: fileUrl == null
               ? null
@@ -5810,7 +5955,11 @@ class _MessageAttachment extends StatelessWidget {
             child: thumbUrl == null
                 ? Center(
                     child: Icon(
-                      Icons.attach_file,
+                      // 桌面认不出这个附件时**说明原因**，别只画一个回形针让人以为界面坏了：
+                      // 手机上选的本机附件（`local-…`）从来没上传到这台机器，文件在手机那边。
+                      (attachmentId ?? '').startsWith('local-')
+                          ? Icons.phone_android
+                          : Icons.attach_file,
                       size: 22,
                       color: theme.colorScheme.outline,
                     ),
