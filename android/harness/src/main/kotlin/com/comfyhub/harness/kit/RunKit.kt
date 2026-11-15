@@ -67,6 +67,8 @@ data class KitTool(
     val inputSchema: JsonObject,
     /** `MOBILE` / `BOTH`（桌面专属的那些不该出现在这里，见 ToolScope 契约 §3）。 */
     val scope: String,
+    /** 出厂权限档 `ALLOW` / `ASK` / `DENY`（手机据此决定执行前要不要等人批）。 */
+    val access: String = "ALLOW",
 )
 
 /** `models[]` 的一项：**不含密钥**（连 credentialRef 的名字都不带）。 */
@@ -122,6 +124,8 @@ object RunKitCodec {
                 description = (obj["description"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
                 inputSchema = obj["inputSchema"] as? JsonObject ?: JsonObject(emptyMap()),
                 scope = (obj["scope"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                access = (obj["access"] as? JsonPrimitive)?.contentOrNull
+                    ?.takeIf { it.isNotBlank() } ?: "ALLOW",
             )
         }
 
@@ -194,6 +198,7 @@ object RunKitCodec {
                     put("description", t.description)
                     put("inputSchema", t.inputSchema)
                     put("scope", t.scope)
+                    put("access", t.access)
                 })
             }
         })

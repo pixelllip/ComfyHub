@@ -1,6 +1,7 @@
 package com.example.viewer
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.view.WindowManager
@@ -71,6 +72,10 @@ class MainActivity : FlutterActivity() {
         }
         // 产物保存到系统相册（这条通道不走 harness：它要 Activity 的权限与 MediaStore）
         MediaSaver.attach(flutterEngine.dartExecutor.binaryMessenger, this)
+        // 产物分享到其他 App（ACTION_SEND + FileProvider）
+        ShareBridge.attach(flutterEngine.dartExecutor.binaryMessenger, this)
+        // 拍照 + 上传前压缩（ACTION_IMAGE_CAPTURE + BitmapFactory）
+        PhotoBridge.attach(flutterEngine.dartExecutor.binaryMessenger, this)
         // 局域网桌面发现（UDP 4039；与 Rust mobile::discovery 配套）
         discovery = DiscoveryBridge(applicationContext).also {
             it.attach(flutterEngine.dartExecutor.binaryMessenger)
@@ -97,6 +102,12 @@ class MainActivity : FlutterActivity() {
         } catch (_: Throwable) {
             null
         }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        // 拍照的结果由 PhotoBridge 收（FlutterActivity 自己不处理这个 requestCode）
+        if (PhotoBridge.handleActivityResult(requestCode, resultCode, data)) return
+        super.onActivityResult(requestCode, resultCode, data)
     }
 
     override fun onDestroy() {

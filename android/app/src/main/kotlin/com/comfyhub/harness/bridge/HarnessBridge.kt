@@ -18,6 +18,9 @@ import com.comfyhub.harness.kit.RunKitGuard
 import com.comfyhub.harness.net.UrlConnectionTransport
 import com.comfyhub.harness.protocol.AiApiRef
 import com.comfyhub.harness.protocol.ReasoningEffort
+import com.comfyhub.harness.provider.ProviderProbe
+import com.comfyhub.harness.provider.ProviderSpec
+import com.comfyhub.harness.tools.SecretLookup
 import com.comfyhub.harness.store.HarnessDatabase
 import com.comfyhub.harness.store.HarnessStore
 import com.comfyhub.harness.store.MessageStatus
@@ -48,6 +51,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.File
@@ -218,7 +222,17 @@ class HarnessBridge(
                 "syncPull" -> offMain(result) { syncPull(call) }
                 "cachedRunKit" -> result.success(cachedKitJson())
                 "startRun" -> startRun(call, result)
+                // 手机本机 Provider 探活 / 模型发现：必须离开主线程（真发 HTTP）
+                "testProvider" -> offMain(result) { probeProviderJson(call, discover = false) }
+                "discoverModels" -> offMain(result) { probeProviderJson(call, discover = true) }
                 "cancelRun" -> result.success(runner?.cancel(call.argument<String>("runId").orEmpty()) ?: false)
+                // 界面点了工具卡的「批准 / 拒绝」：本机 Run 直接唤醒闸门（不经过桌面）
+                "answerToolApproval" -> result.success(
+                    runner?.answerToolApproval(
+                        callId = call.argument<String>("callId").orEmpty(),
+                        approved = call.argument<Boolean>("approved") ?: false,
+                    ) ?: false,
+                )
                 "answerQuestion" -> result.success(
                     runner?.answerQuestion(
                         questionId = call.argument<String>("questionId").orEmpty(),
@@ -559,6 +573,95 @@ class HarnessBridge(
                 snapshotJson = snapshot,
             )
         }
+    }
+
+    /**
+     * 手机本机 Provider 的探活 / 模型发现。
+     *
+     * Dart 送来的 `provider` 是 `AiProvider.toJson()` 的 JSON 字符串（含 api / baseURL /
+     * credentialRef / endpointTrust / headers / query）。密钥**只在本机 Keystore 里取**，
+     * 不经过通道、不进日志。
+     */
+    private fun probeProviderJson(call: MethodCall, discover: Boolean): String {
+        val raw = call.argument<String>("provider").orEmpty()
+        val obj = runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull()
+            ?: throw IllegalArgumentException("provider 参数不是 JSON 对象")
+        val api = obj["api"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: "openai-completions"
+        val base = obj["baseURL"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val trust = obj["endpointTrust"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: "public"
+        val ref = obj["credentialRef"]?.jsonPrimitive?.contentOrNull
+        val secret = when (val found = credentials.lookup(ref.orEmpty())) {
+            is SecretLookup.Found -> found.value
+            SecretLookup.Missing -> null
+            SecretLookup.Unreadable -> return errorEnvelope(
+                "CREDENTIAL_UNREADABLE",
+                "这台手机上的密钥解不开（换过系统用户 / 密钥库里的钥匙丢了），请重新填一次再测。",
+            )
+        }
+        val spec = ProviderSpec(
+            api = api,
+            baseUrl = base,
+            trust = trust,
+            headers = jsonStringMap(obj["headers"]),
+            query = jsonStringMap(obj["query"]),
+        )
+        val outcome = ProviderProbe.probe(
+            UrlConnectionTransport(connectTimeoutMs = 10_000, readTimeoutMs = 20_000),
+            spec,
+            secret,
+        )
+        return if (discover) {
+            buildJsonObject {
+                put("ok", outcome.ok)
+                outcome.code?.let { put("errorCode", it) }
+                put("message", outcome.message)
+                put(
+                    "candidates",
+                    buildJsonArray {
+                        outcome.modelIds.forEach { id ->
+                            add(
+                                buildJsonObject {
+                                    put("id", id)
+                                    put("displayName", id)
+                                    put("modalities", buildJsonArray { add(JsonPrimitive("text")) })
+                                    put("tools", false)
+                                    put("reasoning", false)
+                                    put("capabilitySource", "unknown")
+                                    put(
+                                        "capabilityNote",
+                                        "接口只给了模型 id；能力没有识别，先按仅文本处理，可在这一页手动改。",
+                                    )
+                                },
+                            )
+                        }
+                    },
+                )
+            }.toString()
+        } else {
+            buildJsonObject {
+                put("ok", outcome.ok)
+                outcome.httpStatus?.let { put("httpStatus", it) }
+                outcome.code?.let { put("errorCode", it) }
+                put("message", outcome.message)
+                outcome.modelCount?.let { put("modelCount", it) }
+            }.toString()
+        }
+    }
+
+    /** 与测试结果同形的失败（`AiProviderTestResult.fromJson` 直接能读）。 */
+    private fun errorEnvelope(code: String, message: String): String = buildJsonObject {
+        put("ok", false)
+        put("errorCode", code)
+        put("message", message)
+    }.toString()
+
+    private fun jsonStringMap(value: kotlinx.serialization.json.JsonElement?): Map<String, String> {
+        val obj = value as? JsonObject ?: return emptyMap()
+        return obj.mapNotNull { (key, item) ->
+            (item as? JsonPrimitive)?.contentOrNull?.let { key to it }
+        }.toMap()
     }
 
     /**

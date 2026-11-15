@@ -137,6 +137,7 @@ fn kit_parts(policy: &ToolPolicy, nsfw_enabled: bool) -> KitParts {
                 // `inputSchema` 用**原文**（解析成 Value 再序列化会按 serde 的键序重排）
                 "inputSchema": serde_json::from_str::<Value>(tool.input_schema).unwrap_or(Value::Null),
                 "scope": tool.scope,
+                "access": tool.access,
             })
         })
         .collect();
@@ -148,11 +149,12 @@ fn kit_parts(policy: &ToolPolicy, nsfw_enabled: bool) -> KitParts {
         tools
             .iter()
             .map(|tool| format!(
-                "{{\"name\":{},\"description\":{},\"inputSchema\":{},\"scope\":{}}}",
+                "{{\"name\":{},\"description\":{},\"inputSchema\":{},\"scope\":{},\"access\":{}}}",
                 json_string(tool.name),
                 json_string(tool.description),
                 tool.input_schema,
                 json_string(tool.scope),
+                json_string(tool.access),
             ))
             .collect::<Vec<_>>()
             .join(",")

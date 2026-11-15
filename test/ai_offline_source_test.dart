@@ -239,6 +239,12 @@ class _FakeLocalSource implements RunEventSource, LocalSkillSource {
   Future<void> cancelRun(String runId) async => calls.add('cancelRun');
 
   @override
+  Future<bool> answerToolApproval(String callId, bool approved) async {
+    calls.add('answerToolApproval');
+    return true;
+  }
+
+  @override
   Stream<AiRunEvent> events(String runId, {int after = 0}) =>
       Stream.fromIterable(const [
         AiRunEvent('run.completed', {'runId': 'local-run-1'}),

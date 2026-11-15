@@ -15,6 +15,7 @@ import '../core/file_drop.dart';
 import '../core/formatting.dart';
 import '../core/layout_constants.dart';
 import '../core/pairing_token.dart';
+import '../core/photo_capture.dart';
 import '../core/settings_store.dart';
 import '../core/theme.dart';
 import '../models/models.dart';
@@ -4047,6 +4048,7 @@ class _ComposerState extends State<_Composer> {
       AppMenuButton<String>(
         onSelected: (v) {
           if (v == 'attach') _pickFiles();
+          if (v == 'camera') _takePhoto();
           if (v == 'cards') _openCards();
           if (v == 'sheet') _startCardFromSheet();
           if (v == 'workflow') widget.onPickWorkflow?.call();
@@ -4057,6 +4059,13 @@ class _ComposerState extends State<_Composer> {
             icon: Icons.attach_file,
             label: '添加附件',
           ),
+          // 手机：直接拍一张（相机 → 缓存 → 同名上传链路；桌面没有这条）。
+          if (PhotoCapture.supported)
+            const MenuOption(
+              value: 'camera',
+              icon: Icons.photo_camera_outlined,
+              label: '拍一张照片',
+            ),
           // 「选择现有工作流」从顶栏搬到这里（2026-11-05 顶栏精简）。
           // 只有桌面后端才有 ComfyUI 工作流库；手机上给了也没东西可选。
           if (widget.onPickWorkflow != null)
@@ -4474,6 +4483,36 @@ class _ComposerState extends State<_Composer> {
     }
   }
 
+  /// 拍一张照片，走与相册**同一条**上传链路（类型识别、缩略图、准入都不另写）。
+  Future<void> _takePhoto() async {
+    try {
+      final path = await PhotoCapture.capture();
+      if (path == null || path.isEmpty) return;
+      final prepared = await PhotoCapture.compressForUpload(path);
+      await widget.store.attachFiles([
+        (
+          name: '照片-${DateTime.now().millisecondsSinceEpoch}.jpg',
+          path: prepared,
+        ),
+      ]);
+    } catch (e) {
+      widget.store.notice = '拍照失败，$e';
+    }
+  }
+
+  /// 大图上传前压一份副本；压缩失败 / 非图片原样返回（不因为压缩丢掉附件）。
+  static Future<String> _preparedUploadPath(String name, String path) async {
+    final lower = name.toLowerCase();
+    final image = lower.endsWith('.jpg') ||
+        lower.endsWith('.jpeg') ||
+        lower.endsWith('.png') ||
+        lower.endsWith('.webp') ||
+        lower.endsWith('.heic') ||
+        lower.endsWith('.heif');
+    if (!image) return path;
+    return PhotoCapture.compressForUpload(path);
+  }
+
   Future<void> _pickFiles() async {
     // file_picker 12.x 起 pickFiles 是静态方法，直接返回 List<PlatformFile>
     final files = await FilePicker.pickFiles(dialogTitle: '选择要发给 AI 的附件');
@@ -4486,7 +4525,7 @@ class _ComposerState extends State<_Composer> {
       if (path == null || path.isEmpty) {
         missing.add(f.name);
       } else {
-        picked.add((name: f.name, path: path));
+        picked.add((name: f.name, path: await _preparedUploadPath(f.name, path)));
       }
     }
     if (missing.isNotEmpty) {

@@ -20,7 +20,9 @@ import com.comfyhub.harness.tools.DefaultHarnessFiles
 import com.comfyhub.harness.tools.MobileAskGate
 import com.comfyhub.harness.tools.MobileToolRegistry
 import com.comfyhub.harness.tools.SecretLookup
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
@@ -419,6 +421,41 @@ class HarnessRunnerTest {
         val last = second["messages"]!!.jsonArray.last().jsonObject
         assertEquals("tool", last["role"]!!.jsonPrimitive.content)
         assertEquals("call_1", last["tool_call_id"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `ASK 工具先挂审批，批准之后才真正执行`() = runBlocking {
+        val transport = ScriptedTransport()
+        transport.script(
+            *(sse(toolFrame("call_1", "remember", "{\\\"text\\\":\\\"用户偏好赛博朋克\\\"}"), doneFrame("tool_calls")))
+                .toTypedArray(),
+        )
+        transport.script(*(sse(textFrame("记住了。"), doneFrame("stop"))).toTypedArray())
+        // 这一份 kit 里所有工具都是 ASK：模拟后台把 prompt_tools 调成"每次先问"
+        val askKit = RunKitCodec.parse(
+            kitJson().replace("\"scope\":\"BOTH\"", "\"access\":\"ASK\",\"scope\":\"BOTH\""),
+        )
+        val bus = com.comfyhub.harness.event.RunEventBus()
+        val runner = runner(transport, bus)
+        val started = runner.start(
+            request().copy(kit = askKit, desktopBaseUrl = "http://desk", authToken = "token-1"),
+        )
+
+        withTimeout(5_000) {
+            while (bus.history(started.runId).none { it.type == RunEventType.TOOL_REQUESTED }) {
+                delay(10)
+            }
+        }
+        val requested = bus.history(started.runId).first { it.type == RunEventType.TOOL_REQUESTED }
+        assertEquals("pending", requested.payload["approval"]!!.jsonPrimitive.content)
+        assertTrue("批准之前绝不许执行", transport.posts.isEmpty())
+
+        assertTrue("闸门要能唤醒", runner.answerToolApproval("call_1", true))
+        withTimeout(5_000) {
+            while (runner.isRunning(started.runId)) delay(10)
+        }
+        assertEquals(1, transport.posts.size)
+        assertTrue(transport.posts.single().second.contains("用户偏好赛博朋克"))
     }
 
     @Test

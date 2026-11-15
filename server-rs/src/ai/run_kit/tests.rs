@@ -148,7 +148,8 @@ fn 工具_json_是紧凑的且键序与_kotlin_一致() {
     let tools_json = &parts.signature.tools_json;
     assert!(tools_json.starts_with("[{\"name\":\"ask_user_question\",\"description\":\""));
     assert!(tools_json.contains("\",\"inputSchema\":{\"type\":\"object\""));
-    assert!(tools_json.ends_with("\"scope\":\"BOTH\"}]"));
+    assert!(tools_json.contains("\"scope\":\"BOTH\",\"access\":\""));
+    assert!(tools_json.ends_with("\"}]"));
     // 紧凑 + 合法：解析回来的条数必须与清单一致
     let parsed: Value = serde_json::from_str(tools_json).expect("tools_json 必须是合法 JSON");
     assert_eq!(parsed.as_array().map(Vec::len), Some(MOBILE_TOOLS.len()));

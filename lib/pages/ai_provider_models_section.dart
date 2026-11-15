@@ -430,13 +430,13 @@ class _AiProviderModelsSectionState extends State<AiProviderModelsSection> {
   /// 能力（图片/视频/工具…）不会因为发现而被推断，一律保持"未声明"（AIH-009 / AIH-011）。
   Future<void> _discover() async {
     if (!widget.providers.supportsProbe) {
-      // 兜底（按钮已经禁用了）：说清"这一端还做不到"，而不是去问桌面（它不认识本机这条 id）
-      _toast('手机上还没有"获取模型"，这一步要由本机自己去拉上游的 /models，本批未实现。', error: true);
+      _toast('这一端不支持向上游获取模型列表，请手动添加。', error: true);
       return;
     }
     setState(() => _busy = true);
     try {
-      final result = await widget.api.discoverModels(widget.provider.id);
+      // 手机 = 本机去拉 /models；桌面 = 后端代拉。两条路返回同一个 DTO。
+      final result = await widget.providers.discoverModels(widget.provider);
       if (!mounted) return;
       if (!result.ok) {
         _toast('获取模型失败，${result.display}', error: true);

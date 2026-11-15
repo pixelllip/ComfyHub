@@ -37,11 +37,17 @@ abstract class ProviderStore {
 
   /// 这一端能不能**自己**探上游（连接测试 / 获取模型）。
   ///
-  /// 手机侧暂时**不能**：那两步要**由这一端自己**向上游发请求（还要用本机密钥 + 端点信任档
-  /// 那套），而手机侧还没有 `provider_probe` 那一份实现。界面据此把这两个按钮**禁用并说明** ——
-  /// 不这么做的话点击后会得到"Provider 不存在: x"（桌面不认识手机上的这条 id），
-  /// 这是最难解释的一类失败。
+  /// 两端现在都能：桌面由后端 `provider_probe` 代发；手机由本机 Kotlin harness 用
+  /// Android Keystore 里的密钥直接发（`android/harness/.../provider/ProviderProbe.kt`）。
+  /// 不能探的一端应把两个按钮禁用并说明原因 —— 否则点击后会得到
+  /// "Provider 不存在: x"（另一端不认识这条本机 id），这是最难解释的一类失败。
   bool get supportsProbe;
+
+  /// 用**这一端自己的**网络与密钥探一次上游（手机 = 本机 Keystore + 本机网络）。
+  Future<AiProviderTestResult> testConnection(AiProvider provider);
+
+  /// 拉一次上游的模型列表（只产生候选，不落库）。
+  Future<AiDiscoverResult> discoverModels(AiProvider provider);
 
   Future<List<AiProvider>> listProviders();
 
@@ -77,6 +83,14 @@ class RemoteProviderStore implements ProviderStore {
   /// 桌面就是探上游的那一端（`provider_probe.rs` 在它后面）。
   @override
   bool get supportsProbe => true;
+
+  @override
+  Future<AiProviderTestResult> testConnection(AiProvider provider) =>
+      _api.testProvider(provider.id);
+
+  @override
+  Future<AiDiscoverResult> discoverModels(AiProvider provider) =>
+      _api.discoverModels(provider.id);
 
   @override
   Future<List<AiProvider>> listProviders() => _api.listProviders();
@@ -130,9 +144,25 @@ class DeviceProviderStore implements ProviderStore {
   @override
   bool get isLocal => true;
 
-  /// 见 [ProviderStore.supportsProbe]：手机上还没实现探上游那一套。
+  /// 手机自己探上游：密钥在本机 Keystore，网络也走本机（不走桌面那条代理）。
   @override
-  bool get supportsProbe => false;
+  bool get supportsProbe => true;
+
+  @override
+  Future<AiProviderTestResult> testConnection(AiProvider provider) async {
+    final raw = await _invoke('testProvider', {
+      'provider': jsonEncode(provider.toJson()),
+    });
+    return AiProviderTestResult.fromJson(_row(raw, 'testProvider'));
+  }
+
+  @override
+  Future<AiDiscoverResult> discoverModels(AiProvider provider) async {
+    final raw = await _invoke('discoverModels', {
+      'provider': jsonEncode(provider.toJson()),
+    });
+    return AiDiscoverResult.fromJson(_row(raw, 'discoverModels'));
+  }
 
   @override
   Future<List<AiProvider>> listProviders() async =>

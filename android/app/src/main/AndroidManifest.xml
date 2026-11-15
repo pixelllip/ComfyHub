@@ -52,6 +52,17 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- 「分享产物」的 FileProvider：只暴露 cache / files 下由 App 自己缓存的产物。 -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/share_paths" />
+        </provider>
+
         <!-- 本机 Run 的前台服务（M7）：只保活 + 通知，执行仍在 harness 协程里。
              dataSync 类型与上面的 FOREGROUND_SERVICE_DATA_SYNC 权限配对；
              exported=false：只由 App 自己起。 -->

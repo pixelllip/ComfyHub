@@ -97,7 +97,19 @@ class _FakeLocalStore implements ProviderStore {
   bool get isLocal => local;
 
   @override
-  bool get supportsProbe => !local;
+  bool get supportsProbe => true;
+
+  @override
+  Future<AiProviderTestResult> testConnection(AiProvider provider) async {
+    calls.add('testConnection');
+    return const AiProviderTestResult(ok: true, message: '连通');
+  }
+
+  @override
+  Future<AiDiscoverResult> discoverModels(AiProvider provider) async {
+    calls.add('discoverModels');
+    return const AiDiscoverResult(ok: true, message: '发现 1 个');
+  }
 
   @override
   Future<List<AiProvider>> listProviders() async {

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 「分享产物」只允许分享 App 自己的缓存 / 私有目录里的文件。
+     路径越界时 FileProvider 会直接抛异常，不会把任意文件交出去。 -->
+<paths>
+    <cache-path name="cache" path="." />
+    <files-path name="files" path="." />
+</paths>

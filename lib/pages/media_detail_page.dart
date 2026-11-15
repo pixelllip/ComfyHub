@@ -11,6 +11,7 @@ import '../core/file_clipboard.dart';
 import '../core/formatting.dart';
 import '../core/media_cache.dart';
 import '../core/media_saver.dart';
+import '../core/media_share.dart';
 import '../core/settings_store.dart';
 import '../models/models.dart';
 import '../state/library_store.dart';
@@ -521,6 +522,38 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
     }
   }
 
+  /// 「分享」：先确保原件已缓存，再交给系统分享面板（`ACTION_SEND`）。
+  ///
+  /// 与保存相册同一条缓存路径；分享**不删缓存**（用户可能还要再发一次）。
+  Future<void> _shareMedia(
+    LibraryStore store,
+    MediaAsset media,
+    ScaffoldMessengerState messenger,
+  ) async {
+    final file =
+        _cachedFile ??
+        await MediaCache.instance.ensure(
+          media.id,
+          url: media.fileUrl,
+          thumb: false,
+          api: store.api,
+        );
+    if (file == null) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('这条产物还没缓存到手机，先连上桌面再试一次')),
+      );
+      return;
+    }
+    final mime = (media.mimeType?.trim().isNotEmpty ?? false)
+        ? media.mimeType!
+        : _mimeForMedia(media);
+    try {
+      await MediaShare.shareFile(path: file.path, mime: mime);
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text('分享失败，$e')));
+    }
+  }
+
   static String _mimeForMedia(MediaAsset media) {
     final ext = media.originalName.split('.').last.toLowerCase();
     return switch (ext) {
@@ -706,6 +739,9 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
                     case 'saveToGallery':
                       await _saveToGallery(store, m, messenger);
                       break;
+                    case 'share':
+                      await _shareMedia(store, m, messenger);
+                      break;
                     case 'nsfw':
                       // 手动标记 / 取消标记：AI 未声明的内容
                       // （自己导入的、或老数据）由手动决定 —— 打码只作用于标记过的条目。
@@ -795,6 +831,14 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
                           ? '保存到手机相册（下载 ${formatSize(m.sizeBytes)}）'
                           : '保存到手机相册',
                       dividerBefore: true,
+                    ),
+                  // 手机：直接调系统分享面板（保存到相册之后通常还要再发一次，
+                  // 两步并一步；桌面没有这套语义，只有 Windows 的「导出」）。
+                  if (MediaShare.supported)
+                    const MenuOption(
+                      value: 'share',
+                      icon: Icons.share_outlined,
+                      label: '分享…',
                     ),
                   const MenuOption(
                     value: 'delete',

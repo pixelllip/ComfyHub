@@ -401,3 +401,32 @@ CREATE TABLE _outbox (
 5. **是否接受 §4.2 的"只做 2~3 种方言"**（否则 harness 规模会显著超出 §4.2 的估计，
    并触发 §2 的 Rust 触发条件）？
 6. **M0~M2 现在就开始吗？**（纯桌面、纯增量、不依赖 P0/P2/P3。）
+
+---
+
+## 12. 2026-11-15 手机端补齐（实测清单）
+
+这一节记的是"原来以为只能桌面做、现在手机也做了"的几件事，以及**仍然没做**的边界。
+
+| 能力 | 现在的行为 | 关键位置 |
+| --- | --- | --- |
+| 冷启动 | 只在 Windows 初始化 `media_kit`；Android 不再因为缺 `libmpv.so` 在 `runApp` 前黑屏 | `lib/main.dart`、`test/mobile_startup_guard_test.dart` |
+| 长任务保活 | 本机 Run 起前台服务（`dataSync`）+ 常驻通知 + partial wakelock + 屏幕常亮；跑完/取消/失败都收掉 | `RunForegroundService.kt`、`HarnessBridge.kt`、`MainActivity.kt` |
+| 通知权限 | 第一次真正要跑 Run 时才问（不在冷启动弹），拒绝也不影响 Run | `MainActivity.requestNotificationPermissionIfNeeded()` |
+| 附件（本地 Run） | 图片**真的内联**进上游请求；当前用户消息尾部带 `name=id` 清单，模型能把 id 传给 `comfy_queue_submit` | `HarnessRunner.inlineAttachments()`、`RunRequest.attachments` |
+| 附件（r2i） | 排队提交带 `attachmentIds`；桌面把 id 按顺序映射到工作流 `LoadImage` 节点，数量对不上就明确失败 | `submit_queue.rs`、`SubmitJobPayload.kt` |
+| 长期记忆 | `remember` 写**桌面** `memory.md`（与系统提示、界面同一份真源）；桌面不在线返回 `MEMORY_OFFLINE`，不再写本机第二份 | `BuiltinTools.RememberTool`、`docs/tool-scope-contract.md` |
+| Provider 连接测试 / 获取模型 | 手机用本机 Keystore 里的 key 直接探上游 `/models`；带不带 `/v1` 两个候选都试；404 算"连通但无列表"，401/403 才算鉴权失败 | `ProviderProbe.kt`、`DeviceProviderStore` |
+| 工具审批 | run-kit 的 `tools[].access` 下发到手机；`ASK` 档先发 `tool.requested(approval=pending)` 并挂起，界面批准后才执行；拒绝/超时按 `APPROVAL_DENIED` | `HarnessRunner`、`HarnessBridge.answerToolApproval` |
+| 周期拉取省电 | 连续失败按 25s → 50s → 100s → 200s → 5min 退避，成功一次清零；切后台/停止后绝不再排 | `AiWorkspaceStore._pullDelay` |
+| 分享产物 | 缓存原件 → 系统 `ACTION_SEND`（FileProvider，只读授权） | `ShareBridge.kt`、`media_detail_page.dart` |
+| 拍照 / 上传前压缩 | `ACTION_IMAGE_CAPTURE` 拍进缓存；大于 8MB 的图片压到长边 2048 / JPEG 88 再上传（压缩失败保留原图） | `PhotoBridge.kt`、`PhotoCapture` |
+
+**仍然没做（如实说）**：
+
+1. **完全离线首次使用**：手机第一次必须连一次桌面取 `run-kit`（规则/系统提示/工具清单的真源）。
+   不做内置 fallback，是因为那等于在手机里放第二份规则，漂移时没有任何东西会报错。
+2. **离线选附件**：附件仍要先上传到桌面拿 `id`（本地 Run 靠 `localPath` 内联）；
+   桌面完全不可达时选附件会失败，不会假装"发出去了"。
+3. **从设定图建卡**：入口仍只在桌面；手机本地 harness 没有卡片库，也没有后端裁图，
+   只放半条链会让用户走到一半才发现建不了卡。

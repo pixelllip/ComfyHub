@@ -135,6 +135,12 @@ abstract class RunEventSource {
 
   Future<void> cancelRun(String runId);
 
+  /// 批准 / 拒绝一次等待中的工具调用。
+  ///
+  /// 远端走桌面审批接口；本机走 Kotlin 闸门（`answerToolApproval`）。
+  /// 返回 false = 这次调用已经结束 / 超时，界面要如实说"没有生效"。
+  Future<bool> answerToolApproval(String callId, bool approved);
+
   /// 落一条新会话。
   ///
   /// **它必须在这个抽象里**（M3.2 ②）：只把"事件流"换个来源是不够的 ——
@@ -336,6 +342,10 @@ class RemoteRunEventSource implements RunEventSource {
 
   @override
   Future<void> cancelRun(String runId) => _api.cancelRun(runId);
+
+  @override
+  Future<bool> answerToolApproval(String callId, bool approved) =>
+      approved ? _api.approveToolCall(callId) : _api.denyToolCall(callId);
 
   @override
   Stream<AiRunEvent> events(String runId, {int after = 0}) =>
@@ -683,6 +693,14 @@ class LocalHarnessRunEventSource implements RunEventSource, LocalSkillSource {
   @override
   Future<void> cancelRun(String runId) =>
       _method.invokeMethod<bool>('cancelRun', {'runId': runId});
+
+  @override
+  Future<bool> answerToolApproval(String callId, bool approved) async =>
+      await _method.invokeMethod<bool>('answerToolApproval', {
+        'callId': callId,
+        'approved': approved,
+      }) ??
+      false;
 
   @override
   Future<bool> answerQuestion(

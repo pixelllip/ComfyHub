@@ -36,6 +36,7 @@ import com.comfyhub.harness.tools.SecretLookup
 import com.comfyhub.harness.tools.ToolCallRequest
 import com.comfyhub.harness.tools.ToolContext
 import com.comfyhub.harness.tools.ToolOutcome
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -45,6 +46,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -229,8 +231,24 @@ class HarnessRunner(
 
     private val jobs = ConcurrentHashMap<String, Job>()
 
+    /**
+     * 等人批准的调用（`callId -> true/false`）。
+     *
+     * 与桌面 `ToolApprovalGate.open(callId)` 同一语义：**先开闸门、再发
+     * `tool.requested`**，这样用户点得再快也不会落空（R8）。
+     * 超时与取消一律按拒绝处理（[APPROVAL_TIMEOUT_MS]）。
+     */
+    private val approvalGates = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
+
+    /** 界面点了「批准 / 拒绝」。闸门不存在（已超时 / 已收尾）回 false。 */
+    fun answerToolApproval(callId: String, approved: Boolean): Boolean =
+        approvalGates[callId]?.complete(approved) ?: false
+
     /** 库里每条消息保留多少事件（与桌面 `HarnessRunner.EVENT_KEEP` / 手机 store 同值，R5）。 */
     private val eventKeep = HarnessStore.EVENT_KEEP
+
+    /** 工具审批最多等人多久（5 分钟）；超时按拒绝，绝不让 Run 永远挂着。 */
+    private val approvalTimeoutMs = 5 * 60 * 1000L
 
     // -----------------------------------------------------------------------
     //  生命周期
@@ -743,21 +761,6 @@ class HarnessRunner(
                         jsonPayload = toolCallPayload(call),
                     )
                 }
-                calls.forEach { call ->
-                    // 手机侧的工具都不需要审批（没有桌面写操作），所以 approval 恒为 not_required；
-                    // **键名与桌面逐字一致**，否则共享的 Flutter 界面读不到参数/审批态
-                    emit(
-                        RunEventType.TOOL_REQUESTED,
-                        EventPayloads.toolRequested(
-                            runId = runId,
-                            callId = call.id,
-                            name = call.name,
-                            arguments = call.arguments,
-                            approval = "not_required",
-                        ),
-                    )
-                }
-
                 val ctx = ToolContext(
                     runId = runId,
                     conversationId = conversationId,
@@ -777,23 +780,85 @@ class HarnessRunner(
                     remoteSkills = remoteSkills,
                 )
                 calls.forEach { call ->
-                    emit(RunEventType.TOOL_STARTED, EventPayloads.toolStarted(call.id, call.name))
+                    // 先看 run-kit 给的出厂权限档，再决定"直接跑 / 等人批 / 直接拒"。
+                    // 手机侧不是没有写操作：`comfy_queue_submit` 会写本机 outbox、
+                    // `web_*` 会把查询发出本机 —— ASK 档必须真的等人点。
+                    val access = request.kit.tool(call.name)?.access?.uppercase() ?: "ALLOW"
+                    var approval = "not_required"
+                    var denied: ToolOutcome? = null
+                    when (access) {
+                        "DENY" -> {
+                            approval = "denied"
+                            emit(
+                                RunEventType.TOOL_REQUESTED,
+                                EventPayloads.toolRequested(
+                                    runId = runId,
+                                    callId = call.id,
+                                    name = call.name,
+                                    arguments = call.arguments,
+                                    approval = "denied",
+                                ),
+                            )
+                            denied = ToolOutcome.failure(
+                                "APPROVAL_DENIED",
+                                "这个工具被策略禁用（DENY），没有执行。",
+                            )
+                        }
+                        "ASK" -> {
+                            approval = "pending"
+                            val gate = CompletableDeferred<Boolean>()
+                            approvalGates[call.id] = gate
+                            emit(
+                                RunEventType.TOOL_REQUESTED,
+                                EventPayloads.toolRequested(
+                                    runId = runId,
+                                    callId = call.id,
+                                    name = call.name,
+                                    arguments = call.arguments,
+                                    approval = "pending",
+                                ),
+                            )
+                            val approved = withTimeoutOrNull(approvalTimeoutMs) { gate.await() } ?: false
+                            approvalGates.remove(call.id)
+                            approval = if (approved) "approved" else "denied"
+                            if (!approved) {
+                                denied = ToolOutcome.failure(
+                                    "APPROVAL_DENIED",
+                                    "用户没有批准这次工具调用（拒绝或超时），没有执行。",
+                                )
+                            }
+                        }
+                        else -> {
+                            emit(
+                                RunEventType.TOOL_REQUESTED,
+                                EventPayloads.toolRequested(
+                                    runId = runId,
+                                    callId = call.id,
+                                    name = call.name,
+                                    arguments = call.arguments,
+                                    approval = "not_required",
+                                ),
+                            )
+                        }
+                    }
+
                     val startedAt = System.currentTimeMillis()
                     // ★ 工具调用**落库**（`ai_tool_calls`）：桌面要能回答"手机那次 Run 跑过哪些工具、
                     //   成没成、花了多久"（总纲 §3.3 的 2026-09-27 拍板）。三条纪律：
-                    //   ① **开始与结束都落**（status: pending → completed / failed）——
-                    //      只落结束时那一次的话，"审批挂着 / 工具跑挂了"的中间态桌面永远看不到；
+                    //   ① **开始与结束都落**（status: pending → completed / failed）；
                     //   ② **失败也落行**（失败的 error 就是这次调用的结果，不是"没发生"）；
                     //   ③ 行的主键是本机 UUID（不是 `provider_call_id`：那个 id 跨 Run 会重）。
-                    //   两次写都顺手入队（AI_TOOL_CALL）—— 推的是**推送那一刻现读的整行**，
-                    //   所以入队只是"这一行变了"的提醒，不推半截快照。
                     val toolRowId = store.startToolCall(
                         runId = runId,
                         providerCallId = call.id,
                         name = call.name,
                         argumentsJson = call.arguments,
+                        approval = approval,
                     )
-                    val outcome = tools.invoke(ToolCallRequest(call.id, call.name, call.arguments), ctx)
+                    val outcome = denied ?: run {
+                        emit(RunEventType.TOOL_STARTED, EventPayloads.toolStarted(call.id, call.name))
+                        tools.invoke(ToolCallRequest(call.id, call.name, call.arguments), ctx)
+                    }
                     val elapsed = System.currentTimeMillis() - startedAt
                     store.finishToolCall(
                         id = toolRowId,

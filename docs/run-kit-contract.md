@@ -30,7 +30,7 @@ GET /api/ai/run-kit/status  → { current: "2026-09-23.1", revoked: ["2026-09-22
 | `systemPrompt` | string | `SystemPrompt.render(...)`（`HarnessRunner.kt:1313`） | **整段渲染好的正文**，不是片段 |
 | `promptVersion` | string | `SystemPrompt.VERSION` | 改系统提示**必须 bump 它**（R12） |
 | `nsfwEnabled` | bool | `app_settings` 的 `ai.nsfw` | 决定 `systemPrompt` 里有没有注入 `NsfwPrompt` 那段 |
-| `tools[]` | array | `ToolRegistry`（R12） | 每项 `{ name, description, inputSchema, scope }`。**已按端过滤**（ToolScope 契约） |
+| `tools[]` | array | `ToolRegistry`（R12） | 每项 `{ name, description, inputSchema, scope, access }`。**已按端过滤**（ToolScope 契约）；`access` = `ALLOW` / `ASK` / `DENY`，手机据此决定执行前要不要等人批 |
 | `untrustedBanner` | string | `SystemPrompt` / 注入防线文案 | 工具结果与网页内容的**不可信横幅**（R7）。⚠ **两端不许各写一份** |
 | `titleInstruction` | string | `SystemPrompt.TITLE_INSTRUCTION` | **起标题的按轮附加指令原样下发**（M3 补）：手机 harness 也要自动起会话名，而它不许自己写一份（R13）。手机按轮附加它、再用与桌面同一套 `TitleStripper` 摘掉标记 |
 | `continueInstruction` | string | `HarnessRunner.CONTINUE_INSTRUCTION` | **"输出被长度上限截断时接着写"的指令原样下发**（M3 补）：手机同样会撞输出上限（用户要求"不要强行截断 AI 回复"），措辞也只能有一份（R13） |

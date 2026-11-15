@@ -114,7 +114,19 @@ class _FakeProviderStore implements ProviderStore {
   bool get isLocal => local;
 
   @override
-  bool get supportsProbe => !local;
+  bool get supportsProbe => true;
+
+  @override
+  Future<AiProviderTestResult> testConnection(AiProvider provider) async {
+    calls.add('testConnection');
+    return const AiProviderTestResult(ok: true, message: '连通');
+  }
+
+  @override
+  Future<AiDiscoverResult> discoverModels(AiProvider provider) async {
+    calls.add('discoverModels');
+    return const AiDiscoverResult(ok: true, message: '发现 1 个');
+  }
 
   @override
   Future<List<AiProvider>> listProviders() async {
@@ -203,8 +215,8 @@ void main() {
     expect(local.isLocal, isTrue);
     expect(
       local.supportsProbe,
-      isFalse,
-      reason: '手机上"连接测试 / 获取模型"要由本机自己探上游 —— 还没实现，界面据此禁用（不看这一位就会去撞桌面那条不存在的 id）',
+      isTrue,
+      reason: '手机上"连接测试 / 获取模型"由本机自己探上游（Keystore 密钥 + 本机网络），不再只让桌面做',
     );
 
     expect(remote, isA<RemoteProviderStore>());
@@ -467,7 +479,7 @@ void main() {
     );
   });
 
-  testWidgets('页面：手机上如实说"只在这台手机上"，并把探上游那两项禁用', (tester) async {
+  testWidgets('页面：手机上如实说"只在这台手机上"，且探上游两项可用', (tester) async {
     tester.view.physicalSize = const Size(1400, 1600);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -490,13 +502,13 @@ void main() {
         matching: find.byType(OutlinedButton),
       ),
     );
-    expect(test.onPressed, isNull, reason: '手机上还做不到：要由本机自己探上游');
+    expect(test.onPressed, isNotNull, reason: '手机现在由本机（Keystore + 本机网络）探上游');
 
     final discover = tester.widget<TextButton>(
       find.ancestor(of: find.text('获取可用模型'), matching: find.byType(TextButton)),
     );
-    expect(discover.onPressed, isNull);
-    expect(find.textContaining('目前只在桌面可用'), findsOneWidget);
+    expect(discover.onPressed, isNotNull);
+    expect(find.textContaining('目前只在桌面可用'), findsNothing);
   });
 
   testWidgets('页面：桌面 store 上那两个按钮照旧可用（本地才禁用）', (tester) async {

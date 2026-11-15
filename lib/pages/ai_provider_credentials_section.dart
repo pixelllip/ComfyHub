@@ -206,7 +206,8 @@ class _AiProviderCredentialsSectionState
       _testResult = null;
     });
     try {
-      final result = await widget.api.testProvider(widget.provider.id);
+      // 手机走本机（Keystore + 本机网络），桌面走远端后端 —— 同一条接口
+      final result = await widget.providers.testConnection(widget.provider);
       if (mounted) setState(() => _testResult = result);
       _toast(
         result.ok ? '连接正常，${result.message}' : '连接失败，${result.display}',

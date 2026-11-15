@@ -1471,9 +1471,12 @@ class AiWorkspaceStore extends ChangeNotifier {
 
   Future<void> _resolveToolCall(String callId, {required bool approve}) async {
     try {
-      final accepted = approve
-          ? await _api.approveToolCall(callId)
-          : await _api.denyToolCall(callId);
+      // 本机 Run 的审批在 Kotlin 闸门里（桌面那套接口够不着它）；远端仍走桌面。
+      final accepted = _source.isLocal
+          ? await _source.answerToolApproval(callId, approve)
+          : (approve
+                ? await _api.approveToolCall(callId)
+                : await _api.denyToolCall(callId));
       if (!accepted) {
         // 点晚了：这次调用已经结束 / 超时，**如实说**，不要假装批准成功
         notice = '这次工具调用已经结束或超时，${approve ? '批准' : '拒绝'}没有生效。';
@@ -1484,7 +1487,7 @@ class AiWorkspaceStore extends ChangeNotifier {
             status: approve
                 ? AiToolCallStatus.running
                 : AiToolCallStatus.denied,
-            approval: approve ? c.approval : 'denied',
+            approval: approve ? 'approved' : 'denied',
           ),
         );
         notice = approve ? '已批准这次工具调用，模型会继续执行。' : '已拒绝这次工具调用。';
@@ -1770,6 +1773,7 @@ class AiWorkspaceStore extends ChangeNotifier {
         token: pairingToken,
       );
       if (r.ok) {
+        _pullFailures = 0;
         if (r.applied > 0) {
           syncedFromDesktop += r.applied;
           // 全量重建与增量补录是**两件事**，提示文案不能相同（全量重建可能刚经历 410）
@@ -1791,6 +1795,7 @@ class AiWorkspaceStore extends ChangeNotifier {
           '[M4] 下行：mode=${r.mode} applied=${r.applied} cursor=${r.cursor}',
         );
       } else {
+        _pullFailures++;
         debugPrint(
           '[M4] 下行：ok=false mode=${r.mode} cursor=${r.cursor} error=${r.error}',
         );
@@ -1801,6 +1806,7 @@ class AiWorkspaceStore extends ChangeNotifier {
       }
       return r.applied;
     } catch (e) {
+      _pullFailures++;
       // 通道异常（桥未启动 / 库损坏）：与上行同一处置 —— 只记录一句
       pushNotice = '从桌面拉取失败，$e';
       debugPrint('[M4] 下行：异常 $e');
@@ -1915,6 +1921,20 @@ class AiWorkspaceStore extends ChangeNotifier {
   /// 比上行重试（45s）密一点，两者撞在一起也无妨（拉本身有防重入）。
   static const _kPullInterval = Duration(seconds: 25);
 
+  /// 连续失败几次（成功一次清零）。桌面离线是手机常态：**退避**比每 25 秒
+  /// 撞一次 15 秒超时省电得多（真机实测离线时会一直这么打）。
+  int _pullFailures = 0;
+
+  /// 暂停标志：`_pullTimer` 为 null 也可能是"正等着结果"，不能据此重排。
+  bool _pullPaused = false;
+
+  /// 下一次拉取的间隔：25s → 50s → 100s → 200s → 300s（上限 5 分钟）。
+  Duration get _pullDelay {
+    final factor = 1 << _pullFailures.clamp(0, 4);
+    final ms = _kPullInterval.inMilliseconds * factor;
+    return Duration(milliseconds: ms.clamp(_kPullInterval.inMilliseconds, 300000));
+  }
+
   /// 周期拉取的前置：手机 + 已配对（地址与令牌都在）。
   bool get _canAutoPull {
     if (!_source.isLocal) return false;
@@ -1925,15 +1945,24 @@ class AiWorkspaceStore extends ChangeNotifier {
 
   void _startPullTimer() {
     if (!_canAutoPull) return;
-    _pullTimer ??= Timer.periodic(_kPullInterval, (_) {
+    _pullPaused = false;
+    _pullTimer?.cancel();
+    _pullTimer = Timer(_pullDelay, () async {
+      _pullTimer = null;
       // 正在跑 Run（流式回包）时不拉：别把 Live 状态搅乱；等 Run 收尾 / 回前台再拉。
-      // 未配对 / 已切后台由 `_canAutoPull` 与 onPause 管。
-      if (!_canAutoPull || running) return;
-      unawaited(pullChanges());
+      if (_pullPaused || !_canAutoPull || running) {
+        if (!_pullPaused) _startPullTimer();
+        return;
+      }
+      await pullChanges();
+      // 失败已经在 `pullChanges` 里累计，下一次按退避间隔排；
+      // 切后台 / dispose 之后绝不再排（`_pullPaused`）。
+      if (!_pullPaused && _canAutoPull && !running) _startPullTimer();
     });
   }
 
   void _stopPullTimer() {
+    _pullPaused = true;
     _pullTimer?.cancel();
     _pullTimer = null;
   }
