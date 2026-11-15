@@ -13,7 +13,15 @@ import 'core/system_accent.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  MediaKit.ensureInitialized();
+  // ⚠ **只在有 libmpv 的平台上初始化**（Windows）。
+  //
+  // 安卓 / iOS 的内嵌播放走官方 `video_player`（见 `widgets/video_view.dart` 的
+  // `PlatformVideoView`），APK 里根本没有 `libmpv.so`。以前这行无条件调用，
+  // 于是在真机上 `MediaKit.ensureInitialized` 直接抛 `Cannot find libmpv.so`，
+  // `main()` 在 `runApp` 之前就结束了 —— 现象是**黑屏卡在启动页**（2026-11-15 真机）。
+  if (!kIsWeb && Platform.isWindows) {
+    MediaKit.ensureInitialized();
+  }
   // 必须在第一次碰 SharedPreferences 之前装（见 portable_paths.dart 文件头）：
   // 受限会话里 ComfyHub.exe 写不了 %APPDATA%，偏好保存一直报 errno 5；
   // 默认位置写得进的正常机器上这一步是空操作。
