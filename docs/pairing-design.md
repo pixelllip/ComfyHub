@@ -303,7 +303,7 @@ comfyhub://pair?v=1&t=<ticket>&e=<expiresAt>&u=<base64url(urls 用 \n 连接)>
 - 新 `AuthRoutes.kt` + `AuthStore`（读写 `app_settings` 的 `auth.pairing`，走 `SettingsRepo.get/put`，`SettingsRepo.kt:21-32`）。
   ⚠ CORS 的 `allowHeader` 现在在 `Application.kt:552-554`（`inbound-auth-design.md` §D8 引的 `:337-364` 是旧行号）。
 
-**验收**：`InboundAuthTest`（纯函数，零新依赖）+ 新 `scripts/e2e-auth-test.ps1`（**今天只有 3 条 e2e，没有这条**）。
+**验收**：`InboundAuthTest`（纯函数，零新依赖）+ `scripts/e2e-pair-test.ps1`（设计时还没有这条，现已落地）。
 非回环在本机的造法沿用 D8 那条：绑 `0.0.0.0` 然后打**本机网卡 IP**。
 
 ### 6.2 第 2 步：配对端点 + 桌面设置页卡片
@@ -313,7 +313,7 @@ comfyhub://pair?v=1&t=<ticket>&e=<expiresAt>&u=<base64url(urls 用 \n 连接)>
   开关 / 二维码 / **滚动 6 位码** / `urls[]` 文本 / 已配对设备列表（含吊销按钮）；
 - 二维码怎么画：**后端出 PNG**（少一个 Flutter 依赖）或引一个纯 Dart 二维码包（本仓 `pubspec.yaml` 现在**一个都没有**）。
 
-**验收**：`e2e-auth-test.ps1` 扩到"扫码配一次 → 带令牌 200 / 不带 401 → 吊销后立刻 401"，
+**验收**：`e2e-pair-test.ps1` 覆盖"扫码配一次 → 带令牌 200 / 不带 401 → 吊销后立刻 401"，
 全部用 HTTP 请求驱动（**不需要真的手机**）。
 
 ### 6.3 第 3 步：手机侧配对 UI（扫码 + 输码 + 存密钥库）
