@@ -26,7 +26,7 @@
    以及**安卓端能用同一套 schema**。内存只是顺带的。
 4. **NoSQL 明确否决**。你的数据是**重度关系型**的：提示词↔标签多对多、产物↔标签、
    会话→消息→有序块→Run→事件 四级级联，而且**外键的删除策略是承担业务语义的**
-   （`ON DELETE SET NULL` 保产物、`CASCADE` 清关联，见 `docs/database-study-notes.md` §2.2）。
+   （`ON DELETE SET NULL` 保产物、`CASCADE` 清关联）。
    换 NoSQL 等于把这些用应用代码重写一遍，收益为零。
 5. **跨端同步不要买同步引擎，也不要上 CRDT。** 你的架构是**单写者**
    （桌面是唯一真源，`docs/android-client-plan.md` §5 已经把这条定死了），
@@ -397,7 +397,7 @@ MySQL 在这里提供的是**运维负担**而不是能力。
 - 单文件 = 备份就是拷一个文件，`mysql.ps1 move` 那一整套（停库→robocopy→重写 my.ini→写指针文件）
   全部消失。
 - SQLite 默认就带 **FTS5**，正好把 `db/schema.sql` 里那个"建了但没用上"的
-  `FULLTEXT ft_prompts`（因为中文没有 ngram 分词器，见 `database-study-notes.md` §5.6）
+  `FULLTEXT ft_prompts`（因为中文没有 ngram 分词器）
   换成能用的方案 —— FTS5 有 `unicode61` 和 trigram 分词器，中文比 MySQL 的默认分词器好办。
 
 #### 5.2.2 可移植性清单（逐条实测，全仓 grep 的结果）
@@ -452,7 +452,7 @@ END;
    配合 §4.2 的**事件批量写**，写压力会降一到两个数量级。
 2. **迁移逻辑要重写**。`Migrate.kt`（366 行）现在靠 `information_schema` 探测，
    要换成 `PRAGMA`。而且 `db/schema.sql` / `db/migrate.sql` / `Migrate.kt` **三份 DDL 同源**
-   （`database-study-notes.md` §7）—— 换 SQLite 后 `migrate.sql` 那份存储过程版可以直接废弃
+   —— 换 SQLite 后 `migrate.sql` 那份存储过程版可以直接废弃
    （SQLite 没有存储过程），变成**两份**，反而少了维护面。
 3. **一次性数据搬迁**要写个转换脚本（`prompts.workflow_json` 是 `MEDIUMTEXT`、
    `media_assets.workflow_json` 是 `JSON`，两者都是文本，直搬；时间字段从 `DATETIME(3)`
@@ -473,7 +473,7 @@ END;
 
 不推荐，理由按重要性排序：
 
-1. **关系是承重的，不是装饰**。`docs/database-study-notes.md` §2.2 记录了删除策略的业务语义：
+1. **关系是承重的，不是装饰**。删除策略本身就是业务语义：
    删提示词**不删产物**（`ON DELETE SET NULL`）、删标签**级联清关联**（`CASCADE`）、
    删会话级联清消息→块→Run→事件。这些在 NoSQL 里要你自己在应用层重写，
    而且**跨文档事务在多数 NoSQL 里根本没有**。
@@ -785,7 +785,6 @@ Flutter：   39 个文件 / 23,408 行 Dart
   `cargokit` 已归档）、六个同步方案的逐项否决理由、以及最小 Rust 服务的实测内存。
   **注意：那份报告测的是 P0 之前的原始状态**（mysqld 857MB 私有提交 / 后端 343.9MB），
   §3.2 的调优数字以本文为准。
-- `docs/database-study-notes.md` —— 数据模型、外键语义、迁移三条路径（§5.2.2 的依据）
 - `docs/android-client-plan.md` —— 单写者架构与安卓落地顺序（§6.1 的依据）
 - `docs/pitfalls.md` —— 50+ 条踩坑记录
 

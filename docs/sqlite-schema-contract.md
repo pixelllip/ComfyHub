@@ -70,7 +70,7 @@ PRAGMA foreign_keys = ON;       -- ★ 按连接，默认 OFF，漏了不报错�
 > 更新的库降级写回去"—— DDL 末尾那行会把版本号写成 `SCHEMA_VERSION`，所以判据要比
 > **DDL 跑完之后**的实测值，不能比"跑之前"读到的那些）。
 
-> `db/migrate.sql` 那份**存储过程版可以废弃**（SQLite 无存储过程）→ 三份 DDL 变**两份**。
+> `db/migrate.sql` 那份存储过程版已在 2026-11-15 随 MySQL 一起删除（SQLite 无存储过程）→ 三份 DDL 只剩**这一份**。
 
 ---
 

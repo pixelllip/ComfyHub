@@ -24,7 +24,7 @@ pwsh -File scripts\dev-app.ps1           # 日常开发：debug 版起起来，�
 - **后端不用手动起**：App 启动时先探一次健康检查，连不上就自己执行 `backend\comfyhub-server-rs.exe`
   （不经过任何脚本、无控制台窗口）；已经健康就什么都不做。
 - **端口不用配**：后端要一个空闲端口（`--port 0`），把真实端口写进 `<根>\.run\api.json`，
-  App / 脚本 / 捕获扩展都只读它（§5）。
+  App / 脚本都只读它（§5）。
 
 ## 2. 功能一览
 
@@ -83,9 +83,7 @@ pwsh -File scripts\dev-app.ps1           # 日常开发：debug 版起起来，�
 Flutter（Windows / Android）
    │  HTTP + SSE（默认 http://127.0.0.1:<自动端口>）
    ▼
-Rust 后端（单文件 exe，SQLite 单文件）──► ComfyUI（127.0.0.1:8188）
-   │                                        ▲
-   └── 捕获扩展（custom_nodes\comfyhub_capture，可选）──┘
+Rust 后端（单文件 exe，SQLite 单文件）◄──► ComfyUI（127.0.0.1:8188）
 ```
 
 - 桌面后端只改 `server-rs/`（Rust）；`legacy/`（退役的 Kotlin 后端）**2026-09-30 已删**，要对照从 git 历史取。
@@ -99,7 +97,7 @@ Rust 后端（单文件 exe，SQLite 单文件）──► ComfyUI（127.0.0.1:8
 | `server-rs/src/` | Rust 后端，**按大功能分 10 个域**（模块地图与纪律在 `server-rs/src/lib.rs` 头注释）：`ai` `provider` `tools` `comfy` `workflow` `media` `library` `infra` `mobile` `web` |
 | `server-rs/tests/` | 集成测试（`api_test/` 按域分文件 + `common.rs` 共享夹具） |
 | `db/schema.sqlite.sql` | **唯一的建表真源**（收敛式 DDL，编译期嵌进后端） |
-| `comfyui/` | 自带工作流（`workflows/`）、捕获扩展（`comfyhub_capture/`） |
+| `comfyui/` | AI 的写沙箱（`write_file`、蓝图保存落进 `comfyui\workflows\`），运行期按需创建，仓库不带任何模板 |
 | `skills/` | 内置 Skills、工作流配方模板 |
 | `scripts/` | 构建 / 测试 / 打包（§7），**App 起停后端不经过它们** |
 | `docs/` | 设计、契约、排错（§9） |
@@ -205,9 +203,9 @@ D:\dist\ComfyHub\ComfyHub.exe
 
 ## 8. 捕获与接口
 
-**自动捕获三条入口**：轮询 `/history`（默认 4s）、目录导入（读 PNG 内嵌元数据）、推送（自定义节点
-`comfyui\comfyhub_capture\`，拷进 `<ComfyUI>\custom_nodes\` 后重启 ComfyUI）。配置在设置页
-「ComfyUI 自动捕获」；细节见 [docs/comfyui-capture.md](docs/comfyui-capture.md)。
+**自动捕获两条入口**：轮询 `/history`（默认 4s）与目录导入（读 PNG 内嵌元数据）。两条都按
+`runKey = ComfyUI 的 prompt_id` 幂等，谁先到谁入库，后来的记一次重复，不会产生脏数据。
+配置在设置页「ComfyUI 自动捕获」；一次运行到底怎么进来的，看 `capture_runs.source_kind`。
 
 **REST API** 的机器可读真源是路由表本身：`server-rs/src/web/routes.rs`、`web/write_routes.rs`
 与各模块自己的 `router()`（例如 `library/character_cards.rs`）。人读的契约文档：

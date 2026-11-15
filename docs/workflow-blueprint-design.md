@@ -19,7 +19,7 @@
 | --- | --- | --- |
 | ① 蓝图预览（含前端 only 节点） | `server-rs/src/workflow/workflow_blueprint.rs`（模型）+ `lib/widgets/workflow_blueprint_page.dart`（画布） | 界面格式用**文件里的真实坐标**；API 格式没有坐标 → 分层排 + 界面上如实标注 |
 | ① 蓝图**修改** | `lib/core/workflow_blueprint.dart` 的 `WorkflowEditor`（按 id 改原文）+ `POST /api/workflow/save` | 原文是唯一真源；编辑**只碰那一个字段** |
-| ② 学会 krea2 两种工作流 | `comfyui/workflows/comfyhub_{t2i,i2i}_krea2.json`（模板）+ skill `krea-2` §6（结构）+ 配方库两条 | 转换链的实测结论（见 §4） |
+| ② 学会 krea2 两种工作流 | skill `krea-2` §6（结构）+ 配方库两条（随包模板 2026-10-28 已下线） | 转换链的实测结论（见 §4） |
 | ③ 错误接线要指出来（**界面**） | 同 `workflow_blueprint.rs` 的 13 条判据 + 界面上的问题清单/标记 | 见 §3 的表，每条都写明"什么时候报" |
 | ③ 错误接线要指出来（**AI**） | 工具 `comfy_diagnose_workflow`（`path` / `promptId` / `graph` 三选一，只读、出厂 allow） | **与界面同一份** `build()` —— 两处判据分叉的表现是"界面说没事、AI 说缺件" |
 

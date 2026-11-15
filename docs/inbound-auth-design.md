@@ -68,7 +68,6 @@ DefaultHeaders → CallLogging → ContentNegotiation → Compression → Partia
 - 探活：`autorun-app.ps1:62`、`server.ps1:177`、`comfyhub.ps1:231` 都是裸 `Invoke-RestMethod .../api/health`。
 - 三条 e2e（`e2e-capture-test.ps1:55-64`、`e2e-submit-test.ps1:79-84`、`e2e-ai-tools-test.ps1:136-145`）
   的 `Invoke-Api` 只设 `Content-Type`；SSE 客户端只设 `Accept`（`e2e-ai-tools-test.ps1:188`）。
-- ComfyUI 自定义节点 `comfyui/comfyhub_capture/capture_core.py:359-378` 只用 `urllib` + `Content-Type`。
 
 → **推论**：这些调用方今天**全部来自回环**（脚本在本机跑、节点装在用户的 ComfyUI 上）。
 "回环豁免"能让它们**零改动**；而一旦用户的 ComfyUI 在**另一台机器**（跨机捕获），
@@ -217,10 +216,10 @@ t = base64url(HMAC-SHA256(secret = 令牌, msg = "<path>|<exp>"))     e = <exp>�
 
 ### D12. 跨机 ComfyUI 节点（连带影响，必须落到文档）
 
-用户把 ComfyUI 装在**另一台机器**时，`/api/ingest/comfyui`（`CaptureRoutes.kt:147`）来自非回环 → 需要令牌。
-节点侧现在只认 `COMFYHUB_URL` / `config.json` 的 `comfyhubUrl`（`capture_core.py:128-134`）——
-**要加一个 `comfyhubToken` / `COMFYHUB_TOKEN`**（一个请求头，三行 Python）。
-这条在 P0 里只是"文档里写清楚"，P1 动 `comfyui/comfyhub_capture/`。
+用户把 ComfyUI 装在**另一台机器**时，捕获只剩后端主动轮询 `/history` 这一条路 —— 出网的是后端自己，
+别人的机器**不需要**往本机 POST，所以这类部署不会新增入站面。
+（原来还有一条"自定义节点推送"：节点把产物 POST 到 `/api/ingest/comfyui`，那条在 2026-11-15
+随捕获扩展一起删了。要恢复推送，先按本节给节点加上 `COMFYHUB_TOKEN` 请求头，再谈别的。）
 
 ---
 
@@ -341,4 +340,4 @@ t = base64url(HMAC-SHA256(secret = 令牌, msg = "<path>|<exp>"))     e = <exp>�
 - `docs/android-client-plan.md` §4 第 1 步（本设计的上游要点）
 - `docs/archive/ai-home-requirements-audit.md:61/103/119`（AIH-016、AIK-003 的缺口原文）
 - `README.md:1188-1190`（"单用户、无鉴权（回环）"的现状陈述）、`:1195/1208`（§14 后续清单里的"鉴权与限流"）
-- 端到端模板：`docs/comfyui-capture.md`、三条 `scripts\e2e-*-test.ps1`
+- 端到端模板：三条 `scripts\e2e-*-test.ps1`

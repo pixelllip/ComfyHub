@@ -20,7 +20,7 @@ fn 内置规则条数与生成源一致() {
     assert_eq!(
         rules().len(),
         119,
-        "规则表变了？重跑 tools/gen_capability_rules.py（`deepseek-flash` 那条是手工补的）"
+        "规则表变了？这张表现在手工维护（生成脚本已随 Kotlin 退役删除），`deepseek-flash` 那条是手工补的"
     );
     // 前几条的顺序**就是语义**（宽前缀在后），抽查开头与结尾
     assert_eq!(rules()[0].0, "claude-sonnet-5");

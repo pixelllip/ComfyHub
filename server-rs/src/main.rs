@@ -704,7 +704,7 @@ async fn main() {
     }
 
     // **端口只有一个真源**：后端绑好之后写进 `<项目根>\.run\api.json`，
-    // 脚本（`scripts\api-port.ps1`）、App（`settings_store.dart`）与 ComfyUI 捕获扩展都只读它。
+    // 脚本（`scripts\api-port.ps1`）与 App（`settings_store.dart`）都只读它。
     // ⚠ 这是"把 `server.ps1` 指向 Rust"的硬前提：不写它，App 会对着旧端口等 90 秒。
     // `COMFYHUB_NO_PORT_FILE=1` 只给自己的验收脚本用（跑真库副本时别去覆盖真后端那份记录）。
     let port_state = if std::env::var("COMFYHUB_NO_PORT_FILE")

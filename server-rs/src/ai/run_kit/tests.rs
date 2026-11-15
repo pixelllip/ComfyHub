@@ -35,7 +35,7 @@ fn 签名公式与真库里的_hash_一致() {
     // 这一条是**防两端互相顶版本号**的那道闸：公式里的拼接顺序、分隔符、
     // tools[] 的序列化文本只要有一处不同，算出来的 hash 就不同，
     // 于是 Rust 认为"规则变了"→ bump，Kotlin 又认为变了 → 再 bump。
-    // 期望值来自真库（`.run/runkit/check_signature.py` 在真库上核对过同一套公式）。
+    // 期望值来自真库（当年 `tools/check_signature.py` 在真库上核对过同一套公式，脚本已删）。
     let parts = kit_parts(
         &ToolPolicy::new(std::path::PathBuf::from(r"D:\proj"), Default::default()),
         true,

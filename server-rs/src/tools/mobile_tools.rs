@@ -1,9 +1,8 @@
 //! 手机可执行工具清单（ToolScope = `MOBILE` / `BOTH`，🔒 `docs/tool-scope-contract.md`）。
 //!
-//! **自动生成，别手改**：`python server-rs/tools/gen_mobile_tools.py`（从 Kotlin `ToolRegistry`
-//! 经 `/api/ai/run-kit` 吐出来的真实 schema 提取）。理由同 `nsfw_prompt.rs`：
+//! **手工维护**（原生成脚本 `gen_mobile_tools.py` 已于 2026-11-15 随 Kotlin 基线一起删除）。
 //! 这些 `inputSchema` 是懒构建的 JSON-Schema，手抄几百行必然漏键 ——
-//! 而**少一个 schema 键 = 模型给不出正确参数**，界面上看不出来。
+//! 而**少一个 schema 键 = 模型给不出正确参数**，界面上看不出来；加工具时按已有条目逐键对齐。
 //!
 //! # 它同时是两件事的真源
 //!

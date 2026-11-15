@@ -1,14 +1,12 @@
 //! 内置能力规则表（`ModelCapabilityCatalog.rules` 的 Rust 端落点）。
 //!
-//! **自动生成，别手改**：`python server-rs/tools/gen_capability_rules.py`
-//! （源 = `server/src/main/kotlin/com/comfyhub/ai/ModelCapabilityCatalog.kt`，
-//! `--check` 可以只校验不写）。理由同 `mobile_tools.rs` / `nsfw_prompt.rs`：
-//! 这张表有 **119 条**，手抄必然漏几条 —— 而漏掉的表现是"某个模型在 Rust 后端上
+//! **手工维护**（原生成脚本 `gen_capability_rules.py` 已于 2026-11-15 随 Kotlin 源码一起删除）。
+//! 这张表有 **119 条**，增改时照着原表的写法补：漏一条的表现是"某个模型在 Rust 后端上
 //! 图片输入没勾上"，界面上完全看不出来（只是导入时少预填一个选项）。
 //!
 //! 用法只有一个：`capability_catalog::rules()`（`builtinRules` 的条数也从它来）。
 //! 匹配是**包含匹配**、**先命中先用**（宽前缀规则排后面，免得 `gpt-4` 抢走 `gpt-4o`），
-//! 所以**顺序本身就是语义**，生成时不许排序。
+//! 所以**顺序本身就是语义，别排序**。
 
 use crate::provider::capability_catalog::RawRule;
 

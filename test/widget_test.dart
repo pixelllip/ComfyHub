@@ -1,7 +1,7 @@
 // ComfyHub 的单元测试。
 //
 // 这里只测不依赖后端的纯逻辑（模型解析 / 格式化），
-// 需要真实 MySQL + 后端的端到端验证请用 scripts\autorun-app.ps1。
+// 需要真实后端 / ComfyUI 的端到端验证请用 scripts\e2e-*.ps1。
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viewer/core/formatting.dart';

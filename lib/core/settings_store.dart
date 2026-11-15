@@ -344,8 +344,7 @@ class SettingsStore extends ChangeNotifier {
 
   /// 从 `<项目根>\.run\api.json` 读后端**实际**监听的端口（读不到返回 null）。
   ///
-  /// 这是端口这件事在 Dart 侧的唯一入口，与后端 `api_port_file.rs`、
-  /// `comfyui\comfyhub_capture\capture_core.py` 读的是**同一个文件**。
+  /// 这是端口这件事在 Dart 侧的唯一入口，与后端 `api_port_file.rs` 读的是**同一个文件**。
   ///
   /// 三条约束：
   ///  · **读取失败时返回默认值**，不抛异常 —— 它在 App 启动路径上，异常会导致白屏；

@@ -226,7 +226,7 @@
 
 - 同网（Wi-Fi）配对 + 局域网发现 + 断线重连（现有能力；POC 也验证过 iroh 直连可用）；
 - 地址候选 / `baseUrl` 的抽象保留（以后加中继不用改上层）；
-- **不引入 iroh / WireGuard / 中继代码**，POC 留在 `poc/iroh-echo` 作证据。
+- **不引入 iroh / WireGuard / 中继代码**；验证用的 `poc/iroh-echo` 已于 2026-11-15 删除，要复现从 git 历史取。
 
 **什么时候重新评估**（任一成立）：
 
@@ -235,5 +235,5 @@
 3. 接受 **WireGuard / Tailscale** 这类 VPN（用别人的中继，换零运维）；
 4. 出现**必须远程**的硬需求（远程审批 / 远程跑 Run），且能接受中继成本。
 
-> POC 结论见 [`poc/iroh-echo/README.md`](../poc/iroh-echo/README.md)：Wi-Fi / IPv6 直连、
-> 按 EndpointId 发现、切网不断线都成立；唯一过不去的是"校园 CERNET2 ↔ 商用 5G"这条网络路径。
+> POC 结论（工程已删，数据留在这里）：Wi-Fi / IPv6 直连、按 EndpointId 发现、切网不断线都成立；
+> 唯一过不去的是"校园 CERNET2 ↔ 商用 5G"这条网络路径。

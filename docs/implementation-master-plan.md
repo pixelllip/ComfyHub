@@ -187,7 +187,6 @@ pwsh -File scripts\e2e-capture-test.ps1                                  # 捕�
 | [mobile-harness-design.md](mobile-harness-design.md) | 手机 harness 的范围与边界、为什么 Kotlin 而非 Dart/Rust |
 | [cross-device-sync-design.md](cross-device-sync-design.md) | 同步机制细节（变更账本、游标、墓碑、bootstrap、SQLite 坑） |
 | [android-agp9-builtin-kotlin-migration.md](android-agp9-builtin-kotlin-migration.md) | **动 `android/` 之前必读**（AGP 9 内建 Kotlin，不许引 KMP） |
-| [comfyui-capture.md](comfyui-capture.md) | 捕获扩展怎么装、三条捕获入口的分工 |
 
 **历史与论证**（只在需要推导细节时查，不作为实施依据）：
 `memory-and-storage-evaluation.md`（为什么换 SQLite、MySQL 方言可移植性）、

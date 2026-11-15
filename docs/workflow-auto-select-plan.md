@@ -99,7 +99,7 @@
 
 - `workflow_recipes` 加列 `verified_json TEXT NOT NULL DEFAULT '[]'`
   （迁移走 `infra/db.rs` 的幂等 `ALTER TABLE` 老路，参照 `character_cards.prompt`
-  那一组；`db/schema.sqlite.sql` / `db/schema.sql` / `db/migrate.sql` 同步）。
+  那一组；`db/schema.sqlite.sql` 同步即可，`db/schema.sql` / `db/migrate.sql` 已于 2026-11-15 删除）。
   元素形如 `{model, role, overrideKey, runKey, at}`。
 - 回写时机：`comfy_submit` 成功路径（等完且入库成功之后）。按 `promptId`
   对上配方（`workflow_recipes.prompt_id`，或 `source_ref = file:<sha256>`），
@@ -235,7 +235,7 @@ T4 的提示词按拍板结果写。
 ### 4.5 T3 已落地（2026-11-09）
 
 - `capture_runs` 加 `source_kind`（默认 `ComfyUI`）/ `recipe_id`，schema v14
-  （幂等 `ALTER`，`schema.sqlite.sql` / `schema.sql` / `migrate.sql` 同步）。
+  （幂等 `ALTER`，只改 `schema.sqlite.sql`；MySQL 那两份 DDL 已删除）。
 - `comfy_submit` 可选 `sourceKind` / `recipeId`；`recipeId` 缺省按 `promptId` 推；
   `comfy_get_run` / `comfy_get_status` 返回来源档；轮询捕获路径一个字没动。
 - `cargo test --lib` 872 passed；下一步 T2（verified 绑定）→ T4（系统提示）。

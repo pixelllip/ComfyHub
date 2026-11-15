@@ -246,8 +246,8 @@ String storageDirOf(String root) =>
 //   · `<数据目录>\storage\`（产物 / 缩略图 / 附件 / Skills / 记忆 / MCP 运行时）
 //
 // 运行根目录中的内容不变：`.run\`（端口记录）、`backups\`（库备份）、`comfyui\`
-// （工具写白名单）、`skills\builtin\`、`app-support\`（偏好）。因此 App / 脚本 /
-// ComfyUI 捕获扩展读取端口文件的位置不变，大文件可放到其他磁盘。
+// （工具写白名单）、`skills\builtin\`、`app-support\`（偏好）。因此 App 与脚本读取端口
+// 文件的位置不变，大文件可放到其他磁盘。
 //
 // 覆盖值存放在 `<根>\data-dir.json`，**不放在偏好里**：偏好文件位于
 // `<根>\app-support`，而数据目录可能位于可移动磁盘；把"数据在哪"写入数据自身，

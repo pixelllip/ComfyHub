@@ -22,7 +22,6 @@
       "backend": "backend",
       "scripts": "scripts",
       "sql": "db",
-      "comfyExtension": "comfyui",
       "builtinSkills": "skills/builtin"
     },
     "writable": {
@@ -132,15 +131,6 @@
       "source": "db",
       "target": "db",
       "note": "schema.sqlite.sql 是**现在的真源**（后端从编译进二进制里的副本执行，这里这份供人看 / sqlite3 CLI 手工建库）；schema.sql 是历史 MySQL 版，只当留档（MySQL 已于 2026-09-29 退役，搬迁通道一并删除）。"
-    },
-    {
-      "id": "comfyui",
-      "title": "ComfyUI 捕获扩展 (comfyhub_capture)",
-      "kind": "copy_tree",
-      "required": false,
-      "source": "comfyui",
-      "target": "comfyui",
-      "note": "要装到 ComfyUI 的 custom_nodes 里才生效，发布包里只是一份源，方便用户复制。"
     },
     {
       "id": "skills",

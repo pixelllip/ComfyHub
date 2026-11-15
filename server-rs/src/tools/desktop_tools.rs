@@ -2,8 +2,7 @@
 //!
 //! # 为什么它必须与 `mobile_tools.rs` 分开
 //!
-//! `mobile_tools.rs` 是**生成**的（`python server-rs/tools/gen_mobile_tools.py`，
-//! 数据源是 Kotlin `/api/ai/run-kit` 的 `tools[]`），而 run-kit **只下发手机能执行的**
+//! `mobile_tools.rs` 是手写的清单（原生成脚本已随 Kotlin 退役删除），而 run-kit **只下发手机能执行的**
 //! （🔒 `docs/tool-scope-contract.md`：手机清单里不许出现 `comfy_*` / 文件工具）。
 //! 所以桌面专属的这些在 run-kit 里**取不到**，只能单独列一份。
 //!

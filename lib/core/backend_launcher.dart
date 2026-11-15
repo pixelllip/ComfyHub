@@ -458,7 +458,7 @@ class BackendLauncher extends ChangeNotifier {
   Future<bool> _spawnAndWait() async {
     final root = layout!.root;
     // 数据目录（库 + storage）可以搬出程序目录；`.run` / `backups` / `comfyui`
-    // 仍按运行根目录算 —— 端口文件的位置不能跟着数据走，脚本与捕获扩展都读它。
+    // 仍按运行根目录算 —— 端口文件的位置不能跟着数据走，脚本也都读它。
     //
     // `_resolve()` 就在起后端之前跑过，结论直接复用 —— 别在这里再算一遍：再算会把
     // "第一次认下这份库"变成"按上次那份库打开"，提示文案就自相矛盾了。

@@ -43,7 +43,7 @@
 
 ## 4. 数据目录可以被用户搬走
 
-- 库与 `storage\` 的落点由 `<根>\data-dir.json`（`{"dataDir":"<目录>"}`）决定，没有它就是运行根目录。`--db` / `--storage` 跟着它走；`.run\` / `backups\` / `comfyui\` / `app-support\` 永远按运行根目录算（端口文件不能跟着数据走，脚本与捕获扩展都读它）。
+- 库与 `storage\` 的落点由 `<根>\data-dir.json`（`{"dataDir":"<目录>"}`）决定，没有它就是运行根目录。`--db` / `--storage` 跟着它走；`.run\` / `backups\` / `comfyui\` / `app-support\` 永远按运行根目录算（端口文件不能跟着数据走，脚本与 App 都读它）。
 - 判据只有一份：`lib\core\backend_paths.dart` 的 `dataDirOf()`，`scripts\backend.ps1` 的 `Resolve-DataDir` 是镜像，e2e 读库也要过它。
 - **产物层别硬拼 `storage`**：`resolvedStorageDirOf()` 按磁盘实际布局认（标准 / 旧版双层 / 扁平），迁移 `lib\core\data_dir_migration.dart` 写回标准布局（**先停后端 → 备份目标旧库 → 复制 → 逐文件校验 → 最后落指针**，旧目录默认保留、搬完问一次）。界面上是「设置 → 数据目录」。
 - **数据目录的"实际在哪"要先校正再信（2026-11-10）**：`dataDirOf()` 背后是 `resolveDataDir()`，**先认身份、再谈路径** —— ① 库带身份（`<数据目录>\.db\library.json` 的 `id`），偏好记着上次用的是哪份、在哪（`SettingsStore.lastLibrary`），指针那一级不是它时按记录打开（**复制出去的构建照样打开你的库**）；② 指针里是另一份**有身份**的库 → 尊重用户指定，但界面要提醒（`pointerHasOtherLibrary`）；③ 指针目录不在了 → 回运行根目录，**绝不**建空库；④ 没有记录就用指针（或运行根）那份，同树里别的库只**列出**（`DataDirResolution.otherCandidates` → 设置页「用这一份」），**绝不按大小 / 时间 / 层级猜**。
@@ -64,7 +64,7 @@
 
 ## 6. 端口与 base URL
 
-- **端口只有一个真源**：后端绑好之后自己写 `<根>\.run\api.json`（写者是 `api_port_file.rs`）；App（`settings_store.dart`）、脚本（`api-port.ps1`）、捕获扩展（`capture_core.py`）**都只读它**，谁也不许自己编端口。`--port 0` 是刻意的：写死端口会撞"被占 / 落在 Windows 保留段"，真实端口要从 listener 读回来。
+- **端口只有一个真源**：后端绑好之后自己写 `<根>\.run\api.json`（写者是 `api_port_file.rs`）；App（`settings_store.dart`）与脚本（`api-port.ps1`）**都只读它**，谁也不许自己编端口。`--port 0` 是刻意的：写死端口会撞"被占 / 落在 Windows 保留段"，真实端口要从 listener 读回来。
 - ⚠ **"要不要听用户的"只有一条判据**：`SettingsStore.isLocalBackendUrl()` —— **回环地址永远跟着端口文件走**（哪怕它先前被写进过偏好），只有**指向别的机器**的地址才算用户覆盖。**别退回"偏好里有值 = 用户手填过"**：端口是 `--port 0` 自动挑的（重启就换），那条判据会把自动发现的地址存成"用户配置"，从此界面对着死端口等满 60 秒超时。回归 `test\settings_base_url_test.dart`。
 
 ## 7. 内容一律存在自身文件夹内

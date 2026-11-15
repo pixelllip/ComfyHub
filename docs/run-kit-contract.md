@@ -112,9 +112,8 @@ Rust 也实现了这两条端点（`server-rs/src/ai/run_kit.rs` + `system_promp
 **手机从此可以只对着一个后端干活**：以前 `run-kit` 只在 Kotlin、`/api/sync/push` 只在 Rust，
 "发得出去"与"推得回去"需要两台后端。
 
-- 正文与工具 schema 是**生成**的（`server-rs/tools/gen_prompts.py` / `gen_mobile_tools.py`），
-  不是手抄 —— 5 万多字符手抄一个字的差错就是"两端规则不一致"，而且**看不出来**。
-  生成器的两个坑与用法见 `server-rs/tools/README.md`。
+- 正文与工具 schema 现在是**手写**的（`server-rs/src/ai/nsfw_prompt.rs` / `src/tools/mobile_tools.rs`）——
+  当年从 Kotlin 生成的脚本已随 Kotlin 退役删除，5 万多字符改一个都要对着现有正文逐字核。
 - **已知边界（Rust 侧，与 Kotlin 一致）**：`systemPrompt` 是取 kit 那一刻渲染的，
   附件说明按"无"；会话写侧 / Run 与 SSE / 工具层与审批 / 附件仍未搬。
 - **验收判据**（别用"cargo test 绿了"代替）：同一份库 + 同一份 storage 上，

@@ -25,8 +25,8 @@
 //!
 //! 所以 `tools_json` 是**手工拼**的（不用 serde 的 map：`serde_json::Map` 默认按键排序，
 //! 会把 Kotlin 的插入序打乱）：`{"name":…,"description":…,"inputSchema":<原文>,"scope":…}`。
-//! 公式已用真库核对：`.run/runkit/check_signature.py` 按同一套规则重算出的 hash
-//! 与库里 `ai.runkit.hash` **逐字符相同**。
+//! 公式已用真库核对：当年 `tools/check_signature.py` 按同一套规则重算出的 hash
+//! 与库里 `ai.runkit.hash` **逐字符相同**（脚本已随 Kotlin 退役删除）。
 //!
 //! ⚠ 已知边界（与 Kotlin 一致）：`systemPrompt` 是"取 kit 那一刻"渲染的正文，
 //! 附件说明按"无"渲染；provider/model 缺省取桌面第一个启用的。

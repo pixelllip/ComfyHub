@@ -458,7 +458,7 @@ DELETE FROM _sync_log WHERE seq <= (SELECT MIN(cursor) FROM sync_clients);
 
 ### 6.1 ★ `PRAGMA foreign_keys` 默认是 **OFF**，而且**按连接生效**
 
-你的 schema 严重依赖外键语义（`docs/database-study-notes.md` §2.2：
+你的 schema 严重依赖外键语义：
 删提示词 `SET NULL` 保产物、删标签 `CASCADE` 清关联、删会话级联清消息→块→Run→事件）。
 **MySQL 里这些是数据库强制的；SQLite 里你不开这个 PRAGMA 就等于没写。**
 
@@ -539,7 +539,7 @@ SQLite 官方 "Why Can't I Just Use Ordinary rsync?" 一节的原话是
 手机通过 `GET /api/media/{id}/thumb|file` 取 —— 这部分**一个字都不用改**。
 
 而且 SQLite 这边顺手白拿一个优化：`media_assets.sha256` **本来就有**
-（`docs/database-study-notes.md` §6 的内容去重键），直接当 ETag：
+（上传去重的内容键），直接当 ETag：
 
 ```
 ETag: "<sha256>"
@@ -574,8 +574,7 @@ Cache-Control: private, max-age=31536000, immutable
 | `TIMESTAMPDIFF(SECOND, created_at, NOW(3))` | `CAST((julianday('now')-julianday(created_at))*86400 AS INTEGER)` |
 | `GROUP_CONCAT` | `group_concat`（3.44+ 支持内部 `ORDER BY`） |
 
-**时间字段最容易出事**：MySQL 的 `DATETIME` 是"字面时间"、无时区
-（`database-study-notes.md` §2.2 第 7 条），
+**时间字段最容易出事**：MySQL 的 `DATETIME` 是"字面时间"、无时区，
 搬过去必须**明确按 UTC 存 ISO-8601**，否则跨端一比就是 8 小时差。
 
 **校验**：搬完对每张表比 `COUNT(*)`，再抽样比若干行的字段级哈希。
