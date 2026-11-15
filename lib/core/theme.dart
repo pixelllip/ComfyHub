@@ -168,10 +168,15 @@ class AppShapes extends ThemeExtension<AppShapes> {
 ///   * [navigation] —— 一级导航栏（`HomeShell` 的侧边栏、底部导航）；
 ///   * [band]       —— 正文顶部的工具条 / 筛选栏（搜索、页签、筛选芯片所在的整条）；
 ///   * [sidebar]    —— 与正文并排的二级面板（会话列表、设置分类栏、集合面板）；
-///   * [content]    —— 正文底；卡片再用主题里的 `surfaceContainerHigh` 抬一档。
+///   * [content]    —— 正文底；卡片 / 对话框用 [raised] 抬一档。
 ///
 /// 判据是**分区承担什么职责**，不是"哪一块看起来更高"。同一页里相邻两块的
 /// 底色必须不同；隔了一层的两块可以回到同一档（AI 工作台左右两栏就是 Low）。
+///
+/// ⚠ **浅色主题不能照搬"越往上越深"**（2026-11-15 用户报"浅色模式观感不舒服"）：
+/// 页面本身已经接近白，再往上取 `surfaceContainerHigh` 得到的是**一块比页面深的灰**，
+/// 于是整屏大卡片、整条侧栏、对话框全变成压抑的灰块，字的层次也跟着糊。
+/// 浅色里"抬起来"应当**向白走**：见 [raised] / [raisedBorder]。
 class AppSurfaces {
   AppSurfaces._();
 
@@ -182,7 +187,28 @@ class AppSurfaces {
   static Color band(ColorScheme scheme) => scheme.surfaceContainerLow;
 
   /// 与正文并排的二级面板（会话列表、设置分类、集合详情）。
-  static Color sidebar(ColorScheme scheme) => scheme.surfaceContainerHigh;
+  ///
+  /// 深色：比页面亮一档；浅色：用很淡的一层（`surfaceContainerLow`），
+  /// 不再用 `surfaceContainerHigh` 那层灰。
+  static Color sidebar(ColorScheme scheme) =>
+      scheme.brightness == Brightness.light
+      ? scheme.surfaceContainerLow
+      : scheme.surfaceContainerHigh;
+
+  /// 浮在页面上的面：卡片 / 对话框 / 菜单 / 搜索条。
+  ///
+  /// 深色：比页面亮一档，自然像"抬起来"。
+  /// 浅色：**不能再往上取**（`surfaceContainerHigh` 是更深的灰），改取最亮一档（白），
+  /// 边界交给 [raisedBorder] 那一条一像素的线。
+  static Color raised(ColorScheme scheme) =>
+      scheme.brightness == Brightness.light
+      ? scheme.surfaceContainerLowest
+      : scheme.surfaceContainerHigh;
+
+  /// [raised] 的描边。深色主题下不要（描边会把卡片画成表格），浅色主题下必须有
+  /// （白卡压在白底上，只剩一圈几乎看不出的色差，边界要靠这条线）。
+  static Color? raisedBorder(ColorScheme scheme) =>
+      scheme.brightness == Brightness.light ? scheme.outlineVariant : null;
 
   /// 正文 / 页面主体。
   static Color content(ColorScheme scheme) => scheme.surface;
@@ -471,7 +497,15 @@ class AppTheme {
     //    elevation 把 primary 叠上去，那才是"越浮越紫"的来源）。
     // -------------------------------------------------------------------------
     final line = scheme.outlineVariant;
-    final fill = scheme.surfaceContainerHighest;
+    // 输入框 / 分组容器那种"比页面底色高一档"的填充。
+    // 浅色主题下 `surfaceContainerHighest` 是偏重的灰（白卡上尤其明显），
+    // 往回收一档；深色主题保持原样（那里的 Highest 是恰当的"抬起"）。
+    final fill = scheme.brightness == Brightness.light
+        ? scheme.surfaceContainer
+        : scheme.surfaceContainerHighest;
+    // 浮起来的面的底色 / 描边：两套主题的"抬起"方向相反，见 [AppSurfaces.raised]。
+    final raised = AppSurfaces.raised(scheme);
+    final raisedBorder = AppSurfaces.raisedBorder(scheme);
 
     return base.copyWith(
       textTheme: _tune(base.textTheme, family, scheme.onSurface),
@@ -547,16 +581,25 @@ class AppTheme {
         dividerColor: line,
       ),
 
-      // 卡片：M3 表达性的「填充卡」—— **surfaceContainerHigh + 24 圆角、无描边**。
+      // 卡片：M3 表达性的「填充卡」—— 24 圆角、无阴影。
       //
-      // 描边版在深色主题下边界近似表格；填充版符合 Android 12+ 的观感。
+      // 底色两套主题不同（见 [AppSurfaces.raised]）：
+      //   · 深色 —— `surfaceContainerHigh`，比页面亮一档，边界靠色差；
+      //   · 浅色 —— 最亮一档（白）+ **一像素描边**。浅色主题里再往上取就是更深的灰，
+      //     大白卡压在白底上会闷（用户原话"浅色模式观感不舒服"）；
+      //     白卡又必须靠这条线才不会和页面糊成一片。
       // 网格中的缩略图不属于卡片（使用 12 圆角），不受此条影响。
       cardTheme: CardThemeData(
-        color: scheme.surfaceContainerHigh,
+        color: raised,
         elevation: 0,
         margin: EdgeInsets.zero,
         surfaceTintColor: Colors.transparent,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(24),
+          side: raisedBorder == null
+              ? BorderSide.none
+              : BorderSide(color: raisedBorder),
+        ),
       ),
 
       // 输入框：M3 的 filled 变体（4 圆角）+ **可见的焦点环**。
@@ -607,13 +650,16 @@ class AppTheme {
         // `assert(width == null || margin == null)`）。默认值本来就是对称的。
       ),
 
-      // 对话框：M3 是 28 圆角、`surfaceContainerHigh`、无描边。
+      // 对话框：28 圆角，底色与卡片同一档（深色 High / 浅色白 + 描边）。
       dialogTheme: DialogThemeData(
-        backgroundColor: scheme.surfaceContainerHigh,
+        backgroundColor: raised,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppShapes.standard.extraLarge),
+          side: raisedBorder == null
+              ? BorderSide.none
+              : BorderSide(color: raisedBorder),
         ),
       ),
 
@@ -626,11 +672,14 @@ class AppTheme {
       // 旧的 `PopupMenuButton` 还剩一处（训练台），形状/底色必须与 MenuAnchor 一致，
       // 否则同一个 App 里两套菜单。
       popupMenuTheme: PopupMenuThemeData(
-        color: scheme.surfaceContainer,
+        color: raised,
         surfaceTintColor: Colors.transparent,
         elevation: 3,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppShapes.standard.extraSmall),
+          side: raisedBorder == null
+              ? BorderSide.none
+              : BorderSide(color: raisedBorder),
         ),
       ),
 
@@ -650,14 +699,14 @@ class AppTheme {
 
       // 搜索框（设置页 / 卡片面板将来换 SearchBar 时用得到）
       searchBarTheme: SearchBarThemeData(
-        backgroundColor: WidgetStatePropertyAll(scheme.surfaceContainerHigh),
+        backgroundColor: WidgetStatePropertyAll(raised),
         surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
         elevation: const WidgetStatePropertyAll(0),
         shape: const WidgetStatePropertyAll(StadiumBorder()),
       ),
 
       bannerTheme: MaterialBannerThemeData(
-        backgroundColor: scheme.surfaceContainerHigh,
+        backgroundColor: raised,
         surfaceTintColor: Colors.transparent,
         dividerColor: line,
         contentTextStyle: TextStyle(

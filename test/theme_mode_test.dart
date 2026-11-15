@@ -53,6 +53,54 @@ void main() {
     expect(settings.themeMode, AppThemeMode.dark);
   });
 
+  // 浅色模式"看起来闷"的那类回归（2026-11-15 用户报"浅色观感不舒服"）：
+  // 深色主题里"抬起来"= 比页面亮一档（surfaceContainerHigh），浅色主题照搬这条
+  // 会得到一块**比页面深的灰** —— 大卡片、侧栏、对话框全变灰块。
+  // 规则：浅色向白走（surfaceContainerLowest）+ 一像素描边；深色保持原样。
+  test('浅色主题：卡片/对话框是白底 + 描边，侧栏不再用 High 那层灰；深色保持不变', () {
+    final light = AppTheme.build(Brightness.light);
+    final dark = AppTheme.build(Brightness.dark);
+
+    expect(
+      light.cardTheme.color,
+      light.colorScheme.surfaceContainerLowest,
+      reason: '浅色的卡片要往白走，不能是比页面更深的灰',
+    );
+    final lightCardSide =
+        (light.cardTheme.shape! as RoundedRectangleBorder).side;
+    expect(lightCardSide.color, light.colorScheme.outlineVariant);
+    expect(
+      lightCardSide.width,
+      1,
+      reason: '白卡压在白底上，边界只剩这条线',
+    );
+    expect(
+      light.dialogTheme.backgroundColor,
+      light.colorScheme.surfaceContainerLowest,
+    );
+    expect(
+      AppSurfaces.sidebar(light.colorScheme),
+      light.colorScheme.surfaceContainerLow,
+      reason: '侧栏也别再压一层灰',
+    );
+
+    // 深色主题一个字都不许动（用户明确说深色观感合适）
+    expect(dark.cardTheme.color, dark.colorScheme.surfaceContainerHigh);
+    expect(
+      (dark.cardTheme.shape! as RoundedRectangleBorder).side,
+      BorderSide.none,
+      reason: '深色下描边会把卡片画成表格',
+    );
+    expect(
+      dark.dialogTheme.backgroundColor,
+      dark.colorScheme.surfaceContainerHigh,
+    );
+    expect(
+      AppSurfaces.sidebar(dark.colorScheme),
+      dark.colorScheme.surfaceContainerHigh,
+    );
+  });
+
   // 设置页点一下 chip 就要立刻换肤 —— 钉住的是 `ComfyHubApp` 那层 ListenableBuilder：
   // 缺少它时，`settings` 变化但 `MaterialApp` 不重建，表现为"点击无反应"。
   testWidgets('切换外观后整个界面立刻跟着变（不需要重启 App）', (tester) async {

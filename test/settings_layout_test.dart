@@ -282,8 +282,12 @@ void main() {
   });
 
   // 桌面设置的层次**只用底色深浅表达**（与 AI 工作台同一做法）：
-  // 左侧分类栏高一档、右侧正文回到 surface、正文卡片再高一档；不画分隔线。
+  // 左侧分类栏属于"二级面板"那一档、右侧正文回到 surface；不画分隔线。
   // 分类项竖排、同一列宽，选中项只有一个。
+  //
+  // ⚠ 断言写的是**角色**（`AppSurfaces.sidebar`）而不是某个 `surfaceContainerX`：
+  // 2026-11-15 起"抬起"在浅色主题里方向相反（浅色向白走，深色向上亮一档），
+  // 钉死 High 会把那条规则又按回深色那一套。
   testWidgets('桌面设置：分类栏与正文分属两档底色，分类项竖排且只选中一个', (tester) async {
     tester.view.physicalSize = const Size(1700, 1200);
     tester.view.devicePixelRatio = 1.0;
@@ -297,13 +301,18 @@ void main() {
     final scheme = theme.colorScheme;
     expect(
       tester.widget<Material>(nav).color,
-      scheme.surfaceContainerHigh,
+      AppSurfaces.sidebar(scheme),
       reason: '分类栏是二级面板那一档',
     );
     expect(
       tester.widget<ColoredBox>(pane).color,
       scheme.surface,
       reason: '正文回到 surface',
+    );
+    expect(
+      AppSurfaces.sidebar(scheme),
+      isNot(scheme.surface),
+      reason: '相连的两块不许同色，否则分栏就靠猜',
     );
 
     // 左栏顶部的「设置」与右侧各分类的 AppBar 标题必须是同一套字级，
