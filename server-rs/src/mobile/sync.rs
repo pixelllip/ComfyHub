@@ -285,12 +285,16 @@ struct LogRow {
 
 /// `GET /api/sync/changes?since=<cursor>&limit=500`
 ///
-/// # 两个不能省的分支
+/// # 三个不能省的分支
 ///
 /// 1. **游标落在保留窗口之外 → `410 Gone`**。裁剪与 410 是**一对**（契约 §5）：
 ///    正因为老 `seq` 被裁掉了才需要这个分支。缺了它的表现是"手机少了几百条，
 ///    而且**永远补不回来**" —— 因为增量接口照着它给的游标往后扫，永远扫不到那些洞。
 /// 2. **`deletes` 独立成组**。混进 `upserts` 就变成"客户端永远留着幽灵行"。
+/// 3. **同一行在一个窗口里只发最后一次操作**。响应把 ops 分成两组、组内不带 `seq`，
+///    手机只能先写后删；把"删了又重建"的两条都发出去，那行在手机上会消失，
+///    它的子行随后撞外键（787）。真实事故与推导见 `changes_on` 里那段注释。缺了这一步
+///    的表现是"某一台手机的同步**永久**失败，换多少台桌面都不行"。
 pub fn changes(state: &AppState, since: i64, limit: i64) -> Result<SyncChanges, ApiError> {
     let limit = limit.clamp(1, 500);
     let since = since.max(0);
@@ -367,6 +371,15 @@ fn changes_on(
         let has_more = rows.len() as i64 > limit;
         let window: Vec<&LogRow> = rows.iter().take(limit as usize).collect();
 
+        // ★ 同一行在一个窗口里可能被写多次、甚至删了又重建（uuid 复用不是我们能禁止的事：
+        //   桌面侧"清空壳 → 用户又接着聊"就是 upsert → delete → upsert 三条）。
+        //   窗口里**只发最后一次操作**，理由见下面那段注释（真的会导致手机端 787）。
+        let mut last_seq: std::collections::HashMap<(&str, &str), i64> =
+            std::collections::HashMap::with_capacity(window.len());
+        for row in &window {
+            last_seq.insert((row.tbl.as_str(), row.pk.as_str()), row.seq);
+        }
+
         let mut upserts: BTreeMap<String, Vec<serde_json::Value>> = BTreeMap::new();
         let mut deletes: BTreeMap<String, Vec<serde_json::Value>> = BTreeMap::new();
 
@@ -374,6 +387,20 @@ fn changes_on(
             let Some(kind) = pk_kind(&row.tbl) else {
                 continue;
             };
+            if last_seq.get(&(row.tbl.as_str(), row.pk.as_str())) != Some(&row.seq) {
+                // 这一行在这个窗口里还有更晚的一次操作（写→删 / 删→写）。
+                //
+                // ⚠ **必须跳过，不能两条都发**：响应把 ops 分成 upserts / deletes 两组，
+                // 而组内**没有 seq** —— 手机只能"先写后删"（`SyncApply.applyChanges` 的
+                // 顺序，为了父行先落库）。于是"删了又重建"的行在手机上会**消失**，
+                // 而桌面上它还在：紧接着它的子行（消息 / 块 / Run）同步过来就撞
+                // `FOREIGN KEY constraint failed`（SQLite 787），整趟拉取永久失败。
+                // 两条都发在语义上也是矛盾的（手机没法知道哪条更新）。
+                //
+                // 只发"最后一次"对手机仍然够用：手机要的是**当前状态**（整行覆盖 + 删除键），
+                // 而不是逐条回放；跨窗口的先后由游标保证。
+                continue;
+            }
             if row.op == "delete" {
                 if let Some(key) = delete_key(kind, &row.pk) {
                     deletes.entry(row.tbl.clone()).or_default().push(key);

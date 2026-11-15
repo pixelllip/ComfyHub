@@ -435,6 +435,93 @@ async fn sync_changes_paginates_and_advances_the_cursor() {
     );
 }
 
+/// ★ **同一行在一个窗口里被「删了又重建」时，只发最终那一次**（2026-11-15 真机 787）。
+///
+/// 现场：手机 `changes` 永久失败，报 `Foreign KEY constraint failed (code 787)`。
+/// 真因是桌面账本里同一个会话出现过 `upsert(134877) → delete(134887) → upsert(134888)`，
+/// 三条落在同一个 500 条的窗口里；手机 `SyncApply.applyChanges` 只能先写后删
+/// （组内没有 seq，而父行必须先落库），于是那个会话在手机上**消失**了。紧接着它的消息
+/// （seq 134909）同步下来，`ai_messages.conversation_id` 的外键当场失败 ——
+/// 而且那行父行**永远不会再发一遍**，所以那台手机的同步是**永久**坏的。
+///
+/// 修法：窗口内按 `(tbl, pk)` 只保留最后一次操作。这条用例同时盯着两个方向：
+///  - 删了又重建 → 只发 upsert（行还在）；
+///  - 写完又删掉 → 只发 delete（不许留幽灵行）。
+#[tokio::test]
+async fn sync_changes_emits_only_the_last_op_of_a_row_in_one_window() {
+    let state = state();
+    let (_, before) = get_json(router_for(state.clone()), "/api/sync/manifest").await;
+    let since = before["cursor"].as_i64().unwrap();
+
+    state
+        .with(|conn| {
+            // ① 删了又重建（同一主键）：最终状态 = 存在，标题是重建后的那句
+            conn.execute(
+                "INSERT INTO ai_conversations (id,title,archived,created_at,updated_at)
+                 VALUES ('conv-flip','清空前',0,'2026-11-15T00:00:00.000Z','2026-11-15T00:00:00.000Z')",
+                [],
+            )
+            .map(|_| ())?;
+            conn.execute("DELETE FROM ai_conversations WHERE id = 'conv-flip'", [])
+                .map(|_| ())?;
+            conn.execute(
+                "INSERT INTO ai_conversations (id,title,archived,created_at,updated_at)
+                 VALUES ('conv-flip','重建后',0,'2026-11-15T00:00:01.000Z','2026-11-15T00:00:01.000Z')",
+                [],
+            )
+            .map(|_| ())?;
+            // ② 写完又删掉：最终状态 = 不存在，只许进 deletes
+            conn.execute(
+                "INSERT INTO ai_conversations (id,title,archived,created_at,updated_at)
+                 VALUES ('conv-gone','待删',0,'2026-11-15T00:00:02.000Z','2026-11-15T00:00:02.000Z')",
+                [],
+            )
+            .map(|_| ())?;
+            conn.execute("DELETE FROM ai_conversations WHERE id = 'conv-gone'", [])
+                .map(|_| ())?;
+            Ok(())
+        })
+        .unwrap();
+
+    let (status, body) = get_json(
+        router_for(state.clone()),
+        &format!("/api/sync/changes?since={since}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let upserted: Vec<&str> = body["upserts"]["ai_conversations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        upserted,
+        vec!["conv-flip"],
+        "删了又重建的行必须只在 upserts 里出现一次（发 delete 会让它在手机上消失，\
+         子行随后撞 787）：{body}"
+    );
+    assert_eq!(
+        body["upserts"]["ai_conversations"][0]["title"], "重建后",
+        "给的是**当前**整行，不是历史快照"
+    );
+
+    let deleted: Vec<&str> = body["deletes"]["ai_conversations"]
+        .as_array()
+        .map(|a| a.iter().map(|v| v.as_str().unwrap()).collect())
+        .unwrap_or_default();
+    assert!(
+        !deleted.contains(&"conv-flip"),
+        "重建后的行不许同时出现在 deletes 里（两条互相矛盾，手机没法判先后）：{body}"
+    );
+    assert_eq!(
+        deleted,
+        vec!["conv-gone"],
+        "写完又删掉的行只发 delete"
+    );
+}
+
 /// ★ **M4 的 DoD：手机产生的会话在桌面可见；重复推送不产生重复行。**
 #[tokio::test]
 async fn sync_push_applies_and_is_idempotent() {
