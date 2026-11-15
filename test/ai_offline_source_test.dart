@@ -390,8 +390,106 @@ void main() {
     expect(sent.single['mimeType'], 'image/png');
   });
 
-  test('手机发附件：本机原件不在了就拦住（不许界面有图、模型只收到文字）', () async {
+  test('手机发附件：本机独有（桌面不在线上传失败）的附件，发送前补传成桌面 id', () async {
+    // 2026-11-15 真机：手机上选图时桌面不在线 → 附件是 `local-…`；消息推上去之后，
+    // 电脑端那条气泡里只有一个回形针（桌面没有这个文件，也没有这一行）。
+    // 发送前只要桌面在线，就必须把它换成桌面 id —— 桌面才有行 + 文件可显示。
+    final temp = await Directory.systemTemp.createTemp('comfyhub-promote');
+    addTearDown(() => temp.delete(recursive: true));
+    final image = File('${temp.path}/ref.png')..writeAsBytesSync([1, 2, 3]);
+
+    final uploaded = <String>[];
+    final api = AiApiClient(
+      'http://127.0.0.1:8080',
+      client: MockClient((request) async {
+        if (request.url.path == '/api/ai/attachments' && request.method == 'POST') {
+          uploaded.add(request.url.path);
+          return http.Response(
+            jsonEncode({
+              'items': [
+                {
+                  'id': 'remote-1',
+                  'name': 'ref.png',
+                  'modality': 'image',
+                  'mimeType': 'image/png',
+                  'sizeBytes': 3,
+                },
+              ],
+              'failed': <Object>[],
+            }),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        return http.Response(jsonEncode(<String, dynamic>{}), 404);
+      }),
+    );
     final source = _FakeLocalSource();
+    final store = AiWorkspaceStore(api: api, source: source)
+      ..providers = [_provider()]
+      ..selectedProvider = _provider()
+      ..selectedModel = _model();
+    store.attachments.add(
+      AiAttachment(
+        id: 'local-123-ref',
+        name: 'ref.png',
+        modality: 'image',
+        mimeType: 'image/png',
+        sizeBytes: image.lengthSync(),
+        localPath: image.path,
+      ),
+    );
+
+    await store.send('照着这张图写 r2i 提示词');
+
+    expect(uploaded, ['/api/ai/attachments'], reason: '发送前要补传一次');
+    expect(
+      source.starts.single.attachmentIds,
+      ['remote-1'],
+      reason: '推给桌面的消息块必须带桌面认识的 id（不然那边只有一个回形针）',
+    );
+    expect(
+      source.starts.single.localAttachments.single['path'],
+      image.path,
+      reason: '本机路径仍然要随 Run 下去（内联给模型用的是它）',
+    );
+  });
+
+  test('手机发附件：桌面还是连不上就保持本机 id（消息照发，不因为补传失败拦住）', () async {
+    final temp = await Directory.systemTemp.createTemp('comfyhub-promote-offline');
+    addTearDown(() => temp.delete(recursive: true));
+    final image = File('${temp.path}/ref.png')..writeAsBytesSync([1, 2, 3]);
+
+    final api = AiApiClient(
+      'http://127.0.0.1:8080',
+      client: MockClient((request) async => http.Response('offline', 500)),
+    );
+    final source = _FakeLocalSource();
+    final store = AiWorkspaceStore(api: api, source: source)
+      ..providers = [_provider()]
+      ..selectedProvider = _provider()
+      ..selectedModel = _model();
+    store.attachments.add(
+      AiAttachment(
+        id: 'local-456-ref',
+        name: 'ref.png',
+        modality: 'image',
+        mimeType: 'image/png',
+        sizeBytes: image.lengthSync(),
+        localPath: image.path,
+      ),
+    );
+
+    await store.send('照着这张图写 r2i 提示词');
+
+    expect(
+      source.starts.single.attachmentIds,
+      ['local-456-ref'],
+      reason: '补传失败不该拦住这一轮：本机文件在，内联给模型照常走',
+    );
+  });
+
+  test('手机发附件：本机原件不在了就拦住（不许界面有图、模型只收到文字）', () async {    final source = _FakeLocalSource();
     final store = AiWorkspaceStore(
       api: AiApiClient('http://127.0.0.1:8080'),
       source: source,
@@ -652,10 +750,10 @@ void main() {
   });
 
   // -------------------------------------------------------------------------
-  //  手机空壳会话清理：走本地库，不打远端 DELETE
+  //  手机空壳会话：**一条都不删**（2026-11-08 / 11-15 两次事故之后定的）
   // -------------------------------------------------------------------------
 
-  test('手机：清空壳会话删的是**本地库**（远端 DELETE 够不着本地镜像）', () async {
+  test('手机：冷启动只复用空壳，一条都不删（删了就再也回不来）', () async {
     final remoteCalls = <String>[];
     final source = _FakeLocalSource()
       ..conversations.addAll(const [
@@ -673,23 +771,30 @@ void main() {
       source: source,
       credentials: _FakeDeviceCredentials(configured: true),
     );
+    addTearDown(store.dispose);
 
     await store.load();
 
-    // 列表按更新时间倒序：只留最新那条，其余两条清掉
+    // 列表按更新时间倒序：复用最新那条，其余原样留着
     expect(store.conversation?.id, 'local-conv-1');
-    expect(source.deleted, [
-      'local-old',
-      'local-older',
-    ], reason: '空壳要在**本地库**里删掉');
+    expect(
+      source.deleted,
+      isEmpty,
+      reason: '镜像没同步全时每条会话都像空壳 —— 自动删除 + 永久标记 = 真会话永远回不来',
+    );
+    expect(
+      source.conversations.map((c) => c.id),
+      containsAll(['local-old', 'local-older']),
+      reason: '空壳留在库里，下次「新建对话」直接复用',
+    );
     expect(
       remoteCalls.where((c) => c.startsWith('DELETE /api/ai/conversations/')),
       isEmpty,
-      reason: '手机上那句远端 DELETE 够不着本地镜像，空壳会越攒越多：$remoteCalls',
+      reason: '自动清理连远端 DELETE 也不打：这一路只能读，不能替用户做决定',
     );
   });
 
-  test('手机：空壳删完之后，列表与本地库里都不该再有它', () async {
+  test('手机：再点「新建对话」也不会删任何东西（只复用或新建）', () async {
     final source = _FakeLocalSource()
       ..conversations.addAll(const [
         AiConversation(id: 'local-old', title: '新对话'),
@@ -699,12 +804,17 @@ void main() {
       source: source,
       credentials: _FakeDeviceCredentials(configured: true),
     );
+    addTearDown(store.dispose);
 
     await store.load();
+    await store.newConversation();
 
-    expect(source.deleted, ['local-old']);
-    expect(source.conversations.map((c) => c.id), isNot(contains('local-old')));
-    expect(store.conversations.map((c) => c.id), isNot(contains('local-old')));
+    expect(source.deleted, isEmpty);
+    expect(
+      source.conversations.map((c) => c.id),
+      contains('local-old'),
+      reason: '一条会话都不许因为"看着是空的"而消失',
+    );
   });
 
   // -------------------------------------------------------------------------
@@ -1517,6 +1627,42 @@ void main() {
     await store.pullChanges();
 
     expect(source.listedConversations.length, before);
+  });
+
+  /// ★ 2026-11-15 真机："同步成功了，但 AI 工作台的对话记录要重启 App 才刷新"。
+  ///
+  /// 现场：镜像被全量重建的那一趟正好赶上 Run 在跑，界面刷新被跳过；之后每趟都是
+  /// `applied == 0`，于是内存里那份会话清单永远停在重建之前 —— 只有重启才会重新读。
+  ///
+  /// 纪律：**只要这一趟成功，就把清单与库对齐一次**，与 `applied` 无关；
+  /// 内容没变时不通知（否则手机每 25 秒拉一次就等于侧栏每 25 秒重建一次）。
+  test('下行成功但 applied=0：库里的会话清单变了也要刷新（不用重启 App）', () async {
+    final source = _FakeLocalSource();
+    final store = AiWorkspaceStore(
+      api: _okApi(),
+      source: source,
+      credentials: _FakeDeviceCredentials(configured: true),
+      baseUrlProvider: () => 'http://10.0.0.5:8081',
+    );
+    addTearDown(store.dispose);
+
+    await store.load();
+    expect(store.conversations.any((c) => c.id == 'from-desktop'), isFalse);
+
+    // 镜像刚被重建过：库里多了一条桌面下来的会话，而这一趟 `applied` 仍是 0
+    source.conversations.insert(
+      0,
+      const AiConversation(id: 'from-desktop', title: '桌面下来的会话'),
+    );
+    source.pullApplied = 0;
+
+    await store.pullChanges();
+
+    expect(
+      store.conversations.any((c) => c.id == 'from-desktop'),
+      isTrue,
+      reason: '成功拉取之后要把清单与库对齐，不能等重启 App',
+    );
   });
 
   test('下行不重叠：上一趟没跑完，这一趟直接跳过', () async {

@@ -4,7 +4,8 @@
 //   1. `AiWorkspaceStore.load()` 必须**幂等** —— HomeShell 每次切页都会重建
 //      AiHomePage，页面重建不能再加载一遍、更不能又新建一条会话；
 //   2. 冷启动落在一条**空会话**上，但"空"要连本地草稿一起看：
-//      已经有一条干净的空会话就直接用它，历史遗留的多条空壳只留一条；
+//      已经有一条干净的空会话就直接用它；历史遗留的多条空壳**一条都不删**
+//      （多几行"新对话"只是难看，删错一条是数据没了 —— 见 docs/pitfalls.md 那条 44 条会话永久隐藏）；
 //   3. 输入框里打了一半的字，切到别的会话再切回来必须还在 ——
 //      旧实现中"清空输入框"会被当作删除文字，把刚取回的草稿覆盖为空串。
 
@@ -207,12 +208,13 @@ void main() {
     expect(store.conversation?.id, first, reason: '还应该停在原来那条会话上');
   });
 
-  testWidgets('历史遗留的多条空壳：只留最新一条，其余清掉', (tester) async {
+  testWidgets('历史遗留的多条空壳：只复用最新那条，一条都不删（2026-11-08 的教训）', (tester) async {
     tester.view.physicalSize = const Size(1200, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
-    // 列表按更新时间倒序：c-new 最新
+    // 列表按更新时间倒序：c-new 最新。旧行为是"其余全清掉"，而清掉走的是带**永久删除标记**
+    // 的删除 —— 镜像没同步全时每条会话都像空壳，一次就把几十条真会话永久隐藏了。
     final store = await _store([
       _conv('c-new', title: '新对话'),
       _conv('c-old', title: '新对话'),
@@ -222,7 +224,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(store.conversation?.id, 'c-new');
-    expect(deleted, containsAll(['c-old', 'c-older']));
+    expect(deleted, isEmpty, reason: '空壳多点只是列表多几行，删错一条就是数据没了');
     expect(created, isEmpty);
   });
 

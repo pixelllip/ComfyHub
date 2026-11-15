@@ -1814,14 +1814,23 @@ class AiWorkspaceStore extends ChangeNotifier {
           pushNotice = r.mode == 'bootstrap'
               ? '已从桌面全量重建本机镜像（${r.applied} 行）。'
               : '已从桌面同步 ${r.applied} 条记录。';
-          // **库变了，界面得跟着变**（2026-11-09 真机）：
-          // 以前这里只记一句"同步了几条"，打开着的会话一个像素都不动 ——
-          // 桌面的回执（`submit-reply-<queueId>`）已落入本机库，却需要
-          // 手点一次刷新才看得见。会话列表一起重读：标题里的条数与时间也在变。
-          if (!running) {
-            conversations = await _safeListConversations();
+        }
+        // ★ **不管这一趟落了几行，成功之后都把会话清单与库对齐一次**（2026-11-15 真机）：
+        // 库可能在**之前的某一趟**里被换掉了（全量重建 / 410 / 另一台设备改过），那一趟
+        // 可能正赶上 Run 在跑而跳过了刷新；之后每趟都是 `applied == 0`，于是界面上的
+        // 会话列表就永远停在旧的那一份 —— 表现是"同步成功了，可 AI 工作台的对话记录
+        // 要重启 App 才刷新"。读一次本机清单很便宜（桌面是一次本地 GET），
+        // 而且 [_refreshConversations] 只在**内容真的变了**时才通知，
+        // 不会把"每 25 秒一次"变成侧栏每 25 秒重建一次。
+        if (!running) {
+          final listChanged = await _refreshConversations();
+          if (listChanged || r.applied > 0) {
+            // **库变了，界面得跟着变**（2026-11-09 真机）：
+            // 以前这里只记一句"同步了几条"，打开着的会话一个像素都不动 ——
+            // 桌面的回执（`submit-reply-<queueId>`）已落入本机库，却需要
+            // 手点一次刷新才看得见。
             final open = conversation?.id;
-            if (open != null) await _reloadMessages(open);
+            if (open != null && r.applied > 0) await _reloadMessages(open);
             _notifyNow();
           }
         }
@@ -1851,6 +1860,53 @@ class AiWorkspaceStore extends ChangeNotifier {
   }
 
   bool _pullingChanges = false;
+
+  /// 把**会话清单**与库对齐一次（拉取成功之后、界面回到聊天页时都用它）。
+  ///
+  /// 为什么不能拿"`applied > 0`"当作"列表要刷新"的判据：镜像被全量重建的那一趟可能
+  /// 正好赶上 Run 在跑（那一趟有意跳过刷新），之后每一趟都是 `applied == 0` ——
+  /// 于是界面上永远是重建前的那份列表，只有重启 App 才会重新读（2026-11-15 真机：
+  /// "同步成功了，但 AI 工作台的对话记录重启才刷新"）。
+  ///
+  /// ⚠ 只在**内容有差别**时通知：手机每 25 秒拉一次，无条件通知等于让侧栏每 25 秒
+  /// 重建一次（`_ConversationList` 就是按"列表实例变了"来判断要不要重绘的）。
+  /// 内容没变就什么都不做，所以调用方可以放心地"每次回到这一页都对齐一次"。
+  Future<void> refreshConversations() async {
+    await _refreshConversations();
+  }
+
+  /// [refreshConversations] 的实现：内容真的变了才写回并通知，返回"变了没有"。
+  Future<bool> _refreshConversations() async {
+    final next = await _safeListConversations();
+    if (_sameConversationList(conversations, next)) return false;
+    conversations = next;
+    notifyListeners();
+    return true;
+  }
+
+  /// 两份会话清单是不是"看上去一样"（顺序、id、标题、条数、归档、更新时间都比）。
+  ///
+  /// `AiConversation` 没重写 `==`，所以只能逐字段比；这里比的正好是**列表上会显示**
+  /// 的那几样 —— 别的字段变了不影响这一栏。
+  static bool _sameConversationList(
+    List<AiConversation> a,
+    List<AiConversation> b,
+  ) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      final x = a[i];
+      final y = b[i];
+      if (x.id != y.id ||
+          x.title != y.title ||
+          x.messageCount != y.messageCount ||
+          x.archived != y.archived ||
+          x.updatedAt != y.updatedAt) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   /// 本次会话累计**从桌面拉下来**的行数（界面上与 [syncedToDesktop] 对称）。
   int syncedFromDesktop = 0;
@@ -2156,7 +2212,11 @@ class AiWorkspaceStore extends ChangeNotifier {
   ///
   /// "空"要**同时**满足两件事：会话里一条消息都没有、本地草稿里也没有打了一半的字
   /// 或挂着的附件。只看 `messageCount` 会把未发送的内容当成垃圾删除。
-  /// 顺带清掉历史遗留的多余空壳（只留最新的一条，列表按更新时间倒序）。
+  ///
+  /// ⚠ **一条都不删**（2026-11-08/11-15 两次事故之后定的）：以前这里会"只留最新的一条、
+  /// 其余清掉"，而清掉走的是带**本机删除标记**的删除 —— 一旦判空判错（镜像还没同步全，
+  /// 每条会话都看起来是空的），几十条真会话就被永久隐藏了（标记只增不删）。
+  /// 空壳多点只是列表里多几行"新对话"，删错一条就是数据没了 —— 这个取舍不值得赌。
   Future<void> _startFreshConversation() async {
     final reusable = <AiConversation>[];
     for (final c in conversations) {
@@ -2169,9 +2229,6 @@ class AiWorkspaceStore extends ChangeNotifier {
     if (reusable.isEmpty) {
       await _createConversation();
       return;
-    }
-    for (final extra in reusable.skip(1)) {
-      await _deleteConversationQuietly(extra.id);
     }
     _openEmptyConversation(reusable.first);
   }
@@ -2328,14 +2385,43 @@ class AiWorkspaceStore extends ChangeNotifier {
 
   Future<void> newConversation() async {
     try {
-      // 换新对话之前，把上一个"空壳"清掉（AIH-018 的清理策略，见 [isEmptyConversation]）
+      // 换新对话之前，把当前这条的附件存回它的草稿（切会话不丢东西）。
       await _stashAttachments();
-      await _cleanupEmptyConversation();
-      await _createConversation();
+      // ★ **能复用就复用，绝不"建一条新的、删掉旧的"**：
+      // 删除会写本机删除标记（只增不删），判空判错一次那条会话就永远回不来了
+      // （2026-11-08 一次清掉 50 条；2026-11-15 又踩了一次，见 docs/pitfalls.md）。
+      // 复用的对象只认**本次运行里自己新建的**空壳，桌面下来的会话一行都不碰。
+      final shell = await _reusableShell();
+      if (shell != null) {
+        _openEmptyConversation(shell);
+        await _clearDraft(shell.id);
+      } else {
+        await _createConversation();
+      }
     } catch (e) {
       error = '新建会话失败，$e';
     }
     notifyListeners();
+  }
+
+  /// 本次 App 运行里**自己新建**的会话（"新建对话"点出来的空壳）。
+  ///
+  /// 只有它们允许被"新建对话"复用：桌面上下来的一条空会话可能只是"手机上还没同步到
+  /// 它的消息"，拿它当新会话会把用户的话写进别人的历史里。
+  final Set<String> _sessionShells = {};
+
+  /// 找一条可以当"新对话"用的空壳（没有就回 null，由调用方真的新建一条）。
+  ///
+  /// 判据三条：**本次运行建的** + 一条消息都没有 + 草稿里也没有内容。
+  Future<AiConversation?> _reusableShell() async {
+    for (final c in conversations) {
+      if (!_sessionShells.contains(c.id)) continue;
+      if (c.archived || c.messageCount != 0) continue;
+      final draft = await loadDraft(c.id);
+      if (draft.text.trim().isNotEmpty || draft.attachments.isNotEmpty) continue;
+      return c;
+    }
+    return null;
   }
 
   /// 真正落库一条新会话，并切过去（新建 / 冷启动都走这里）。
@@ -2346,6 +2432,7 @@ class AiWorkspaceStore extends ChangeNotifier {
       providerId: selectedProvider?.id,
       modelId: selectedModel?.id,
     );
+    _sessionShells.add(conv.id);
     conversations = [conv, ...conversations];
     _openEmptyConversation(conv);
   }
@@ -2362,12 +2449,11 @@ class AiWorkspaceStore extends ChangeNotifier {
     _syncConversationStats();
   }
 
-  /// 打开历史会话。同样先清理上一个空会话。
+  /// 打开历史会话。切走时**不删**上一条（哪怕它看着是空的）。
   Future<void> openConversation(String id) async {
     if (conversation?.id == id) return;
     try {
       await _stashAttachments();
-      await _cleanupEmptyConversation();
       conversation = conversations.firstWhere((c) => c.id == id);
       // 库里那条流式助手的 text 是空的（整轮跑完才落库）——切回来时用内存里
       // 那份正在生成的正文覆盖回去，否则界面显示为"前面的答复全部消失"
@@ -2387,40 +2473,6 @@ class AiWorkspaceStore extends ChangeNotifier {
       (conversation?.id ?? '').isNotEmpty &&
       messages.isEmpty &&
       attachments.isEmpty;
-
-  /// 切换会话时删除上一个空会话：聊天记录列表不应堆积多条"新对话"。
-  ///
-  /// 判定需同时检查**本地草稿**：输入框中未发送的文字也属于内容，
-  /// 只看 `messages` 会把"已输入未发送"的会话连同草稿删除。
-  Future<void> _cleanupEmptyConversation() async {
-    final conv = conversation;
-    if (conv == null) return;
-    if (messages.isNotEmpty || attachments.isNotEmpty) return;
-    // 本地乐观插入的占位（还没落库）不能拿去删
-    if (conv.id.startsWith('local-')) return;
-    final draft = await loadDraft(conv.id);
-    if (draft.text.trim().isNotEmpty || draft.attachments.isNotEmpty) return;
-    await _deleteConversationQuietly(conv.id);
-  }
-
-  /// 删一条会话（连它的草稿一起清掉）。删不掉也不影响切换：可能是归档 / 网络抖动。
-  ///
-  /// ⚠ 走 [_source] 而不是 `_api`（M3.2 ③ 的第二块砖）：手机上会话的真源是**本地库**，
-  /// 原先那句远端 `DELETE` 够不着本地镜像 —— 于是每次清空壳都"看起来做了、实际没做"，
-  /// 空壳越攒越多，离线时还白报一个失败。
-  Future<void> _deleteConversationQuietly(String id) async {
-    try {
-      await _source.deleteConversation(id);
-      conversations = conversations.where((c) => c.id != id).toList();
-      if (conversation?.id == id) {
-        conversation = null;
-        messages = const [];
-      }
-      await _clearDraft(id);
-    } catch (_) {
-      // 静默：清理属于附带操作，失败不应报错
-    }
-  }
 
   /// 后端把会话标题总结出来了（`conversation.updated`）：本地就地更新，**不再拉一次接口**。
   ///
@@ -2602,6 +2654,57 @@ class AiWorkspaceStore extends ChangeNotifier {
       sizeBytes: size,
       localPath: path,
     );
+  }
+
+  /// 手机本地 Run 的附件如果还是**本机 id**（选图时桌面不在线），发之前补传一次。
+  ///
+  /// 消息块上行时带的是 `attachment_id`，而桌面只认自己库里的 id：`local-…` 在那边
+  /// 只能画一个回形针占位 —— 文件永远到不了桌面（2026-11-15 真机：手机上那张 5MB 的
+  /// 截图，电脑端那条消息只剩一个夹子）。所以**发送前**只要桌面在线就把它们换成桌面 id；
+  /// 换不成（还是离线）就保持本机 id：消息照常在手机上跑（内联给模型用的是本机路径），
+  /// 只是桌面那份没有文件 —— 界面会如实标出来。
+  Future<void> _promoteLocalAttachments() async {
+    if (!_source.isLocal) return;
+    final pending = attachments
+        .where(
+          (a) => isLocalOnlyAttachmentId(a.id) && (a.localPath ?? '').isNotEmpty,
+        )
+        .toList();
+    if (pending.isEmpty) return;
+    try {
+      final result = await _api.uploadAttachments([
+        for (final a in pending) (name: a.name, path: a.localPath!),
+      ]);
+      var promoted = 0;
+      for (final item in result.items) {
+        final id = item.id;
+        if (id == null) continue;
+        final index = attachments.indexWhere(
+          (a) => a.name == item.name && isLocalOnlyAttachmentId(a.id),
+        );
+        if (index < 0) continue;
+        final prev = attachments[index];
+        attachments[index] = AiAttachment(
+          id: id,
+          name: item.name,
+          modality: item.modality,
+          mimeType: item.mimeType,
+          sizeBytes: item.sizeBytes,
+          width: item.width,
+          height: item.height,
+          // 本机路径留着：手机本地 Run 仍要靠它把图内联给模型
+          localPath: prev.localPath,
+        );
+        promoted++;
+      }
+      if (promoted > 0) {
+        await _stashAttachments();
+        notifyListeners();
+      }
+    } catch (e) {
+      // 桌面还是连不上：保持本机 id，消息照常发（这条不是错误，但留一行可查的日志）
+      debugPrint('[M4] 附件补传失败（继续保持本机 id）：$e');
+    }
   }
 
   /// 把上传失败（或桌面离线）的文件收成**本机附件**；返回真正加进去的条数。
@@ -2892,6 +2995,9 @@ class AiWorkspaceStore extends ChangeNotifier {
     }
     final provider = selectedProvider!;
     final model = selectedModel!;
+    // 手机：附件若还是"本机独有"的 id（选图时桌面不在线），发之前补传一次 ——
+    // 否则这条消息推上去，桌面那条气泡里只有一个认不出的回形针（2026-11-15 真机）。
+    await _promoteLocalAttachments();
     // 上传失败的附件没有 id：上面已经挡过了，这里拿到的都是能发的
     final ids = attachments.map((a) => a.id).whereType<String>().toList();
     // 手机本地 Run 的模型只认本机文件；远端（桌面）按 id 查库，不需要这些路径。
