@@ -317,7 +317,7 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 }
 
-/// 桌面设置「偏好」：NSFW 与（手机端）产物缓存。
+/// 桌面设置「偏好」：通知、NSFW 与（手机端）产物缓存。
 ///
 /// NSFW 不再混在「概览」里：概览只回答"库里有什么"，偏好才是改内容策略的地方。
 /// 这一页同时被设置搜索当作目标页使用（带返回键）。
@@ -611,7 +611,7 @@ class _AiReplyNotificationCard extends StatelessWidget {
               title: 'AI 回复通知',
               subtitle: enabled
                   ? (SystemNotifications.supported
-                        ? '已开启。Android 13 及以上首次开启会请求通知权限。'
+                        ? '已开启。Android 13 及以上第一次发消息时会请求通知权限。'
                         : '已开启，但这台设备还没有接入系统通知。')
                   : '已关闭，不会发任何通知。',
               value: enabled,

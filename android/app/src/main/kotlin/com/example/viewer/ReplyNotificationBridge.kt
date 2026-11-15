@@ -81,7 +81,13 @@ class ReplyNotificationBridge(private val activity: Activity) :
         ensureChannel()
         val manager = activity.getSystemService(NotificationManager::class.java)
             ?: return false
-        val notification = Notification.Builder(activity, CHANNEL)
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(activity, NOTIFICATION_CHANNEL)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(activity).setPriority(Notification.PRIORITY_DEFAULT)
+        }
+        val notification = builder
             .setSmallIcon(android.R.drawable.stat_notify_chat)
             .setContentTitle(title.ifBlank { "AI 工作台" })
             .setContentText(body)
@@ -97,10 +103,10 @@ class ReplyNotificationBridge(private val activity: Activity) :
     private fun ensureChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = activity.getSystemService(NotificationManager::class.java) ?: return
-        if (manager.getNotificationChannel(CHANNEL) != null) return
+        if (manager.getNotificationChannel(NOTIFICATION_CHANNEL) != null) return
         manager.createNotificationChannel(
             NotificationChannel(
-                CHANNEL,
+                NOTIFICATION_CHANNEL,
                 "AI 回复",
                 NotificationManager.IMPORTANCE_DEFAULT,
             ).apply {
@@ -125,7 +131,7 @@ class ReplyNotificationBridge(private val activity: Activity) :
     companion object {
         const val CHANNEL = "comfyhub/notifications"
         private const val NOTIFICATION_CHANNEL = "comfyhub_replies"
-        private const val PERMISSION_REQUEST = 7302
+        private const val PERMISSION_REQUEST = 7303
 
         /** 每条通知一个 id：同一对话连答几轮也都会留在通知栏里，而不是互相覆盖。 */
         private val nextId = AtomicInteger(4200)

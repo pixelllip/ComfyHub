@@ -63,7 +63,7 @@ class RunForegroundService : Service() {
     override fun onTimeout(startId: Int) {
         activeRuns.clear()
         postFinishedNotification("生成已超时结束", "前台服务到了系统时限，这一轮已停止。点开查看详情。")
-        stopSelfAndNotify(alreadyPosted = true)
+        stopSelfAndNotify()
     }
 
     override fun onDestroy() {
@@ -86,13 +86,10 @@ class RunForegroundService : Service() {
         }
     }
 
-    private fun stopSelfAndNotify(alreadyPosted: Boolean = false) {
-        if (!alreadyPosted && !MainActivity.appVisible) {
-            postFinishedNotification(
-                "生成已结束",
-                "ComfyHub 的这一轮已经结束，点开查看结果。",
-            )
-        }
+    private fun stopSelfAndNotify() {
+        // 正常结束**不再**在这里单独发"生成已结束"：那一条与 AI 回复通知
+        // （`ReplyNotificationBridge`，标题带对话名、可整体关闭）重复，用户会收到两条。
+        // 超时是例外（`onTimeout` 已经先发了一条如实说明，再走到这里收服务）。
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }

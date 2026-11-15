@@ -41,6 +41,10 @@ class SystemNotifications {
     } on PlatformException catch (e) {
       debugPrint('[notifications] 申请通知权限失败：$e');
       return false;
+    } catch (e) {
+      // 通道另一侧的意外错误同样不能影响聊天（通知是 best-effort）。
+      debugPrint('[notifications] 申请通知权限时出错：$e');
+      return false;
     }
   }
 
@@ -65,6 +69,9 @@ class SystemNotifications {
       return false;
     } on PlatformException catch (e) {
       debugPrint('[notifications] 发通知失败：$e');
+      return false;
+    } catch (e) {
+      debugPrint('[notifications] 发通知时出错：$e');
       return false;
     }
   }

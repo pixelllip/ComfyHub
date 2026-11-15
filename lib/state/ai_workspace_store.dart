@@ -711,7 +711,9 @@ class AiWorkspaceStore extends ChangeNotifier {
       return '请先选择 Provider 与模型（设置 → AI 模型）';
     }
     // 有未上传成功的附件时禁止发送：否则会误认为图片已发送，实际只发送了文字
-    if (!attachments.every((a) => a.hasId)) {
+    if (!attachments.every(
+      (a) => a.hasId || isLocalOnlyAttachmentId(a.id),
+    )) {
       return '有附件还没上传成功，已阻断发送。请移除它们或重新选择文件。';
     }
     // 手机上的 Run 由本机 harness 执行，模型只认**本机文件**。上传成功不等于
@@ -2544,11 +2546,12 @@ class AiWorkspaceStore extends ChangeNotifier {
     refreshPreflight();
   }
 
-  /// 选好文件后先**上传到后端**再进托盘（M3）。
+  /// 选好文件后先**试着上传到后端**再进托盘（M3）。
   ///
-  /// 为什么要先上传：准入判定、严格类型识别、缩略图 / 视频预览帧都在后端做，
+  /// 上传的目的：准入判定、严格类型识别、缩略图 / 视频预览帧都在后端做，
   /// 前端只拿到一个 id 和客观事实，不把字节留在内存里。
-  /// 上传失败**如实报出来**（哪个文件、为什么），不是静默吞掉。
+  /// **手机**上桌面不在线时不能因此丢掉用户选的图：上传失败会退成
+  /// `local-` 本机附件（本地 Run 可直接内联），并如实提示"只在本机用"。
   Future<void> attachFiles(List<({String name, String path})> files) async {
     if (files.isEmpty) return;
     // 上传结果是后端 DTO（没有本机路径），但手机上的 Run 由本机 harness 执行：
@@ -2558,6 +2561,64 @@ class AiWorkspaceStore extends ChangeNotifier {
       () => _api.uploadAttachments(files),
       localPaths: localPaths,
     );
+  }
+
+  /// 手机本地 Run 的附件可以**不上传桌面**：图片只要本机有原件，就能内联给模型
+  /// （r2i 提示词设计是手机上的主力场景，不该被"桌面没开"卡住）。
+  ///
+  /// 这种附件用 `local-` 前缀的临时 id 标记；它**不能**直接用于排队提交
+  /// （desktop 不认识这个 id），但本地 Run / 预览 / 草稿都可用。
+  static bool isLocalOnlyAttachmentId(String? id) =>
+      id != null && id.startsWith('local-');
+
+  AiAttachment _localOnlyAttachment(String name, String path) {
+    final lower = name.toLowerCase();
+    final dot = lower.lastIndexOf('.');
+    final ext = dot >= 0 ? lower.substring(dot + 1) : '';
+    final (mime, modality) = switch (ext) {
+      'jpg' || 'jpeg' => ('image/jpeg', 'image'),
+      'png' => ('image/png', 'image'),
+      'webp' => ('image/webp', 'image'),
+      'gif' => ('image/gif', 'image'),
+      'heic' => ('image/heic', 'image'),
+      'heif' => ('image/heif', 'image'),
+      'mp4' => ('video/mp4', 'video'),
+      'webm' => ('video/webm', 'video'),
+      'mov' => ('video/quicktime', 'video'),
+      'mp3' => ('audio/mpeg', 'audio'),
+      'wav' => ('audio/wav', 'audio'),
+      'ogg' => ('audio/ogg', 'audio'),
+      _ => ('application/octet-stream', 'file'),
+    };
+    var size = 0;
+    try {
+      size = File(path).lengthSync();
+    } catch (_) {
+      // 拿不到大小不影响"本机可用"；发送前的 existsSync 会再拦一次
+    }
+    return AiAttachment(
+      id: 'local-${DateTime.now().microsecondsSinceEpoch}-${name.hashCode.abs()}',
+      name: name,
+      modality: modality,
+      mimeType: mime,
+      sizeBytes: size,
+      localPath: path,
+    );
+  }
+
+  /// 把上传失败（或桌面离线）的文件收成**本机附件**；返回真正加进去的条数。
+  int _addLocalFallback(Map<String, String> localPaths) {
+    if (!_source.isLocal || localPaths.isEmpty) return 0;
+    var added = 0;
+    localPaths.forEach((name, path) {
+      final exists = attachments.any(
+        (a) => a.name == name && a.localPath == path,
+      );
+      if (exists || !File(path).existsSync()) return;
+      attachments.add(_localOnlyAttachment(name, path));
+      added++;
+    });
+    return added;
   }
 
   /// 剪贴板里的**一张图**（截图 / 浏览器复制图片按 Ctrl+V）—— 直接传字节。
@@ -2610,12 +2671,43 @@ class AiWorkspaceStore extends ChangeNotifier {
         }
       }
       if (result.failed.isNotEmpty) {
-        notice = '有 ${result.failed.length} 个附件没能上传，${result.failedLabel}';
+        // 手机：上传失败的文件仍可只在本机用（本地 Run 不需要桌面 id）。
+        final fallback = _addLocalFallback({
+          for (final f in result.failed)
+            if (localPaths[f.fileName] != null) f.fileName: localPaths[f.fileName]!,
+        });
+        notice = fallback > 0
+            ? '有 ${result.failed.length} 个附件没上传到桌面，先只在本机用；排队提交前要重新上传。'
+            : '有 ${result.failed.length} 个附件没能上传，${result.failedLabel}';
+      }
+      // 桌面没回这一条（上传被忽略 / 旧后端只回空表）也要在本机留住 ——
+      // 不能因为后端"没报错"就把用户选的附件静默吞掉。
+      final accounted = <String>{
+        ...result.items.map((e) => e.name),
+        ...result.failed.map((e) => e.fileName),
+      };
+      final missing = <String, String>{
+        for (final e in localPaths.entries)
+          if (!accounted.contains(e.key)) e.key: e.value,
+      };
+      if (_source.isLocal && missing.isNotEmpty) {
+        final added = _addLocalFallback(missing);
+        if (added > 0) {
+          notice = '有 $added 个附件没上传到桌面，先只在本机用；排队提交前要重新上传。';
+        }
       }
       await _stashAttachments();
       await refreshPreflight();
     } catch (e) {
-      error = '附件上传失败，$e';
+      // 桌面离线是手机常态：文件只要本机有原件，就先收进托盘，本地 Run 仍可读图。
+      final fallback = _addLocalFallback(localPaths);
+      if (fallback > 0) {
+        notice = '桌面暂时连不上，这些附件先只在本机用；要排队出图时再连桌面重新上传。';
+        await _stashAttachments();
+        await refreshPreflight();
+      } else {
+        error = '附件上传失败，$e';
+      }
     } finally {
       uploadingAttachments = false;
       notifyListeners();
@@ -2652,6 +2744,32 @@ class AiWorkspaceStore extends ChangeNotifier {
       return;
     }
     try {
+      final localOnly = attachments
+          .where((a) => isLocalOnlyAttachmentId(a.id))
+          .toList();
+      if (localOnly.isNotEmpty) {
+        // 桌面离线时没有后端的准入事实；用模型声明做**本地**准入：
+        // 缺哪种模态就明确拦下，不能"界面有图、模型没收到"。
+        final declared = m.inputModalities;
+        final blockers = <String>[];
+        for (final a in localOnly) {
+          final modality = a.modality;
+          if (modality != null &&
+              modality != 'file' &&
+              !declared.contains(modality)) {
+            blockers.add('${a.name} 是$modality，当前模型没有声明支持这种输入');
+          }
+          if (modality == 'image' && a.sizeBytes > 8 * 1024 * 1024) {
+            blockers.add('${a.name} 超过 8 MB，本机内联会跳过它；请压缩后再选');
+          }
+        }
+        preflight = AiPreflightResult(
+          allowed: blockers.isEmpty,
+          blockers: blockers,
+        );
+        notifyListeners();
+        return;
+      }
       final ids = attachments.map((a) => a.id).whereType<String>().toList();
       preflight = await _api.preflight(
         providerId: p.id,
@@ -2675,7 +2793,9 @@ class AiWorkspaceStore extends ChangeNotifier {
 
   /// 某个附件在当前模型下的缩略图 / 预览帧地址（界面用）。
   String? thumbUrlFor(String? attachmentId) =>
-      attachmentId == null || attachmentId.isEmpty
+      attachmentId == null ||
+          attachmentId.isEmpty ||
+          isLocalOnlyAttachmentId(attachmentId)
       ? null
       : _api.attachmentThumbUrl(attachmentId);
 
@@ -2684,7 +2804,9 @@ class AiWorkspaceStore extends ChangeNotifier {
 
   /// 原件的地址（点开看大图 / 播视频）。
   String? fileUrlFor(String? attachmentId) =>
-      attachmentId == null || attachmentId.isEmpty
+      attachmentId == null ||
+          attachmentId.isEmpty ||
+          isLocalOnlyAttachmentId(attachmentId)
       ? null
       : _api.attachmentFileUrl(attachmentId);
 

@@ -917,6 +917,30 @@ void main() {
     expect(store.pushNotice, contains('游标没动'));
   });
 
+  test('桌面离线时选附件仍进本机托盘（r2i 提示词设计不需要桌面）', () async {
+    final dir = Directory.systemTemp.createTempSync('comfyhub-local-att-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final file = File('${dir.path}/ref.png')..writeAsBytesSync(const [1, 2, 3]);
+    final store = AiWorkspaceStore(
+      api: _okApi(),
+      source: _FakeLocalSource(),
+      credentials: _FakeDeviceCredentials(configured: true),
+    );
+
+    await store.load();
+    await store.attachFiles([(name: 'ref.png', path: file.path)]);
+
+    expect(store.attachments, hasLength(1));
+    expect(
+      AiWorkspaceStore.isLocalOnlyAttachmentId(store.attachments.single.id),
+      isTrue,
+      reason: '上传失败时手机不能把用户选的图丢掉',
+    );
+    expect(store.attachments.single.localPath, file.path);
+    expect(store.notice, contains('只在本机用'));
+    expect(store.error, isNull);
+  });
+
   test('连续两次拉取失败才亮"桌面暂时连不上"，成功一次就灭', () async {
     final source = _FakeLocalSource()
       ..pullOk = false

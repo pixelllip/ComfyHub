@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show File;
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -19,6 +20,7 @@ import '../core/layout_constants.dart';
 import '../core/pairing_token.dart';
 import '../core/photo_capture.dart';
 import '../core/settings_store.dart';
+import '../core/system_notifications.dart';
 import '../core/theme.dart';
 import '../models/models.dart';
 import '../models/ai_models.dart';
@@ -140,6 +142,12 @@ class _AiHomePageState extends State<AiHomePage> {
 
   /// 上一次通知时消息区里有多少条消息（配合 [_awaitingNewRound] 识别"新气泡已插入"）。
   int _lastMessageCount = 0;
+
+  /// 是否已经问过系统通知权限。
+  ///
+  /// Android 13+ 的权限弹窗只在**真正要发通知**之前问一次（不在冷启动弹）；
+  /// 用户拒绝后不反复骚扰 —— 设置页的开关随时可以再触发一次请求。
+  bool _notificationPermissionAsked = false;
 
   /// 上一次通知时**消息区里装的是哪条会话**。
   ///
@@ -426,6 +434,14 @@ class _AiHomePageState extends State<AiHomePage> {
       // 放到后面就会出现"点了发送输入框里的话还在"，看起来像没反应。
       if (store.sendBlockReason() == null) {
         _input.clear();
+        // 第一次真的发消息时问一次系统通知权限（Android 13+）。
+        // 放到这里而不是冷启动：用户刚做了"要拿回复"的动作，弹窗才有上下文。
+        if (!_notificationPermissionAsked &&
+            SystemNotifications.supported &&
+            context.read<SettingsStore>().aiReplyNotifications) {
+          _notificationPermissionAsked = true;
+          unawaited(SystemNotifications.requestPermission());
+        }
         // **不在这里滚到底**：这一刻新的提问 / 回答气泡还没出现，
         // 滚下去只会停在上一轮的末尾。等 Store 通知"消息变多了"，再由
         // `_onStoreChanged` 在帧后滚到新气泡下方。
@@ -5239,8 +5255,26 @@ class _AttachmentTile extends StatelessWidget {
   }
 
   Widget _preview(BuildContext context) {
-    if (thumbUrl == null) return _iconFallback(context);
     final dpr = MediaQuery.devicePixelRatioOf(context);
+    // 手机：本机有原件的图片直接读本地文件 —— 桌面离线时也能看见自己选的图，
+    // 而且不用为了缩略图再走一次网络。
+    final localPath = attachment.localPath;
+    if (attachment.isImage &&
+        AiWorkspaceStore.isLocalOnlyAttachmentId(attachment.id) &&
+        localPath != null &&
+        localPath.isNotEmpty &&
+        File(localPath).existsSync()) {
+      return Image.file(
+        File(localPath),
+        width: _size,
+        height: _size,
+        fit: BoxFit.cover,
+        cacheWidth: (_size * dpr).round().clamp(1, 512),
+        filterQuality: FilterQuality.low,
+        errorBuilder: (_, _, _) => _iconFallback(context),
+      );
+    }
+    if (thumbUrl == null) return _iconFallback(context);
     // **附件不打码**：附件是主动选择上传的文件，
     // 库里没有、也不该有"这条是不是 NSFW"的标记 —— 按"没标记就不糊"的判据，
     // 这里不添加打码层（此前无条件打码，上传的参考图会整体打码）。
