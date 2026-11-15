@@ -27,14 +27,17 @@ import kotlinx.serialization.json.JsonPrimitive
  * | 本机游标是 0（从没同步过 / 镜像刚被丢弃） | **bootstrap** | §3："首次全量（手机刚装上 / schemaVersion 变了 / 收到 410）" |
  * | 其余 | **changes** | §2 增量 |
  * | `changes` 回 **410 Gone** | 丢弃镜像 + **bootstrap** | §2："游标落在窗口之外 → 410 Gone"，§5 的裁剪与它是一对 |
+ * | 增量里某行的**父行在本机不存在** | 丢弃镜像 + **bootstrap** | 镜像与账本对不上：父行不会再发一遍，硬插就是 787（见 `docs/pitfalls.md`） |
  *
  * # 三条不能破的纪律
  *
- * 1. **游标只在"整趟成功"之后才写**。中途网络失败时**一个字都不许动** ——
- *    游标一旦跳到一个"还没拉完"的位置，中间那些变更就**永远补不回来**了
- *    （与上行"只有 `applied` 才清 outbox"是同一条纪律的两个方向）。
- *    已经落库的行不需要回滚：整行覆盖是**幂等**的，下次再拉一遍结果相同（契约 §2）。
+ * 1. **游标只能写在"已经落库"的边界上**。每轮 apply 成功之后写一次（写的是那一轮的
+ *    最大 seq），中途失败时游标就停在最后一个落库的边界 —— 下次从那里继续，
+ *    **一条变更都不会丢，也一条都不会重放错**（整行覆盖是幂等的，契约 §2）。
+ *    ⚠ 不许在 apply **之前**写：游标一旦跳到一个"还没落库"的位置，中间那些变更
+ *    就**永远补不回来**了（与上行"只有 `applied` 才清 outbox"是同一条纪律的两个方向）。
  * 2. **`hasMore` 必须继续拉**（§2）：不能只看第一页就更新游标 —— 那正是丢变更的经典写法。
+ *    轮数预算是**单趟时长**上限（[MAX_ROUNDS]），撞到就按已完成的部分算成功、下次接着拉。
  * 3. **bootstrap 的 `table` 必填**（§3 的实现补充）：外层循环是"按镜像表清单逐表拉到底"，
  *    `totalPages` 才自洽；**顺序就是 [MobileSchema.MIRROR_TABLES] 的顺序**（父表在前，
  *    否则子行先到会撞外键，R1 的 `foreign_keys` 是开着的）。
@@ -105,12 +108,12 @@ class SyncPullClient(
                 since = localCursor, limit = limit, maxRounds = maxRounds,
             )) {
                 is ChangesAttempt.Done -> return attempt.outcome
-                // 410：镜像刚被丢弃（丢弃的条数一起带出去，如实告诉用户"重建了多少"）
-                is ChangesAttempt.Gone -> mirrorDropped = attempt.mirrorDropped
+                // 410 / 本机镜像对不上：镜像刚被丢弃（条数一起带出去，如实告诉用户"重建了多少"）
+                is ChangesAttempt.Rebuild -> mirrorDropped = attempt.mirrorDropped
             }
         }
 
-        // ② 全量（首次 / schema 变了 / 刚收到 410）
+        // ② 全量（首次 / schema 变了 / 刚收到 410 / 镜像对不上被丢弃）
         return bootstrap(base, headers, manifest, pageSize, mirrorDropped)
     }
 
@@ -118,19 +121,26 @@ class SyncPullClient(
     //  增量
     // -----------------------------------------------------------------------
 
-    /** 增量那一趟的结果：要么有个确定结论，要么"收到 410，改走全量"。 */
+    /** 增量那一趟的结果：要么有个确定结论，要么"镜像已丢弃，改走全量"。 */
     private sealed interface ChangesAttempt {
         data class Done(val outcome: PullOutcome) : ChangesAttempt
 
-        /** 契约 §2/§5：游标落在保留窗口之外 → 镜像已丢弃，必须走全量。 */
-        data class Gone(val mirrorDropped: Int) : ChangesAttempt
+        /**
+         * 镜像已经不可信、且**已丢弃**，必须改走全量。两个入口：
+         *  - 契约 §2/§5：游标落在保留窗口之外（`410 Gone`）；
+         *  - 本机缺父行（[MirrorApply.PARENT_MISSING]）：账本说"这行存在"，镜像里它的父行却不在。
+         *    这**不是**能重试掉的东西 —— 那条父行永远不会再发一遍，留着只会让这台手机的同步
+         *    每次都在同一个 787 上失败。
+         */
+        data class Rebuild(val mirrorDropped: Int) : ChangesAttempt
     }
 
     /**
      * 增量拉取。
      *
-     * ⚠ 一路上**一次都不写游标**（只在整趟成功、`hasMore` 走完之后写一次）：
-     * 中途失败时游标一个字都不许动，否则中间那些变更**永远补不回来**。
+     * ⚠ 游标**每轮 apply 成功之后**写一次（写的是那一轮已经落库的最大 seq）：
+     * 中途失败时停在最后一个落库的边界，下次从那里继续 —— 积压几万条的机器不会每次都从头拉，
+     * 也不会因为"没写游标"把已经落库的部分重放到天荒地老。
      * 已经落库的行不需要回滚 —— 整行覆盖是幂等的（契约 §2），下次再拉一遍结果相同。
      */
     private fun pullChanges(
@@ -152,13 +162,21 @@ class SyncPullClient(
 
         while (true) {
             if (round >= maxRounds) {
+                // 还有下一页，但这一趟的轮数预算用完了：**已经落库的部分算数**，
+                // 游标停在最后一轮落库的位置，剩下的下一次接着拉。
+                //
+                // 以前这里回 ok=false 且"游标一个字不动" —— 一台积压了几万条变更的手机
+                // 就永远拉不完（2026-11-15 真机：8T 上"增量连续 50 轮都还有下一页"，
+                // 而桌面上确实就是有那么多会话）。轮数上限是**单趟的时长预算**，
+                // 不是错误判据：真正的死循环由下面那条"游标必须前进"挡着。
                 return ChangesAttempt.Done(
-                    failed(
-                        MODE_CHANGES,
-                        written + deleted,
-                        "增量连续 $maxRounds 轮都还有下一页（桌面回执异常？）；这次不推进游标",
-                        skippedDeleted,
-                        skippedUnknown,
+                    PullOutcome(
+                        ok = true,
+                        mode = MODE_CHANGES,
+                        applied = written + deleted,
+                        cursor = cursor,
+                        skippedDeleted = skippedDeleted,
+                        skippedUnknown = skippedUnknown,
                     ),
                 )
             }
@@ -172,7 +190,7 @@ class SyncPullClient(
             if (reply.status == HTTP_GONE) {
                 // ★ 契约 §2/§5：游标落在保留窗口之外 → 丢弃镜像再全量。
                 //   丢完游标置 0，所以即使紧接着的全量半路失败，下次也只会走全量。
-                return ChangesAttempt.Gone(store.resetMirror())
+                return ChangesAttempt.Rebuild(store.resetMirror())
             }
             if (!reply.ok) {
                 return ChangesAttempt.Done(
@@ -210,6 +228,13 @@ class SyncPullClient(
             skippedDeleted += outcome.skippedDeleted
             skippedUnknown += outcome.skippedUnknown
 
+            if (outcome.parentMissing > 0) {
+                // ★ 本机镜像与账本对不上：某一行说"它的父行还在"，可镜像里没有。
+                //   这不是能重试掉的（父行永远不会再发一遍），唯一的解药与 410 同一条路：
+                //   丢弃镜像 + 走全量。真机事故见 `docs/pitfalls.md` 的 787 那一条。
+                return ChangesAttempt.Rebuild(store.resetMirror())
+            }
+
             if (hasMore && nextCursor <= cursor) {
                 // 游标没前进 + 还有下一页 = 死循环的入口。如实报错，**不推进游标**（正确性优先）
                 return ChangesAttempt.Done(
@@ -223,12 +248,14 @@ class SyncPullClient(
                 )
             }
             cursor = nextCursor
+            // 每轮**落库之后**就把游标写下去：写的是"已经落库的边界"，
+            // 中途再失败也不会丢变更（下次从这一边界继续）；
+            // 整趟跑完之前不写的那种老写法，会让积压几万条的手机每趟都从头再拉。
+            store.setSyncCursor(cursor)
             if (!hasMore) break
             round++
         }
 
-        // 整趟成功：这才写游标（中途任何失败都不写，见类注释第 1 条）
-        store.setSyncCursor(cursor)
         return ChangesAttempt.Done(
             PullOutcome(
                 ok = true,
@@ -312,6 +339,21 @@ class SyncPullClient(
                 written += outcome.written
                 skippedDeleted += outcome.skippedDeleted
                 skippedUnknown += outcome.skippedUnknown
+                if (outcome.parentMissing > 0) {
+                    // 全量是"桌面那份的完整快照"，父表又排在子表前面 —— 这里还缺父行，
+                    // 说明**桌面那份自己**就指着一个不存在的父行（或判据 ③ 漏了一条）。
+                    // 这时既不能硬插（787），也不能装作成功（游标会跳过它、永远补不回来）：
+                    // 如实失败，让用户知道"这次同步没成"，而不是留一个少了几行的镜像。
+                    return failed(
+                        MODE_BOOTSTRAP,
+                        written,
+                        "全量里有 ${outcome.parentMissing} 行指向桌面那份里不存在的父行（${mirror.name} 第 $page 页）；" +
+                            "本机不落这些行，这次不推进游标",
+                        skippedDeleted,
+                        skippedUnknown,
+                        mirrorDropped,
+                    )
+                }
                 // `totalPages` 最小值是 1（空表也是 1，见桌面 `bootstrap` 的实现）
                 totalPages = (root.long("totalPages") ?: 1L).coerceAtLeast(1L).toInt()
                 page++
@@ -406,10 +448,16 @@ class SyncPullClient(
         const val DEFAULT_CHANGES_LIMIT = 500
 
         /**
-         * `hasMore` 连续为真的轮数上限。桌面一批最多 500 行，正常同步不可能连着几十轮；
-         * 撞到这个数说明回执有问题，**如实报错比死循环好**。
+         * **单趟**增量最多拉多少轮（每轮 500 行）。
+         *
+         * 它是**时长预算**，不是错误判据：撞到上限时这一趟按"已落库的部分算数"返回成功，
+         * 游标停在最后一轮的位置，下一次接着拉（见 [pullChanges]）。
+         *
+         * 为什么给这么大：一台很久没同步的手机，积压的变更可能有几万条
+         * （2026-11-15 真机：50 轮打满还差得远）。真正的死循环由"游标必须前进"挡着 ——
+         * 桌面要是回一个不前进的游标，那条判据立刻报错，跟轮数无关。
          */
-        const val MAX_ROUNDS = 50
+        const val MAX_ROUNDS = 240
 
         const val MODE_BOOTSTRAP = "bootstrap"
         const val MODE_CHANGES = "changes"

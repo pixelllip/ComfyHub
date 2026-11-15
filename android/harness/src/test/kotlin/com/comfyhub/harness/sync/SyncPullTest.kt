@@ -200,6 +200,53 @@ class SyncPullTest {
         assertEquals("游标一个字都不许动", 10L, store.syncCursor())
     }
 
+    /**
+     * ★ 2026-11-15 真机：8T 上"增量连续 50 轮都还有下一页"，报拉取失败 ——
+     * 而桌面上**确实**就是积压了那么多变更（会话就超过 50 个）。
+     *
+     * 轮数上限是**单趟的时长预算**，不是错误判据：撞到上限就按已完成的部分算成功，
+     * 游标停在最后一轮的位置，下一次接着拉（真正的死循环由"游标必须前进"挡着）。
+     */
+    @Test
+    fun `撞到单趟轮数上限：按已完成的部分返回成功，下次接着拉`() {
+        store.setSyncCursor(10)
+        val desktop = FakeDesktop { url ->
+            when {
+                url.endsWith("/api/sync/manifest") -> HttpReply(200, manifest(999999))
+                url.contains("/api/sync/changes") -> {
+                    val since = sinceOf(url)
+                    HttpReply(
+                        200,
+                        changes(
+                            cursor = since + 5,
+                            hasMore = true,
+                            upserts = """{"ai_conversations":[${conversationRow("c-$since", "第 $since 轮")}]}""",
+                        ),
+                    )
+                }
+                else -> error("不该请求 $url")
+            }
+        }
+
+        val outcome = SyncPullClient(store, desktop).pullOnce(
+            "http://fake.desktop:8081/",
+            "tok-1",
+            maxRounds = 3,
+        )
+
+        assertTrue("撞上限不是失败：${outcome.error}", outcome.ok)
+        assertEquals("3 轮各拉了一行", 3, outcome.applied)
+        assertEquals("游标停在第三轮的边界（10+5×3）", 25L, outcome.cursor)
+        assertEquals("库里的游标也停在那里", 25L, store.syncCursor())
+        assertEquals(
+            "每轮都从上一轮给的游标接着拉",
+            listOf(10L, 15L, 20L),
+            desktop.requests.filter { it.contains("/changes?") }.map { sinceOf(it) },
+        )
+    }
+
+    /** 中途失败：**已经落库的那几轮的游标要写下去**，下次不用从头再拉一遍。 */
+
     // --- ② 410：丢弃镜像 + 全量 ---------------------------------------------
 
     /**
@@ -254,6 +301,54 @@ class SyncPullTest {
         assertTrue(
             "全量的查询串要带 table（契约 §3 的实现补充：table **必填**）",
             desktop.requests.last { it.contains("bootstrap") }.contains("table=ai_tool_calls"),
+        )
+    }
+
+    /**
+     * ★ **增量里出现"父行不在本机"⇒ 丢弃镜像 + 全量**（2026-11-15 真机 787 的修复）。
+     *
+     * 真机现场：某台手机每次拉取都在同一条消息上抛
+     * `FOREIGN KEY constraint failed (code 787)` —— 它的会话在镜像里被历史上某个窗口的
+     * `delete` 删掉了（桌面"删了又重建"同一行），而父行**永远不会再发一遍**，于是同步永久失败。
+     *
+     * 判据：`ApplyOutcome.parentMissing > 0` 不是"跳过一行"，而是"镜像不可信" ——
+     * 与 410 同一条处置：丢镜像 + 全量。这条用例同时钉住"修好之后能继续跑"。
+     */
+    @Test
+    fun `增量里缺父行：丢镜像转全量，不会永久卡在 787`() {
+        store.setSyncCursor(100)
+        // 旧镜像里有一条历史投影（没有待推行）：重建时该被丢掉
+        store.createConversation(id = "stale", title = "旧镜像", queue = false)
+
+        val desktop = FakeDesktop { url ->
+            when {
+                url.endsWith("/api/sync/manifest") -> HttpReply(200, manifest(300))
+                url.contains("/api/sync/changes") ->
+                    // 消息的父会话在本机不存在 —— 旧版桌面会发这种自相矛盾的一批
+                    HttpReply(200, changes(200, upserts = """{"ai_messages":[${messageRow("m-1", "c-missing")}]}"""))
+                url.contains("/api/sync/bootstrap") ->
+                    when (tableOf(url)) {
+                        "ai_conversations" -> HttpReply(200, bootstrapPage(tableOf(url), 1, conversationRow("c-parent", "父会话")))
+                        "ai_messages" -> HttpReply(200, bootstrapPage(tableOf(url), 1, messageRow("m-1", "c-parent")))
+                        else -> HttpReply(200, bootstrapPage(tableOf(url), pageOf(url)))
+                    }
+                else -> error("不该请求 $url")
+            }
+        }
+
+        val outcome = pull(desktop)
+
+        assertTrue("丢掉坏镜像之后这次同步要成功：${outcome.error}", outcome.ok)
+        assertEquals("走的是全量那条路", SyncPullClient.MODE_BOOTSTRAP, outcome.mode)
+        assertEquals("游标 = manifest 的 cursor", 300L, store.syncCursor())
+        assertTrue("丢弃的行数要如实带出来", outcome.mirrorDropped >= 1)
+        assertNull("旧镜像被丢掉了", store.getConversation("stale"))
+        assertEquals("★ 父行与子行都重建出来了", "父会话", store.getConversation("c-parent")!!.title)
+        assertNotNull("那条消息不再撞 787，落库了", store.getMessage("m-1"))
+        assertEquals(
+            "请求序列：manifest → changes（发现缺父行）→ 全量（按镜像表顺序逐表）",
+            listOf("manifest", "changes") + List(MobileSchema.MIRROR_TABLES.size) { "bootstrap" },
+            desktop.paths(),
         )
     }
 
@@ -341,11 +436,15 @@ class SyncPullTest {
     // --- ③ 失败：游标一个字都不许动 -----------------------------------------
 
     /**
-     * **网络失败 / 回执读不懂时游标一个字都不许动**（契约 §2 的"不能跳号"）：
-     * 一旦跳到"还没拉完"的位置，中间那些变更就**永远补不回来**了。
+     * **握不上手时游标一个字都不许动**；**增量半路失败时游标停在"已经落库的边界"**
+     * （契约 §2 的"不能跳号"：只许写在已经落库的 seq 上）。
+     *
+     * 2026-11-15 改：以前半路失败会把游标退回原处，于是积压几万条的机器每一趟都从头再拉、
+     * 永远拉不完。现在每轮 apply 成功之后写一次游标 —— 已经落库的那部分算数，
+     * 下次从边界继续（整行覆盖是幂等的，重拉也不会错）。
      */
     @Test
-    fun `网络失败时游标不变（manifest 拿不到、changes 拿不到两种）`() {
+    fun `网络失败：握手失败游标不动，增量半路失败游标停在已落库的边界`() {
         store.setSyncCursor(123)
         // ① 握手就失败
         val deadManifest = FakeDesktop { HttpReply(500, """{"error":"boom"}""") }
@@ -356,7 +455,7 @@ class SyncPullTest {
         assertEquals(123L, first.cursor)
 
         // ② 增量拿到一半失败（第一轮成功、第二轮 500）：**已经落库的行不回滚**（幂等），
-        //    但游标仍然是原来那个 —— 下次从头再拉一遍
+        //    游标停在第一轮给的 cursor（已经落库的边界），下次从那里继续
         var round = 0
         val halfBroken = FakeDesktop { url ->
             when {
@@ -381,7 +480,7 @@ class SyncPullTest {
         }
         val second = pull(halfBroken)
         assertFalse(second.ok)
-        assertEquals("半路失败：游标还是原来那个（不许跳号）", 123L, store.syncCursor())
+        assertEquals("半路失败：游标停在已落库的边界（500），不是退回 123", 500L, store.syncCursor())
         assertEquals("已经落库的行不回滚（整行覆盖是幂等的，下次再拉一遍结果相同）", "半路来的", store.getConversation("c-half")!!.title)
     }
 
