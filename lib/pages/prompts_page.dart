@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../core/ai_api_client.dart';
 import '../core/formatting.dart';
+import '../core/layout_constants.dart';
 import '../core/settings_store.dart';
 import '../core/theme.dart';
 import '../models/models.dart';
@@ -634,6 +635,11 @@ class PromptsPageState extends State<PromptsPage>
   ) => AdaptiveColumnList(
     padding: const EdgeInsets.fromLTRB(16, 4, 16, 96),
     runSpacing: 10,
+    // 卡片里有弹性子组件（标题行的 `Expanded`、页脚的 `Flexible` / `Spacer`）：
+    // 一行套 `IntrinsicHeight` 时它们参与固有高度计算，会把整张卡压成一条
+    // （2026-11-15：预设库 2 列布局里前两张卡被压成 40px，看起来像"只剩一个预设"，
+    // 还能点进去）。这里关掉行内等高：每张卡按内容取高，多几像素贯差换掉一整类压扁。
+    equalizeRowHeights: false,
     itemCount: data.items.length,
     itemBuilder: (context, i) {
       final prompt = data.items[i];
@@ -901,6 +907,12 @@ class _SelectionBar extends StatelessWidget {
     required this.onDelete,
   });
 
+  /// 带文字操作栏所需的最小宽度（与画廊多选栏同一个判据）。
+  ///
+  /// 360dp 上四个带文字的按钮放不下：必须退回图标 + tooltip，
+  /// 并把 `TextButton` 的默认最小宽度 64 压到 44 —— 只去掉文字仍是 64。
+  static const double _textMinWidth = 520;
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -910,34 +922,65 @@ class _SelectionBar extends StatelessWidget {
         color: theme.colorScheme.surfaceContainerHigh,
         border: Border(top: BorderSide(color: theme.dividerColor)),
       ),
-      child: Row(
-        children: [
-          Text('$count 项', style: theme.textTheme.titleSmall),
-          const Spacer(),
-          TextButton.icon(
-            onPressed: busy ? null : onFavorite,
-            icon: const Icon(Icons.star_border),
-            label: const Text('收藏'),
-          ),
-          TextButton.icon(
-            onPressed: busy ? null : onUnfavorite,
-            icon: const Icon(Icons.star_outline),
-            label: const Text('取消收藏'),
-          ),
-          TextButton.icon(
-            onPressed: busy ? null : onAddTags,
-            icon: const Icon(Icons.sell_outlined),
-            label: const Text('加标签'),
-          ),
-          TextButton.icon(
-            onPressed: busy ? null : onDelete,
-            icon: const Icon(Icons.delete_outline),
-            label: const Text('删除'),
-            style: TextButton.styleFrom(
-              foregroundColor: theme.colorScheme.error,
-            ),
-          ),
-        ],
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final withText = constraints.maxWidth >= _textMinWidth;
+          Widget action({
+            required IconData icon,
+            required String label,
+            required Future<void> Function() onPressed,
+            Color? color,
+          }) {
+            if (withText) {
+              return TextButton.icon(
+                onPressed: busy ? null : onPressed,
+                icon: Icon(icon),
+                label: Text(label),
+                style: TextButton.styleFrom(foregroundColor: color),
+              );
+            }
+            return Tooltip(
+              message: label,
+              child: TextButton(
+                onPressed: busy ? null : onPressed,
+                style: TextButton.styleFrom(
+                  foregroundColor: color,
+                  minimumSize: const Size(44, 40),
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                ),
+                child: Icon(icon),
+              ),
+            );
+          }
+
+          return Row(
+            children: [
+              Text('$count 项', style: theme.textTheme.titleSmall),
+              const Spacer(),
+              action(
+                icon: Icons.star_border,
+                label: '收藏',
+                onPressed: onFavorite,
+              ),
+              action(
+                icon: Icons.star_outline,
+                label: '取消收藏',
+                onPressed: onUnfavorite,
+              ),
+              action(
+                icon: Icons.sell_outlined,
+                label: '加标签',
+                onPressed: onAddTags,
+              ),
+              action(
+                icon: Icons.delete_outline,
+                label: '删除',
+                onPressed: onDelete,
+                color: theme.colorScheme.error,
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -971,14 +1014,33 @@ class PromptCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final store = context.read<LibraryStore>();
+    // 多选模式下藏掉单条操作，避免"想选中却点了收藏"。
+    final actions = selectionMode
+        ? const <Widget>[]
+        : _actions(context, store, theme);
+    // 手机（窗口 < [kWideLayoutMinWidth]）一律把三枚操作放到标题下一行：
+    // 360dp 上它们和标题挤同一行会顶出卡片右边缘（实测溢出 54px）。
+    // 桌面卡片足够宽，保持标题行内排。
+    final inline =
+        actions.isNotEmpty &&
+        MediaQuery.sizeOf(context).width >= kWideLayoutMinWidth;
 
     return Card(
       child: InkWell(
         borderRadius: BorderRadius.circular(14),
+        // 点开详情再返回时，按下高亮 / 键盘焦点会**一直留在卡片上**（2026-11-15 用户报
+        // "长期保持选中的 bug"：卡片整块比别的亮，怎么也消不掉）。按下高亮与焦点
+        // 都是 InkWell 内部的持续态，鼠标移开 / 路由返回都不一定收得回；
+        // 这里把这两层透明掉，只留"悬停"那一层很淡的底色 —— 视觉反馈还在，
+        // 但没有任何状态能停在卡片上。水波纹（splash）会自己播完，不在此列。
+        highlightColor: Colors.transparent,
+        focusColor: Colors.transparent,
+        hoverColor: theme.colorScheme.onSurface.withValues(alpha: 0.04),
+        splashColor: theme.colorScheme.primary.withValues(alpha: 0.08),
         onTap: onOpen,
         onLongPress: onLongPress,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+          padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -1066,125 +1128,21 @@ class PromptCard extends StatelessWidget {
                         ),
                       ),
                     ),
-                  // 多选模式下藏掉单条操作，避免"想选中却点了收藏"
-                  if (!selectionMode) ...[
-                    // 「▶️运行」：这个页面的主操作，所以放成**显式按钮**而不是收进"更多"。
-                    // 宿主没接回调时（测试里直接起这一页）不显示。
-                    if (onRun != null)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 4),
-                        child: FilledButton.tonalIcon(
-                          onPressed: onRun,
-                          icon: const Icon(Icons.play_arrow_rounded, size: 18),
-                          label: const Text('运行'),
-                          style: FilledButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
-                          ),
-                        ),
-                      ),
-                    IconButton(
-                      tooltip: prompt.favorite ? '取消收藏' : '收藏',
-                      visualDensity: VisualDensity.compact,
-                      icon: Icon(
-                        prompt.favorite ? Icons.star : Icons.star_border,
-                        color: prompt.favorite
-                            ? Colors.amber
-                            : theme.colorScheme.outline,
-                      ),
-                      onPressed: () => store.togglePromptFavorite(prompt),
-                    ),
-                    AppMenuButton<String>(
-                      tooltip: '更多',
-                      onSelected: (v) async {
-                        final messenger = ScaffoldMessenger.of(context);
-                        switch (v) {
-                          case 'edit':
-                            await Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (_) => PromptEditPage(prompt: prompt),
-                              ),
-                            );
-                            if (context.mounted) {
-                              context.read<LibraryStore>().refreshAll();
-                            }
-                            break;
-                          case 'toggleLock':
-                            await store.api.updatePrompt(
-                              prompt.copyWith(locked: !prompt.locked),
-                            );
-                            await store.refreshAll();
-                            messenger.showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  prompt.locked
-                                      ? '已解锁，AI 可以在对话里修改这条预设。'
-                                      : '已锁定，AI 只能读取这条预设。',
-                                ),
-                              ),
-                            );
-                            break;
-                          case 'duplicate':
-                            await store.api.duplicatePrompt(prompt.id);
-                            await store.refreshAll();
-                            messenger.showSnackBar(
-                              const SnackBar(content: Text('已复制')),
-                            );
-                            break;
-                          case 'delete':
-                            final ok = await confirmDialog(
-                              context,
-                              title: '删除提示词',
-                              message:
-                                  '确定删除「${prompt.title}」吗？\n已关联的产物会保留，但会解除关联。',
-                            );
-                            if (ok) {
-                              await store.deletePrompt(prompt.id);
-                              messenger.showSnackBar(
-                                const SnackBar(content: Text('已删除')),
-                              );
-                            }
-                            break;
-                        }
-                      },
-                      options: [
-                        const MenuOption(
-                          value: 'edit',
-                          icon: Icons.edit,
-                          label: '编辑',
-                        ),
-                        MenuOption(
-                          value: 'toggleLock',
-                          icon: prompt.locked
-                              ? Icons.lock_open_outlined
-                              : Icons.lock_outline,
-                          label: prompt.locked ? '允许 AI 编辑' : '锁定，只让 AI 读取',
-                        ),
-                        const MenuOption(
-                          value: 'duplicate',
-                          icon: Icons.copy,
-                          label: '复制一份',
-                        ),
-                        const MenuOption(
-                          value: 'delete',
-                          icon: Icons.delete_outline,
-                          label: '删除',
-                          danger: true,
-                          dividerBefore: true,
-                        ),
-                      ],
-                      button: (context, controller, isOpen) => IconButton(
-                        tooltip: '更多',
-                        visualDensity: VisualDensity.compact,
-                        onPressed: () => controller.isOpen
-                            ? controller.close()
-                            : controller.open(),
-                        icon: const Icon(Icons.more_vert, size: 18),
-                      ),
-                    ),
-                  ] else if (prompt.favorite)
+                  if (inline) ...actions,
+                  if (selectionMode && prompt.favorite)
                     const Icon(Icons.star, size: 18, color: Colors.amber),
                 ],
               ),
+              // 窄卡片：操作放在标题下面一行，靠右。三枚按钮的宽度加起来
+              // 小于任何受支持的窗口宽度（最窄 360 → 卡片内约 300），
+              // 这里不需要再折行。
+              if (actions.isNotEmpty && !inline) ...[
+                const SizedBox(height: 2),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: Row(mainAxisSize: MainAxisSize.min, children: actions),
+                ),
+              ],
               const SizedBox(height: 6),
               Text(
                 prompt.positivePrompt,
@@ -1236,6 +1194,116 @@ class PromptCard extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  /// 单条操作：运行 / 收藏 / 更多。
+  ///
+  /// 抽成列表是为了让宽卡片把它们放进标题行、窄卡片放到下一行 ——
+  /// 两份实现早晚会走样。
+  List<Widget> _actions(
+    BuildContext context,
+    LibraryStore store,
+    ThemeData theme,
+  ) {
+    return [
+      // 「▶️运行」：这个页面的主操作，所以放成**显式按钮**而不是收进"更多"。
+      // 宿主没接回调时（测试里直接起这一页）不显示。
+      if (onRun != null)
+        Padding(
+          padding: const EdgeInsets.only(right: 4),
+          child: FilledButton.tonalIcon(
+            onPressed: onRun,
+            icon: const Icon(Icons.play_arrow_rounded, size: 18),
+            // 卡片多、窗口窄时按钮本身也要收一点：少掉默认的左右大留白，
+            // 与右边两枚图标按钮的视觉高度对齐。
+            style: FilledButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              minimumSize: const Size(0, 36),
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+            ),
+            label: const Text('运行'),
+          ),
+        ),
+      IconButton(
+        tooltip: prompt.favorite ? '取消收藏' : '收藏',
+        visualDensity: VisualDensity.compact,
+        icon: Icon(
+          prompt.favorite ? Icons.star : Icons.star_border,
+          color: prompt.favorite ? Colors.amber : theme.colorScheme.outline,
+        ),
+        onPressed: () => store.togglePromptFavorite(prompt),
+      ),
+      AppMenuButton<String>(
+        tooltip: '更多',
+        onSelected: (v) async {
+          final messenger = ScaffoldMessenger.of(context);
+          switch (v) {
+            case 'edit':
+              await Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => PromptEditPage(prompt: prompt),
+                ),
+              );
+              if (context.mounted) {
+                context.read<LibraryStore>().refreshAll();
+              }
+              break;
+            case 'toggleLock':
+              await store.api.updatePrompt(
+                prompt.copyWith(locked: !prompt.locked),
+              );
+              await store.refreshAll();
+              messenger.showSnackBar(
+                SnackBar(
+                  content: Text(
+                    prompt.locked ? '已解锁，AI 可以在对话里修改这条预设。' : '已锁定，AI 只能读取这条预设。',
+                  ),
+                ),
+              );
+              break;
+            case 'duplicate':
+              await store.api.duplicatePrompt(prompt.id);
+              await store.refreshAll();
+              messenger.showSnackBar(const SnackBar(content: Text('已复制')));
+              break;
+            case 'delete':
+              final ok = await confirmDialog(
+                context,
+                title: '删除提示词',
+                message: '确定删除「${prompt.title}」吗？\n已关联的产物会保留，但会解除关联。',
+              );
+              if (ok) {
+                await store.deletePrompt(prompt.id);
+                messenger.showSnackBar(const SnackBar(content: Text('已删除')));
+              }
+              break;
+          }
+        },
+        options: [
+          const MenuOption(value: 'edit', icon: Icons.edit, label: '编辑'),
+          MenuOption(
+            value: 'toggleLock',
+            icon: prompt.locked ? Icons.lock_open_outlined : Icons.lock_outline,
+            label: prompt.locked ? '允许 AI 编辑' : '锁定，只让 AI 读取',
+          ),
+          const MenuOption(value: 'duplicate', icon: Icons.copy, label: '复制一份'),
+          const MenuOption(
+            value: 'delete',
+            icon: Icons.delete_outline,
+            label: '删除',
+            danger: true,
+            dividerBefore: true,
+          ),
+        ],
+        button: (context, controller, isOpen) => IconButton(
+          tooltip: '更多',
+          visualDensity: VisualDensity.compact,
+          onPressed: () =>
+              controller.isOpen ? controller.close() : controller.open(),
+          icon: const Icon(Icons.more_vert, size: 18),
+        ),
+      ),
+    ];
   }
 }
 

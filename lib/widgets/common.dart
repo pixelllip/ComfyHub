@@ -79,13 +79,20 @@ class TagChip extends StatelessWidget {
         label: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(
-              label,
-              style: TextStyle(
-                color: fg,
-                fontSize: dense ? 11.5 : 13,
-                fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
-                letterSpacing: 0,
+            // 标签名可能很长（尤其是 AI 自动生成的）。这里给文字一个**可收缩**
+            // 的位置：容器（卡片 / 筛选行）比名字窄时截成省略号，而不是把
+            // 胶囊撑出容器边缘。
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: fg,
+                  fontSize: dense ? 11.5 : 13,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                  letterSpacing: 0,
+                ),
               ),
             ),
             if (count != null) ...[

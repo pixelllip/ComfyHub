@@ -32,8 +32,14 @@ int adaptiveColumnCount(
 
 /// 等高的多列列表：把 [itemCount] 个条目按列数**按行**排开。
 ///
-/// 同一行里的卡片高度对齐到最高的那一张（[IntrinsicHeight]），所以横着看是齐的；
+/// 默认同一行里的卡片高度对齐到最高的那一张（[IntrinsicHeight]），所以横着看是齐的；
 /// 适合卡片高度接近的列表（提示词 / 标签）。
+///
+/// ⚠ **内容里有弹性子组件（`Expanded` / `Flexible` / `Spacer`）时不要开等高**：
+/// `IntrinsicHeight` 会把这些子组件的固有高度算成很小的一块，整张卡就被压成一条
+/// （2026-11-15 真机：预设库 2 列布局里前两张卡被压成 40px 的条，内容还在、还能点进去，
+/// 看起来像"三个预设只剩一个"）。这类列表传 [equalizeRowHeights] = false：
+/// 每张卡按自己的内容取高度，行高不再统一 —— 多占几像素，换掉一整类压扁/溢出。
 ///
 /// 懒加载：只构建可见的那些行，翻页 / 上千条也不会卡。
 ///
@@ -48,6 +54,9 @@ class AdaptiveColumnList extends StatelessWidget {
 
   final double minColumnWidth;
   final int maxColumns;
+
+  /// 同一行是否要**等高**（`IntrinsicHeight`）。内容里有弹性子组件时传 `false`。
+  final bool equalizeRowHeights;
 
   /// 列间距
   final double spacing;
@@ -65,6 +74,7 @@ class AdaptiveColumnList extends StatelessWidget {
     required this.itemBuilder,
     this.minColumnWidth = kColumnWidth,
     this.maxColumns = kMaxColumns,
+    this.equalizeRowHeights = true,
     this.spacing = 10,
     this.runSpacing = 10,
     this.padding = EdgeInsets.zero,
@@ -103,8 +113,8 @@ class AdaptiveColumnList extends StatelessWidget {
               ],
             ];
             // 单条目行（窄窗口的单列，或最后一行的尾巴）不需要等高，也就没必要
-            // 付 IntrinsicHeight 那次固有尺寸查询的钱。
-            final single = end - start <= 1;
+            // 付 IntrinsicHeight 那次固有尺寸查询的钱；关掉等高的列表同理。
+            final single = end - start <= 1 || !equalizeRowHeights;
             return Padding(
               padding: EdgeInsets.only(
                 bottom: row == rows - 1 ? 0 : runSpacing,

@@ -1476,4 +1476,38 @@ void main() {
       reason: '历史气泡上挂"现在的档位"是假的，必须收掉',
     );
   });
+
+  // 2026-11-15 用户报：弹出 / 收回虚拟键盘时卡顿。
+  // 键盘高度逐帧变化会让 `_Thread` 里算输入区上限的 LayoutBuilder 每帧重跑；
+  // 消息区如果跟着重建，一屏几十条气泡每帧都要重新包装一遍 —— 手机上就是
+  // 两次明显的卡顿。现在消息区只认 store 通知，键盘改高度不再重建它。
+  testWidgets('键盘弹出 / 收回：只改输入区，不重建整段对话', (tester) async {
+    tester.view.physicalSize = const Size(900, 780);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      await _homePage(_backend(_Fake(text: _lines(1, 60)))),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('卡顿复现'));
+    await tester.pumpAndSettle();
+    expect(aiMessageListBuilds, greaterThan(0), reason: '这个用例要真的量到消息区');
+
+    final before = aiMessageListBuilds;
+    for (var i = 1; i <= 12; i++) {
+      tester.view.viewInsets = FakeViewPadding(bottom: i * 25.0);
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    for (var i = 11; i >= 0; i--) {
+      tester.view.viewInsets = FakeViewPadding(bottom: i * 25.0);
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+
+    expect(
+      aiMessageListBuilds,
+      before,
+      reason: '键盘高度变化只该影响输入区，不该把整段对话重建一遍（卡顿来源）',
+    );
+  });
 }
