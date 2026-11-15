@@ -3,7 +3,7 @@
 //! ## 约束
 //!
 //! 受限会话中，映像位于工作区内的进程只能写工作区（判据见 AGENTS §12）；
-//! debug / Release 的 viewer.exe 都在工作区内。写入 `%APPDATA%` 会返回
+//! debug / Release 的 ComfyHub.exe 都在工作区内。写入 `%APPDATA%` 会返回
 //! `PathAccessException`（errno 5）。
 //!
 //! 偏好属于 ComfyHub 自身产生的内容，按"自身产生的内容存在自身文件夹内"的约束，

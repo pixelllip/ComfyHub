@@ -7,13 +7,13 @@
 ///
 /// | | 源码树（开发） | Release 产物 / 发布包 |
 /// | --- | --- | --- |
-/// | 根目录 | 从 exe 往上找 `server-rs\Cargo.toml` 或 `db\schema.sqlite.sql` | `viewer.exe` 所在目录本身 |
-/// | 后端 exe | `<根>\server-rs\target\{release,debug}\comfyhub-server-rs.exe` | `<viewer.exe 同级>\backend\comfyhub-server-rs.exe` |
+/// | 根目录 | 从 exe 往上找 `server-rs\Cargo.toml` 或 `db\schema.sqlite.sql` | `ComfyHub.exe` 所在目录本身 |
+/// | 后端 exe | `<根>\server-rs\target\{release,debug}\comfyhub-server-rs.exe` | `<ComfyHub.exe 同级>\backend\comfyhub-server-rs.exe` |
 /// | 数据库 | `<根>\.db\comfyhub.db` | 同一份约定（可写数据都在根目录内，便携） |
 ///
 /// Release 布局把后端当成 **App 自己的资产**（`windows\CMakeLists.txt` 在 release
 /// 装配时 `cargo build --release` 并把它装到 `backend\`），所以"往上找根目录"这条
-/// 在发布包里几乎用不到，但仍需保留：`viewer.exe` 可能被单独移动后运行。
+/// 在发布包里几乎用不到，但仍需保留：`ComfyHub.exe` 可能被单独移动后运行。
 ///
 /// # 三条纪律
 ///
@@ -156,7 +156,7 @@ String? _searchUp(String start) {
 ///
 ///  1. `COMFYHUB_SERVER_EXE`          —— 显式覆盖（把映像挪出受限区 / 自己放的一份安装）
 ///  2. `<exe 同级>\backend\`          —— **Release 产物**：后端是 App 自己的资产
-///  3. `<根>\backend\`                —— 同上（`viewer.exe` 被挪出去、根还是老根时）
+///  3. `<根>\backend\`                —— 同上（`ComfyHub.exe` 被挪出去、根还是老根时）
 ///  4. `<根>\server\`                 —— 旧发布包布局（兼容，`AGENTS §7` 那张表）
 ///  5. `<根>\server-rs\target\release\` —— **源码树优先用 release**
 ///  6. `<根>\server-rs\target\debug\`   —— 没编过 release 时用 debug

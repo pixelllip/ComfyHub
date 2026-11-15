@@ -211,7 +211,7 @@ function Resolve-StorageDir {
       ③ <根>\server\              —— 旧发布包布局（兼容）
       ④ <根>\server-rs\target\release\  —— 源码树优先 release
       ⑤ <根>\server-rs\target\debug\    —— 没编过 release 时用 debug
-    ⚠ 这里**不认** "viewer.exe 同级" 那条（脚本没有 exe 同级的概念），
+    ⚠ 这里**不认** "ComfyHub.exe 同级" 那条（脚本没有 exe 同级的概念），
       所以发布包里跑 `scripts\backend.ps1` 时走的是 ③ 之后的 <根>\backend\（②）。  #>
 function Resolve-RustExe {
     param([string]$ProjectRoot = $ProjectRoot)

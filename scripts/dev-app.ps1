@@ -39,7 +39,7 @@ $env:PATH = "C:\Users\$env:USERNAME\flutter\bin;$env:PATH"
 #  关在项目目录里：实测 `storage\ai\mcp\python\python.exe` 写 `%TEMP%` / `%APPDATA%`
 #  一律 `PermissionError`，写项目内 OK —— 连任务计划程序起的都一样（与"谁起的"无关）。
 #
-#  而 `build\windows\...\Debug\viewer.exe` 正是这种进程，于是：
+#  而 `build\windows\...\Debug\ComfyHub.exe` 正是这种进程，于是：
 #    · App 里的 **VM service** 会在 `%TEMP%` 建 DevFS 临时目录 —— 建不出来，
 #      `flutter run` 当场崩，热重载根本起不来（2026-09-27 现场）：
 #        _createDevFS: PathAccessException: Creation of temporary directory failed,

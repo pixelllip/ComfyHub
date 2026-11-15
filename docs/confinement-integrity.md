@@ -6,14 +6,14 @@
 
 ## 机理
 
-① 代码沙箱给**工作区目录树**打 `Mandatory Label\Low Mandatory Level:(OI)(CI)(NW)`；② 在工作区里构建出来的 exe（`comfyhub-server-rs.exe`、`viewer.exe`、测试二进制…）**继承了 Low 标签**；③ Windows 创建进程取 **`min(父进程令牌, 映像标签)`**；④ **Low 写不了 Medium 对象**（工作区外默认无标签 = Medium）⇒ `拒绝访问 (os error 5)`。
+① 代码沙箱给**工作区目录树**打 `Mandatory Label\Low Mandatory Level:(OI)(CI)(NW)`；② 在工作区里构建出来的 exe（`comfyhub-server-rs.exe`、`ComfyHub.exe`、测试二进制…）**继承了 Low 标签**；③ Windows 创建进程取 **`min(父进程令牌, 映像标签)`**；④ **Low 写不了 Medium 对象**（工作区外默认无标签 = Medium）⇒ `拒绝访问 (os error 5)`。
 
-两条推论：**只把 exe 的标签清回 Medium（位置不动），后端立刻哪儿都能写**；但链路上任何一环是 Low，子进程照样掉回 Low —— `viewer.exe` 是 Low 时它起的后端一定是 Low，**连"修标签"都做不动**。已排除 ACL、路径、用户身份、Defender、启动方式 —— 只看**映像标签**。
+两条推论：**只把 exe 的标签清回 Medium（位置不动），后端立刻哪儿都能写**；但链路上任何一环是 Low，子进程照样掉回 Low —— `ComfyHub.exe` 是 Low 时它起的后端一定是 Low，**连"修标签"都做不动**。已排除 ACL、路径、用户身份、Defender、启动方式 —— 只看**映像标签**。
 
 ## 三条处方
 
-1. **构建时归一标签**：`windows\cmake\bundle_backend.cmake` 在 release 装配末尾对 `viewer.exe` 与 `backend\comfyhub-server-rs.exe` 各跑一次 `icacls <exe> /setintegritylevel Medium`（失败只警告、不中断构建）。
-2. **把整套 ComfyHub 放到工作区外**（终解）：`pwsh -File scripts\pack-release.ps1 -OutDir "$env:USERPROFILE\ComfyHub"`（目录随便挑，只要在工作区外），然后运行那里的 `viewer.exe`。那边的文件没有 Low 标签可继承 —— 既不受限，内容也仍全在它自己的文件夹里。
+1. **构建时归一标签**：`windows\cmake\bundle_backend.cmake` 在 release 装配末尾对 `ComfyHub.exe` 与 `backend\comfyhub-server-rs.exe` 各跑一次 `icacls <exe> /setintegritylevel Medium`（失败只警告、不中断构建）。
+2. **把整套 ComfyHub 放到工作区外**（终解）：`pwsh -File scripts\pack-release.ps1 -OutDir "$env:USERPROFILE\ComfyHub"`（目录随便挑，只要在工作区外），然后运行那里的 `ComfyHub.exe`。那边的文件没有 Low 标签可继承 —— 既不受限，内容也仍全在它自己的文件夹里。
 3. **运行时就地修**：App 起后端前 best-effort 修一次（`backend_launcher.dart` 的 `_normalizeIntegrity`），`scripts\backend.ps1 start` 也会先修（`Repair-LaunchImages`）。这条**只能救"App 是 Medium、只有后端 exe 还带 Low 标签"那一半**。
 
 ⚠ 两条边界：**"换个终端重起"没用**（映像标签没变）；**别建议往 `%LOCALAPPDATA%` / `%TEMP%` 拷后端**。

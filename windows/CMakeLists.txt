@@ -1,10 +1,14 @@
 # Project-level configuration.
 cmake_minimum_required(VERSION 3.14)
-project(viewer LANGUAGES CXX)
+project(ComfyHub LANGUAGES CXX)
 
 # The name of the executable created for the application. Change this to change
 # the on-disk name of your application.
-set(BINARY_NAME "viewer")
+#
+# ⚠ 改名后必须清一次 CMake 缓存（`flutter clean`，或删 build\windows\x64\CMakeCache.txt）：
+# 缓存里存着 `CMAKE_INSTALL_PREFIX=$<TARGET_FILE_DIR:旧名>`，旧 target 不存在时
+# CMake 生成阶段直接报 "No target \"旧名\""（2026-11-14 把 viewer 改成 ComfyHub 时踩过）。
+set(BINARY_NAME "ComfyHub")
 
 # Explicitly opt in to modern CMake behaviors to avoid warnings with recent
 # versions of CMake.
@@ -106,9 +110,12 @@ include(flutter/generated_plugins.cmake)
 set(BUILD_BUNDLE_DIR "$<TARGET_FILE_DIR:${BINARY_NAME}>")
 # Make the "install" step default, as it's required to run.
 set(CMAKE_VS_INCLUDE_INSTALL_TO_DEFAULT_BUILD 1)
-if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
-  set(CMAKE_INSTALL_PREFIX "${BUILD_BUNDLE_DIR}" CACHE PATH "..." FORCE)
-endif()
+# ⚠ 安装前缀**无条件**钉成 exe 所在目录（就地装配）：整个项目的前提是"产物目录自己
+# 就是运行根"，`.db` / `storage` / `.run` 都落在它旁边。别依赖
+# `CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT` —— CMake 4.x（本机 4.3.1）在全新
+# configure 时不再可靠地给出它，前缀会退回默认的 `C:/Program Files/<工程名>`，
+# 结果 DLL 与 `data\` 全装到 Program Files、产物目录只剩一个 exe（2026-11-14 踩过）。
+set(CMAKE_INSTALL_PREFIX "${BUILD_BUNDLE_DIR}" CACHE PATH "..." FORCE)
 
 set(INSTALL_BUNDLE_DATA_DIR "${CMAKE_INSTALL_PREFIX}/data")
 set(INSTALL_BUNDLE_LIB_DIR "${CMAKE_INSTALL_PREFIX}")
@@ -162,9 +169,9 @@ install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
 #
 # ⚠ 两件事必须**显式用 install(CODE) 传进去**，别在脚本里直接读：
 #   · 源码树根 —— 脚本里读不到 configure 期的 `CMAKE_CURRENT_SOURCE_DIR`；
-#   · bundle 目录 —— 它的真值是生成器表达式 `$<TARGET_FILE_DIR:viewer>`（见上面的
+#   · bundle 目录 —— 它的真值是生成器表达式 `$<TARGET_FILE_DIR:ComfyHub>`（见上面的
 #     CMAKE_INSTALL_PREFIX），install 阶段读 `${CMAKE_INSTALL_PREFIX}` 只会拿到
-#     **没展开的原字符串**（第一次就这么踩的：报 file cannot create directory: ...\$<TARGET_FILE_DIR:viewer>\backend）。
+#     **没展开的原字符串**（第一次就这么踩的：报 file cannot create directory: ...\$<TARGET_FILE_DIR:ComfyHub>\backend）。
 install(CODE "set(COMFYHUB_SRC_ROOT \"${CMAKE_CURRENT_SOURCE_DIR}/..\")"
   COMPONENT Runtime)
 install(CODE "set(COMFYHUB_BUNDLE_DIR \"$<TARGET_FILE_DIR:${BINARY_NAME}>\")"

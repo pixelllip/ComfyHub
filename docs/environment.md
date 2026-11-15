@@ -12,6 +12,7 @@
 | 端口 | 后端 `--port 0`，真实端口只从 `.run\api.json` 读；ComfyUI `8188` |
 | 出网代理 | 本机 `civitai.com` 这类直连不通、只有 `127.0.0.1:7890` 通；**公网走代理、本机 / 内网强制直连**（否则 `127.0.0.1:8188` 会被交给代理打死 ComfyUI）。Rust 侧统一走 `infra::outbound`（`COMFYHUB_HTTPS_PROXY` → 系统代理 → 直连；写 `direct` 可强制直连），别自己发明第三份选择器。系统代理那一档会读 `ProxyEnable` / `ProxyServer` / `ProxyOverride`（**例外表照办**；PAC 读不了会如实报）。要当场看结论或跑探针：`GET /api/system/outbound`（设置 → 本地服务 → 联网代理）—— "503 是不是没走代理"这件事别再靠猜 |
 | Android 构建 | `android/` 走 AGP **9.4.0** + Gradle **9.6.0** + **AGP 内建 Kotlin**（`android.builtInKotlin=true`，任何模块都不 apply KGP）；`~/.gradle/gradle.properties` 里 `dl.google.com` / `repo.maven.apache.org` **必须绕过代理**、`github.com` **必须走代理**；pub 缓存在 C:、工程在 D: 会跨盘炸，所以关了 `kotlin.incremental`。动 `android/` 前先读 [`android-agp9-builtin-kotlin-migration.md`](android-agp9-builtin-kotlin-migration.md) |
+| **Windows 构建下载** | `flutter clean` 会连 `build\windows\x64` 下的 `mpv-dev-…7z` / `ANGLE.7z` 一起删掉，而 media_kit 插件用 CMake `file(DOWNLOAD)` 取它们——**不走代理**，GitHub 直连必失败（报 `Integrity check failed`）。重建前先按插件的 MD5 手动取回：`mpv-dev-x86_64-20230924-git-652a1dd.7z` = `a832ef24b3a6ff97cd2560b5b9d04cd8`、`ANGLE.7z` = `e866f13e8d552348058afaafe869b1ed`（`curl -x http://127.0.0.1:7890 -L -o <文件> <URL>`，放回 `build\windows\x64\` 即跳过下载） |
 
 ## 2. MCP 运行时：可选能力，检测优先
 
@@ -42,6 +43,6 @@
 - **判据**（别凭手感）：不注册 webview 插件 → 关窗 0 条事件；只注册它 → 关窗必现（当时的逐插件开关 `COMFYHUB_PLUGINS` 已随修复删除；改回来只需在 `FlutterWindow::OnCreate` 里按名字挑一条 `RegisterWithRegistrar`）。
 - `webview_all` 是 `webview_flutter` 的跨平台实现（Windows/Android/iOS/macOS/Linux/Web），1.4.1 修过同类"退出即崩"（[#37](https://github.com/abandoft/webview_all/issues/37) / [#38](https://github.com/abandoft/webview_all/pull/38)）；Android 端支持 AGP 9 内建 Kotlin，所以换过来删掉了 Android 的 `third_party\flutter_inappwebview_android` + `dependency_overrides`。⚠ Windows 的 `<experimental/coroutine>` 逃生宏**仍然要留**（1.4.12 的 C++/WinRT 也没躲开 MSVC 14.51 的 C2338），见 `windows/CMakeLists.txt` 的注释。
 - **版本钉死**：`pubspec.yaml` 写 `webview_all: 1.4.12`（2026-11-05 从 1.4.5 升上来）。**每次升级都要重跑关窗回归** —— 1.4.0 就出现过"应用退出即崩"，这类问题只在**关窗那一秒**出现，`flutter test` 抓不到。
-- **关窗回归**（Windows）：`flutter build windows --debug` → 启动 `build\windows\x64\runner\Debug\viewer.exe` → 等窗口出来 → 发 `WM_CLOSE` → 查 `Get-WinEvent -FilterHashtable @{LogName='System'; Id=26; StartTime=...}` **必须为 0 条**（`Application Popup` 事件就是那个弹窗）。⚠ Debug 产物用的是源码树的后端，不经过 release 装配。
+- **关窗回归**（Windows）：`flutter build windows --debug` → 启动 `build\windows\x64\runner\Debug\ComfyHub.exe` → 等窗口出来 → 发 `WM_CLOSE` → 查 `Get-WinEvent -FilterHashtable @{LogName='System'; Id=26; StartTime=...}` **必须为 0 条**（`Application Popup` 事件就是那个弹窗）。⚠ Debug 产物用的是源码树的后端，不经过 release 装配。
 - Android 侧仍按老规矩 `flutter build apk --debug` 过一遍（JDK 见 §1）。
 - WebView2 运行时是 Windows 的硬前提（Win10 1809+ / Win11 自带）。加载失败时 `onWebResourceError` 只在**主文档**失败时提示；子资源 404 不该把整页判死。

@@ -115,7 +115,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   FlutterWindow window(project);
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1440, 920);
-  if (!window.Create(L"ComfyHub - ComfyUI 提示词管理", origin, size)) {
+  if (!window.Create(L"ComfyHub", origin, size)) {
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);

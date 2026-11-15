@@ -15,7 +15,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
   // 必须在第一次碰 SharedPreferences 之前装（见 portable_paths.dart 文件头）：
-  // 受限会话里 viewer.exe 写不了 %APPDATA%，偏好保存一直报 errno 5；
+  // 受限会话里 ComfyHub.exe 写不了 %APPDATA%，偏好保存一直报 errno 5；
   // 默认位置写得进的正常机器上这一步是空操作。
   await installPortablePaths();
   final settings = SettingsStore();

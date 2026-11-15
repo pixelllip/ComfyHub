@@ -10,7 +10,7 @@
 
     **默认就地装配**：输出目录就是 flutter build 的产物目录
     `build\windows\x64\runner\Release\` —— 装完之后这个目录本身就是完整可运行的发布包，
-    直接双击里面的 viewer.exe 就能用，也可以整个目录拷给别人。
+    直接双击里面的 ComfyHub.exe 就能用，也可以整个目录拷给别人。
 
       · 想另存一份干净的副本（比如打成 zip 发出去）用 -OutDir 指个别的地方；
       · ⚠ `flutter clean` / 重新 clone 会把这个目录整个清掉，那样就只剩 App 了，
@@ -22,7 +22,7 @@
       · 生成产物    <根>\storage    （后端按 --storage 写入，App 直启时显式传入）
       · 日志 / PID  <根>\.run
     只读的运行时件：
-      · App         <根>\viewer.exe（+ flutter_windows.dll / data/）
+      · App         <根>\ComfyHub.exe（+ flutter_windows.dll / data/）
       · 后端        <根>\backend\   （comfyhub-server-rs.exe，App 自己的资产）
       · 脚本        <根>\scripts    （构建脚本 + 必要脚本 + video-poster 运行期依赖）
       · SQL         <根>\db         （schema.sqlite.sql 是现在的真源）
@@ -193,9 +193,9 @@ function Get-FlutterReleaseDir {
     <#  定位 flutter build windows --release 的输出目录（各 Flutter 版本层级略有差异，兜底搜一次）  #>
     foreach ($rel in @('build\windows\x64\runner\Release', 'build\windows\runner\Release')) {
         $dir = Join-Path $ProjectRoot $rel
-        if (Test-Path (Join-Path $dir 'viewer.exe')) { return $dir }
+        if (Test-Path (Join-Path $dir 'ComfyHub.exe')) { return $dir }
     }
-    $exe = Get-ChildItem (Join-Path $ProjectRoot 'build\windows') -Filter 'viewer.exe' -Recurse -ErrorAction SilentlyContinue |
+    $exe = Get-ChildItem (Join-Path $ProjectRoot 'build\windows') -Filter 'ComfyHub.exe' -Recurse -ErrorAction SilentlyContinue |
         Where-Object { $_.FullName -like '*\Release\*' } |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if ($exe) { return $exe.DirectoryName }
@@ -277,7 +277,7 @@ try {
 }
 
 # -Clean 只清掉"我们自己装进去的东西"。
-# 默认输出目录就是 flutter 的产物目录，整个 Remove-Item 会把 viewer.exe /
+# 默认输出目录就是 flutter 的产物目录，整个 Remove-Item 会把 ComfyHub.exe /
 # flutter_windows.dll 一起删掉 —— 那不叫清理，那叫把 App 弄没了。
 # 运行期数据（.db 库、storage 产物、.run 日志）**不修改**：它们属于运行数据，不是装配产物。
 if ($Clean) {
@@ -321,7 +321,7 @@ foreach ($c in $manifest.components) {
             'flutter_release' {
                 Build-FlutterRelease
                 $src = Get-FlutterReleaseDir
-                if (-not $src) { throw '找不到 Release 产物（viewer.exe），flutter 构建可能没成功。' }
+                if (-not $src) { throw '找不到 Release 产物（ComfyHub.exe），flutter 构建可能没成功。' }
                 Say "  来源: $($src.Replace($ProjectRoot + '\', ''))" 'DarkGray'
 
                 # 默认输出目录**就是** flutter 的产物目录 —— 源和目标是同一个目录，
@@ -397,10 +397,10 @@ Copy-Item -LiteralPath $ManifestFile -Destination (Join-Path $manifestOut 'manif
 Step '自检（发布包里的关键文件）'
 
 $requiredFiles = @(
-    @{ p = 'viewer.exe';                          what = 'Flutter App' },
+    @{ p = 'ComfyHub.exe';                        what = 'Flutter App' },
     @{ p = 'scripts\backend.ps1';                 what = '后端找/编/起/停（e2e 与 dev 用）' },
     @{ p = 'scripts\video-poster.ps1';            what = '视频封面抽帧（后端运行期依赖）' },
-    # P4（2026-09-26）起后端是**这一个 exe**（SQLite 引擎编在里面，viewer.exe 同级 backend\）。
+    # P4（2026-09-26）起后端是**这一个 exe**（SQLite 引擎编在里面，ComfyHub.exe 同级 backend\）。
     @{ p = 'backend\comfyhub-server-rs.exe';      what = 'Rust 后端二进制' },
     @{ p = 'db\schema.sqlite.sql';                what = 'SQLite 库表结构（P2 起的真源）' }
 )
@@ -469,7 +469,7 @@ $reqLines
   .run\       后端日志 / PID
 
 怎么用:
-  1. 双击 viewer.exe —— 它会自动把 backend\ 里的后端拉起来（首次启动会自己建库，稍等一会儿）
+  1. 双击 ComfyHub.exe —— 它会自动把 backend\ 里的后端拉起来（首次启动会自己建库，稍等一会儿）
   2. 用命令行看后端状态：pwsh -File scripts\backend.ps1 status
   3. 备份数据库: 停掉后端，把 .db 整个目录拷走（-wal / -shm 要一起）
 $inPlaceNote

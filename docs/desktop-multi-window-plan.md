@@ -59,7 +59,7 @@ Windows / macOS / Linux 均有实现。一个进程内为每个窗口建一个 F
   副窗口要自己建 `MaterialApp`（同主题、同 `localizationsDelegates`）、自己取数。
 - 必须验：副窗口里视频纹理、WebView、输入法、DPI、关闭主窗后副窗行为。
 
-### B. 第二进程（`viewer.exe --window=media --id=42`）
+### B. 第二进程（`ComfyHub.exe --window=media --id=42`）
 
 `main()` 解析启动参数，副进程只跑一个精简 `MaterialApp`（详情页 / 提示词页）。
 

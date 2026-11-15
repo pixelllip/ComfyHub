@@ -171,7 +171,7 @@ Get-Content .run\api.json          # 后端实际监听的端口（唯一真源�
 加 `?probe=1` 会真的向 Civitai / Danbooru 各发一次请求，5xx 也算"网络通了"）。
 
 **两种运行布局**（改路径解析前必读 [docs/backend-runtime.md](docs/backend-runtime.md) §3）：源码树（根 = 有 `server-rs/Cargo.toml` 的那层，
-后端用 `server-rs\target\{release,debug}\`）与发布包（根 = `viewer.exe` 所在目录，后端在同级 `backend\`）。
+后端用 `server-rs\target\{release,debug}\`）与发布包（根 = `ComfyHub.exe` 所在目录，后端在同级 `backend\`）。
 
 ## 6. 为什么建议放到工作区外
 
@@ -181,7 +181,7 @@ Get-Content .run\api.json          # 后端实际监听的端口（唯一真源�
 
 ```powershell
 pwsh -File scripts\pack-release.ps1 -OutDir D:\dist\ComfyHub
-D:\dist\ComfyHub\viewer.exe
+D:\dist\ComfyHub\ComfyHub.exe
 ```
 
 真因、判据与另两条处方见 [docs/confinement-integrity.md](docs/confinement-integrity.md)；界面右上角受限时会有一条常驻横幅（`GET /api/system/confinement`）。

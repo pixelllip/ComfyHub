@@ -67,7 +67,7 @@ Future<Process> _startProcess(
 /// # 起哪一份、怎么找
 ///
 /// 见 [`BackendLayout`] / [`serverExeCandidates`]：release 产物里是
-/// `<viewer.exe 同级>\backend\comfyhub-server-rs.exe`（构建时由
+/// `<ComfyHub.exe 同级>\backend\comfyhub-server-rs.exe`（构建时由
 /// `windows\CMakeLists.txt` 装配进去），源码树里是
 /// `server-rs\target\{release,debug}\…`，`COMFYHUB_SERVER_EXE` 永远最高优先。
 class BackendLauncher extends ChangeNotifier {
@@ -375,7 +375,7 @@ class BackendLauncher extends ChangeNotifier {
 
   String _missingExeMessage() =>
       '没找到后端程序 $kServerExeName。'
-      '发布包或 Release 产物里，它应该跟 viewer.exe 同级放在 backend\\ 里，'
+      '发布包或 Release 产物里，它应该跟 ComfyHub.exe 同级放在 backend\\ 里，'
       'release 构建时会由 windows\\CMakeLists.txt 自动装配（见 README「构建」一节）。'
       '源码树里可以先运行 cargo build --release --manifest-path server-rs\\Cargo.toml。'
       '已有别处的构建产物时，设环境变量 $kServerExeEnv 指过去，'
@@ -826,11 +826,11 @@ class BackendLauncher extends ChangeNotifier {
   /// 1. **写限制由"完整性级别（IL）"决定**，与路径 / 账户 / 会话无关：清掉 exe 上的
   ///    `Low` 标签后，后端即可写入 ComfyUI 目录（`%TEMP%`、安装目录同理）。
   /// 2. **Windows 取 `min(父进程, 映像)`**：链路上**任何一环**是 Low，子进程同样为 Low
-  ///    —— 在工作区内构建的产物普遍带 Low 标签，`viewer.exe` 也不例外。
+  ///    —— 在工作区内构建的产物普遍带 Low 标签，`ComfyHub.exe` 也不例外。
   ///
   /// 该步骤只能覆盖一种情况：**App 自身是 Medium**（正常启动），仅后端 exe 保留
   /// 构建时的 Low 标签。以下两种情况无法修复，只记录日志：
-  ///   · App 自身为 Low（`viewer.exe` 也带 Low 标签）—— Low 不能修改更高完整性级别；
+  ///   · App 自身为 Low（`ComfyHub.exe` 也带 Low 标签）—— Low 不能修改更高完整性级别；
   ///   · 缺少 `icacls`（非 Windows / 精简系统）。
   ///
   /// 最终判定在后端自身的写探针上（`GET /api/system/confinement`，界面有横幅），

@@ -1,11 +1,11 @@
 {
-    "name": "viewer",
-    "short_name": "viewer",
+    "name": "ComfyHub",
+    "short_name": "ComfyHub",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",
     "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "description": "ComfyHub —— 本机的 AI 绘图工作台",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

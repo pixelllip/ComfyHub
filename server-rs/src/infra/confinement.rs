@@ -27,7 +27,7 @@
 //! * **只把映像标签修回 Medium（位置一个字节不动）→ 立刻哪儿都能写**（实测）——
 //!   `scripts\backend.ps1 start`（脚本路）与 `lib\core\backend_launcher.dart`（App 路，
 //!   起之前 best-effort 跑一次 `icacls … /setintegritylevel Medium`）都做这件事；
-//! * **链路上任何一环是 Low，子进程照样掉回 Low**：`viewer.exe` 也是工作区里构建的、
+//! * **链路上任何一环是 Low，子进程照样掉回 Low**：`ComfyHub.exe` 也是工作区里构建的、
 //!   也带 Low 标签时，App 内点击"启动"无法修复后端 —— 因此 release 构建一并把两个 exe
 //!   都归一为 Medium（`windows\cmake\bundle_backend.cmake`），而**受限会话里构建时这一步
 //!   必然失败**（Low 写不了向上的标签），只能换到工作区外再跑；
@@ -227,7 +227,7 @@ pub fn remedy_text() -> String {
      修法有三种，内容照旧全在它自己的文件夹里：\n\
      1. 把整套 ComfyHub 放到工作区外（放哪个盘、哪个目录由用户定，只要不在工作区里）。\
      运行 pwsh -File scripts\\pack-release.ps1 -OutDir \"$env:USERPROFILE\\ComfyHub\"（目录换成用户自己的），\
-     然后启动那里的 viewer.exe，App 会自己把 backend\\ 里的后端拉起来。\n\
+     然后启动那里的 ComfyHub.exe，App 会自己把 backend\\ 里的后端拉起来。\n\
      2. 已有工作区外的构建产物时，设 $env:COMFYHUB_SERVER_EXE = \"<完整路径>\"。\n\
      3. 就地修标签。运行 pwsh -File scripts\\backend.ps1 start，它会在启动前把 Low 标签修回 Medium；\
      当前会话本身是 Low 时修不动，那就只剩前两条路。"

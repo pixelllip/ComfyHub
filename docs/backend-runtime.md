@@ -22,9 +22,9 @@
 
 | 找什么 | 源码树（开发） | Release 产物 / 发布包 |
 | --- | --- | --- |
-| 运行根目录 | 往上找 `server-rs\Cargo.toml`（或 `db\schema.sqlite.sql`、`backend\comfyhub-server-rs.exe`） | `viewer.exe` 所在目录本身 |
-| 后端 exe | `<根>\server-rs\target\{release,debug}\comfyhub-server-rs.exe` | `<viewer.exe 同级>\backend\comfyhub-server-rs.exe` |
-| `viewer.exe` | `build\windows\...\runner\{Debug,Release}\` | `<根>\viewer.exe` |
+| 运行根目录 | 往上找 `server-rs\Cargo.toml`（或 `db\schema.sqlite.sql`、`backend\comfyhub-server-rs.exe`） | `ComfyHub.exe` 所在目录本身 |
+| 后端 exe | `<根>\server-rs\target\{release,debug}\comfyhub-server-rs.exe` | `<ComfyHub.exe 同级>\backend\comfyhub-server-rs.exe` |
+| `ComfyHub.exe` | `build\windows\...\runner\{Debug,Release}\` | `<根>\ComfyHub.exe` |
 | 数据库 / 产物 / 端口 | `<根>\.db\` / `<根>\storage\` / `<根>\.run\api.json` | 同一份约定 |
 | Java | **不需要** | **不随包携带** |
 
@@ -32,7 +32,7 @@
 - **根目录判据必须同时认两种布局**（任一命中即可），否则发布包里会出现"文件明明在，它却说找不到"。
 - **`infra::db::open_or_create` 是"第一次运行能起来"的关键**：库缺就自己建（DDL 编译期 `include_str!` 嵌在二进制里）。别再退回"缺库就退出"。
 - **发布包是便携式的**：可写数据（`.db` / `storage` / `.run`）都在包内，`packaging\manifest.json` 的 `runtimeLayout` 记着这份约定；改存放位置要先改它。
-- **Release 产物默认"就地装配"**（`windows\CMakeLists.txt` + `windows\cmake\bundle_backend.cmake`），三个连带后果别踩：① `flutter clean` 会把它整个清空，重跑一次 release 构建即可；② `pack-release.ps1 -Clean` **不能**整个 `Remove-Item $OutDir`（会把 `viewer.exe` 一起删了），只清清单里的 target + 老组件（`server` / `jre` / `mysql`），运行期数据（`.db` / `storage` / `.run`）**不要动**；③ `flutter_release` 组件此时**源和目标是同一个目录**，必须跳过拷贝。
+- **Release 产物默认"就地装配"**（`windows\CMakeLists.txt` + `windows\cmake\bundle_backend.cmake`），三个连带后果别踩：① `flutter clean` 会把它整个清空，重跑一次 release 构建即可；② `pack-release.ps1 -Clean` **不能**整个 `Remove-Item $OutDir`（会把 `ComfyHub.exe` 一起删了），只清清单里的 target + 老组件（`server` / `jre` / `mysql`），运行期数据（`.db` / `storage` / `.run`）**不要动**；③ `flutter_release` 组件此时**源和目标是同一个目录**，必须跳过拷贝。
 - **`cargo build --release` 在后端正在跑时必失败**（Windows 锁着运行中的 exe，报"拒绝访问 os error 5"）：先 `pwsh -File scripts\backend.ps1 stop`。
 - 旧 Kotlin 后端（`legacy/`）**已整体删除**，要对照行为只能从 git 历史取：`git log --diff-filter=D -- legacy` → `git show <那次>^:legacy/server/...`。
 

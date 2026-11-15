@@ -3,10 +3,10 @@
 # 干五件事（做完之后 `build\windows\x64\runner\Release\` 本身就是完整发布包）：
 #
 #   ① `cargo build --release`：**构建 release 时后端更新到最新**；
-#   ② 把后端 exe 装到 `<bundle>\backend\`（App 自己的资产，viewer.exe 同级），
+#   ② 把后端 exe 装到 `<bundle>\backend\`（App 自己的资产，ComfyHub.exe 同级），
 #      并把后端**运行期真的要用的**几样一起装上：`scripts\video-poster.ps1`
 #      （抽视频封面，`poster.rs` 会起它）、`db\`（DDL 副本，给人看）、`skills\builtin`；
-#   ③ 把 viewer.exe 与后端 exe 的**完整性标签**设回 Medium；
+#   ③ 把 ComfyHub.exe 与后端 exe 的**完整性标签**设回 Medium；
 #   ④ 把上一份构建留在产物里的**运行期数据**（`.db` / `storage` / `.run` /
 #      `app-support`）挪进 `_leftover-data\` —— 不删，只是别让复制出去的构建把它
 #      当成"数据目录"；
@@ -17,17 +17,17 @@
 #   · 写限制是 **完整性级别（IL）** 判的：exe 上带着 `Low` 标签 → 进程就是 Low →
 #     Low 写不了 %TEMP% / ComfyUI 目录这些 Medium 位置（默认 NO_WRITE_UP）；
 #   · Windows 取 **min(父进程, 映像)**：链路上**任何一环**是 Low，子进程照样掉回 Low
-#     —— 而"在工作区里构建出来的产物普遍带 Low 标签"，`viewer.exe` 也不例外。
+#     —— 而"在工作区里构建出来的产物普遍带 Low 标签"，`ComfyHub.exe` 也不例外。
 #
 # 所以两个 exe 都要归一。⚠ 这一步在**受限会话里构建**时改不动（Low 写不了向上的
 # 标签，icacls 会失败）—— 那时脚本只**警告**不中断构建，修法是"换个不受限的终端
 # 重新构建一次"，或在运行时把整个产物拷到工作区外（AGENTS §12）。
 #
 # 变量（由 windows\CMakeLists.txt 用 install(CODE) 提前设好 —— **别在这里直接读
-# CMAKE_INSTALL_PREFIX**：它的真值是生成器表达式 `$<TARGET_FILE_DIR:viewer>`，
+# CMAKE_INSTALL_PREFIX**：它的真值是生成器表达式 `$<TARGET_FILE_DIR:ComfyHub>`，
 # install 阶段读到的会是那串没展开的原字符串）：
 #   COMFYHUB_SRC_ROOT    —— 源码树根目录
-#   COMFYHUB_BUNDLE_DIR  —— 装配目标（就是 viewer.exe 所在的 bundle 目录）
+#   COMFYHUB_BUNDLE_DIR  —— 装配目标（就是 ComfyHub.exe 所在的 bundle 目录）
 
 set(_root "${COMFYHUB_SRC_ROOT}")
 set(_bundle "${COMFYHUB_BUNDLE_DIR}")
@@ -64,7 +64,7 @@ if(EXISTS "${_root}/skills/builtin")
 endif()
 
 # ③ 完整性标签归一（best-effort：失败只警告 —— 受限会话里构建时必然失败）
-foreach(_target "${_bundle}/viewer.exe" "${_bundle}/backend/comfyhub-server-rs.exe")
+foreach(_target "${_bundle}/ComfyHub.exe" "${_bundle}/backend/comfyhub-server-rs.exe")
   if(EXISTS "${_target}")
     execute_process(
       COMMAND icacls "${_target}" /setintegritylevel Medium

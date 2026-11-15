@@ -399,7 +399,7 @@ pub fn ensure_writable(
              ```\n\
              pwsh -File scripts\\pack-release.ps1 -OutDir \"$env:USERPROFILE\\ComfyHub\"   # 目录换成用户自己的\n\
              ```\n\
-             然后运行 `<那个目录>\\viewer.exe` —— App 会自己把 `<包根>\\backend\\` 里的后端拉起来。\n\
+             然后运行 `<那个目录>\\ComfyHub.exe` —— App 会自己把 `<包根>\\backend\\` 里的后端拉起来。\n\
              发布包的数据在 `<包根>\\.db\\` / `storage\\` / `.run\\` —— \n\
              **既不受限，内容也仍然全在它自己的文件夹内**（这正是我们要的，不要改成往 `%LOCALAPPDATA%` \n\
              之类的系统位置拷）。\n\
@@ -415,7 +415,7 @@ pub fn ensure_writable(
                无 deny ACE、`WRITE_DAC`/`WRITE_OWNER` 都在；Defender 也没有受控文件夹规则）；\n\
              · 与**谁拉起 / 从哪个终端起**也无关 —— 决定权在**映像自己的标签**\n\
                （WMI / 计划任务 / Explorer 逐条量过都一样）；但注意 **min(父进程, 映像)**：\n\
-               链路上任何一环是 Low，子进程照样掉回 Low（`viewer.exe` 也带着 Low 标签时，App 里点启动没用）；\n\
+               链路上任何一环是 Low，子进程照样掉回 Low（`ComfyHub.exe` 也带着 Low 标签时，App 里点启动没用）；\n\
              · **把映像标签修回 Medium（位置一个字节不动）→ 立刻哪儿都能写**（2026-09-30 实测）——\n\
                这就是修法 3 的依据，也是 release 构建顺手做归一的原因（见 `windows\\cmake\\bundle_backend.cmake`）。\n\
              \n\

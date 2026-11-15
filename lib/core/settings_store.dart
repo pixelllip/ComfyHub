@@ -256,7 +256,7 @@ class SettingsStore extends ChangeNotifier {
   /// 运行根目录（放 `.db\` / `storage\` / `.run\` 的那个目录）。为空表示自动探测。
   ///
   /// 判据见 `backend_paths.dart` 的 [looksLikeRoot]：源码树（`server-rs\Cargo.toml`）
-  /// 与 release 产物（`viewer.exe` 同级带 `backend\`）两种布局都认。
+  /// 与 release 产物（`ComfyHub.exe` 同级带 `backend\`）两种布局都认。
   String? get projectRoot => _projectRoot;
 
   /// 界面外观（默认深色）。[AppThemeMode.material] 才是给 `MaterialApp` 的那个值。
