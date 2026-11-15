@@ -12,6 +12,7 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Directory, File;
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart' show AppLifecycleState;
@@ -347,6 +348,65 @@ void main() {
     expect(source.starts.single.credentialRef, 'PHONE_KEY');
 
     expect(remoteCalls, isEmpty, reason: '本地源一个远端请求都不该打：$remoteCalls');
+  });
+
+  test('手机发附件：本机路径随 Run 一起下去（r2i 的参考图要让本机模型看到）', () async {
+    final temp = await Directory.systemTemp.createTemp('comfyhub-attach');
+    addTearDown(() => temp.delete(recursive: true));
+    final image = File('${temp.path}/ref.png')..writeAsBytesSync([1, 2, 3]);
+
+    final source = _FakeLocalSource();
+    final store = AiWorkspaceStore(
+      api: AiApiClient('http://127.0.0.1:8080'),
+      source: source,
+    )
+      ..providers = [_provider()]
+      ..selectedProvider = _provider()
+      ..selectedModel = _model();
+    store.attachments.add(
+      AiAttachment(
+        id: 'att-1',
+        name: 'ref.png',
+        modality: 'image',
+        mimeType: 'image/png',
+        sizeBytes: image.lengthSync(),
+        localPath: image.path,
+      ),
+    );
+
+    expect(store.sendBlockReason(), isNull, reason: '有本机原件就应当允许发送');
+    await store.send('照着这张图写 r2i 提示词');
+
+    final sent = source.starts.single.localAttachments;
+    expect(sent, hasLength(1), reason: '附件必须随 startRun 走到本机 harness');
+    expect(sent.single['id'], 'att-1');
+    expect(sent.single['path'], image.path);
+    expect(sent.single['mimeType'], 'image/png');
+  });
+
+  test('手机发附件：本机原件不在了就拦住（不许界面有图、模型只收到文字）', () async {
+    final source = _FakeLocalSource();
+    final store = AiWorkspaceStore(
+      api: AiApiClient('http://127.0.0.1:8080'),
+      source: source,
+    )
+      ..providers = [_provider()]
+      ..selectedProvider = _provider()
+      ..selectedModel = _model();
+    store.attachments.add(
+      const AiAttachment(
+        id: 'att-gone',
+        name: 'ref.png',
+        modality: 'image',
+        mimeType: 'image/png',
+        sizeBytes: 3,
+        localPath: 'D:/definitely/not/here/ref.png',
+      ),
+    );
+
+    expect(store.sendBlockReason(), contains('找不到原件'));
+    await store.send('照着这张图写提示词');
+    expect(source.starts, isEmpty, reason: '被拦住就不该起 Run');
   });
 
   test('桌面连不上时 skills 回落到本机投放口（手机上的 /技能 不再是空的）', () async {

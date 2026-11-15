@@ -89,6 +89,39 @@ void main() {
     expect(handles.kitVersion, '2026-09-23.1');
   });
 
+  test('startRun 把本机附件路径送下去（手机本地模型才能看到 r2i 参考图）', () async {
+    mockMethods((call) async {
+      expect(call.method, 'startRun');
+      final args = Map<String, dynamic>.from(call.arguments as Map);
+      final raw = args['attachments'] as String;
+      final list = jsonDecode(raw) as List;
+      expect(list, hasLength(1));
+      final item = Map<String, dynamic>.from(list.single as Map);
+      expect(item['id'], 'att-1');
+      expect(item['path'], '/data/user/0/com.example.viewer/cache/ref.png');
+      expect(item['mimeType'], 'image/png');
+      expect(item['sizeBytes'], 3);
+      return jsonEncode({'runId': 'r1', 'conversationId': 'c1'});
+    });
+
+    await source().startRun(
+      const RunStartRequest(
+        conversationId: 'c1',
+        text: '照着这张图写提示词',
+        localAttachments: [
+          {
+            'id': 'att-1',
+            'path': '/data/user/0/com.example.viewer/cache/ref.png',
+            'name': 'ref.png',
+            'mimeType': 'image/png',
+            'sizeBytes': 3,
+            'modality': 'image',
+          },
+        ],
+      ),
+    );
+  });
+
   test('startRun 把展示正文与卡片快照送下去（重开会话才画得出小卡片）', () async {
     mockMethods((call) async {
       expect(call.method, 'startRun');

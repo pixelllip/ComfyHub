@@ -91,6 +91,39 @@ async fn 只说族也能受理_三项写进账上() {
     assert_eq!(job.auto.height, Some(1216));
 }
 
+/// 参考图附件 id：受理时只查形状，读回来时要从 payload_json 里恢复；
+/// 超过 8 张是**永久性**拒绝（重推也一样）。
+#[tokio::test]
+async fn 参考图附件_id_读得回来且超过上限拒绝() {
+    let state = state();
+    accept(
+        &state,
+        &item(json!({
+            "queueId": "q-ref",
+            "conversationId": "c1",
+            "task": "i2i",
+            "modelFamily": "krea2",
+            "attachmentIds": ["att-1", "att-2", "att-1"]
+        })),
+    )
+    .expect("形状是对的");
+    let job = load(&state, "q-ref").expect("受理过就该读得到");
+    assert_eq!(job.attachment_ids, vec!["att-1", "att-2"]);
+
+    let too_many = accept(
+        &state,
+        &item(json!({
+            "queueId": "q-too-many",
+            "conversationId": "c1",
+            "task": "i2i",
+            "attachmentIds": ["1","2","3","4","5","6","7","8","9"]
+        })),
+    )
+    .unwrap_err();
+    assert_eq!(too_many.code, "BAD_PAYLOAD");
+    assert!(too_many.message.contains("8"), "{}", too_many.message);
+}
+
 /// `task` 只认那七档、宽高只认 64~8192：形状错**永久性**拒绝（重推一万次也一样）。
 #[tokio::test]
 async fn 任务不认识与宽高不合理都是永久性拒绝() {

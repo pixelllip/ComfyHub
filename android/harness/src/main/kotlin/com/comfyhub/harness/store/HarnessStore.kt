@@ -355,18 +355,21 @@ class HarnessStore(private val session: SqlSession) {
         text: String? = null,
         toolCallId: String? = null,
         jsonPayload: String? = null,
+        attachmentId: String? = null,
         queue: Boolean = true,
     ) {
         session.transaction {
             session.exec(
                 """
-                INSERT INTO ai_message_parts (message_id, ordinal, type, text, tool_call_id, json_payload)
-                VALUES (?,?,?,?,?,?)
+                INSERT INTO ai_message_parts
+                  (message_id, ordinal, type, text, tool_call_id, json_payload, attachment_id)
+                VALUES (?,?,?,?,?,?,?)
                 ON CONFLICT(message_id, ordinal) DO UPDATE SET
                   type = excluded.type, text = excluded.text,
-                  tool_call_id = excluded.tool_call_id, json_payload = excluded.json_payload
+                  tool_call_id = excluded.tool_call_id, json_payload = excluded.json_payload,
+                  attachment_id = excluded.attachment_id
                 """.trimIndent(),
-                listOf(messageId, ordinal.toLong(), type, text, toolCallId, jsonPayload),
+                listOf(messageId, ordinal.toLong(), type, text, toolCallId, jsonPayload, attachmentId),
             )
             if (queue) {
                 enqueue(
@@ -1307,6 +1310,7 @@ private fun Row.toPart() = MessagePartRecord(
     text = text("text"),
     toolCallId = text("tool_call_id"),
     jsonPayload = text("json_payload"),
+    attachmentId = text("attachment_id"),
 )
 
 private fun Row.toRun() = RunRecord(

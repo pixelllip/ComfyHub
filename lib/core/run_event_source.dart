@@ -24,6 +24,7 @@ class RunStartRequest {
     this.userMessageId,
     this.assistantMessageId,
     this.attachmentIds = const [],
+    this.localAttachments = const [],
     this.retryOfRunId,
     this.displayText,
     this.mentions = const [],
@@ -51,6 +52,12 @@ class RunStartRequest {
   /// 这次要发给模型的附件（M3）。**准入判定在创建 Run 之前完成**：
   /// 远端不通过会直接 400 且不产生任何上游请求（AIH-030）。
   final List<String> attachmentIds;
+
+  /// **手机本地**附件：`{id, path, name, mimeType, sizeBytes, modality}`。
+  ///
+  /// 远端（桌面）不需要它 —— 后端按 [attachmentIds] 去库里取文件；本机 harness
+  /// 没有桌面那份文件，只能拿用户选中时的本机路径读字节内联。为空表示没有附件。
+  final List<Map<String, Object?>> localAttachments;
 
   /// 这次 Run 是重放哪一次失败的（AIH-024），远端用它把两次 Run 关联起来。
   final String? retryOfRunId;
@@ -639,6 +646,10 @@ class LocalHarnessRunEventSource implements RunEventSource, LocalSkillSource {
       // 界面生成的一对 id 传下去：harness 按它们落库，**回显**回来给界面认气泡
       'userMessageId': ?request.userMessageId,
       'assistantMessageId': ?request.assistantMessageId,
+      // 本机附件：路径 / 类型 / 尺寸一起下去，Kotlin 侧读字节内联给模型。
+      // 空列表不传（老桥不认这个键，传空数组也不会出错，但少一条噪音）。
+      if (request.localAttachments.isNotEmpty)
+        'attachments': jsonEncode(request.localAttachments),
     });
     final map = _map(raw ?? '{}');
     return RunHandles(

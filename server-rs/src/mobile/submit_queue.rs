@@ -139,6 +139,8 @@ const MAX_ID_CHARS: usize = 200;
 const MAX_PROMPT_CHARS: usize = 8_000;
 /// `payload_json` 原样存的截断上限（只是排查用的痕迹，别让一行撑爆库）。
 const MAX_PAYLOAD_CHARS: usize = 16_000;
+/// 一次排队提交最多带几张参考图（与手机侧 `SubmitJobPayload.MAX_ATTACHMENT_IDS` 同值）。
+const MAX_ATTACHMENT_IDS: usize = 8;
 
 // ---------------------------------------------------------------------------
 //  受理（push 的 submit_job 分支）
@@ -164,6 +166,8 @@ pub struct Job {
     pub prompt_id: Option<i64>,
     pub source_ref: Option<String>,
     pub overrides: Map<String, Value>,
+    /// 参考图附件 id（i2i / r2i；顺序对应工作流里的 LoadImage 节点）。
+    pub attachment_ids: Vec<String>,
     pub nsfw: bool,
     /// 手机只说了"用哪一族画"时的三件事（见 [`AutoPick`]）；给了 `promptId` 就不用它们
     pub auto: AutoPick,
@@ -493,6 +497,42 @@ fn parse_payload(item: &PushItem) -> Result<ParsedPayload, Reject> {
         Some(Value::Object(overrides.clone()).to_string())
     };
 
+    // 参考图附件 id：只查形状（数组、非空字符串、最多 8 张）。附件到底在不在，
+    // 留到真正提交前由 `use_attachment` 如实报 —— 这里提前判会变成两份判断。
+    let attachment_ids: Vec<String> = match obj.get("attachmentIds") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(items)) => {
+            let mut ids = Vec::new();
+            for item in items {
+                let Some(text) = item.as_str().map(str::trim).filter(|v| !v.is_empty()) else {
+                    return Err(bad(
+                        "BAD_PAYLOAD",
+                        "submit_job 的 attachmentIds 必须是非空字符串数组".to_string(),
+                    ));
+                };
+                if !ids.iter().any(|existing| existing == text) {
+                    ids.push(text.to_string());
+                }
+            }
+            ids
+        }
+        Some(_) => {
+            return Err(bad(
+                "BAD_PAYLOAD",
+                "submit_job 的 attachmentIds 必须是字符串数组".to_string(),
+            ))
+        }
+    };
+    if attachment_ids.len() > MAX_ATTACHMENT_IDS {
+        return Err(bad(
+            "BAD_PAYLOAD",
+            format!(
+                "submit_job 最多带 {MAX_ATTACHMENT_IDS} 张参考图（收到 {} 张）",
+                attachment_ids.len()
+            ),
+        ));
+    }
+
     Ok(ParsedPayload {
         queue_id,
         conversation_id,
@@ -808,6 +848,84 @@ async fn execute(state: &AppState, job: &Job) -> Terminal {
         size_note = note;
     }
 
+    // ---- 参考图（i2i / r2i）：投进 ComfyUI 的 input，再写进对应 LoadImage 节点 ----
+    //
+    // 手机看不到节点图，没法自己拼 `节点id.image`。这里的约定是**顺序对应**：
+    // 第 1 张 → 按节点 id 排序后的第 1 个 LoadImage，以此类推；数量对不上就当场失败
+    // （不猜"哪张图放哪个槽位"——猜错会静默出成另一张图，比失败更糟）。
+    let mut attachment_note: Option<String> = None;
+    if !job.attachment_ids.is_empty() {
+        let Some(graph) = graph.as_ref() else {
+            return Terminal::failed(
+                "REFERENCE_IMAGE_FAILED",
+                "读不到这份工作流的节点图，参考图没有放进去；这次没有提交。",
+                0,
+            );
+        };
+        let mut image_nodes: Vec<String> = graph
+            .as_object()
+            .map(|nodes| {
+                nodes
+                    .iter()
+                    .filter_map(|(id, node)| {
+                        let class_type = node.get("class_type")?.as_str()?;
+                        if class_type != "LoadImage" {
+                            return None;
+                        }
+                        // 只认真的带 `image` 输入的 LoadImage（有的自定义节点同名但不吃图）
+                        node.get("inputs")?.get("image")?;
+                        Some(id.clone())
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        image_nodes.sort();
+        if image_nodes.is_empty() {
+            return Terminal::failed(
+                "REFERENCE_IMAGE_FAILED",
+                "这份工作流里没有 LoadImage 节点，参考图无处可放；这次没有提交。\
+                 换一份带参考图输入的工作流，或去掉附件后按纯文生图再排。",
+                0,
+            );
+        }
+        if image_nodes.len() != job.attachment_ids.len() {
+            return Terminal::failed(
+                "REFERENCE_IMAGE_COUNT_MISMATCH",
+                &format!(
+                    "这份工作流有 {} 个 LoadImage 节点，但这次带了 {} 张参考图；\
+                     数量对不上时不敢猜哪张放哪个槽位，这次没有提交。",
+                    image_nodes.len(),
+                    job.attachment_ids.len()
+                ),
+                0,
+            );
+        }
+        let mut placed = Vec::new();
+        for (node_id, attachment_id) in image_nodes.iter().zip(job.attachment_ids.iter()) {
+            let outcome = match crate::comfy::image_edit::tool_use_attachment(
+                state,
+                &json!({ "attachmentId": attachment_id }),
+            )
+            .await
+            {
+                Ok(outcome) => outcome,
+                Err(failure) => {
+                    return Terminal::failed(&failure.code, &failure.message, 0);
+                }
+            };
+            let Some(filename) = outcome.payload.get("filename").and_then(Value::as_str) else {
+                return Terminal::failed(
+                    "REFERENCE_IMAGE_FAILED",
+                    &format!("附件 {attachment_id} 投放后没有拿到 ComfyUI 里的文件名；这次没有提交。"),
+                    0,
+                );
+            };
+            overrides.insert(format!("{node_id}.image"), Value::String(filename.to_string()));
+            placed.push(format!("{node_id}.image={filename}"));
+        }
+        attachment_note = Some(format!("本次参考图已写入：{}。", placed.join("，")));
+    }
+
     // ---- 拼 `comfy_submit` 的参数 ----
     let mut arguments = Map::new();
     arguments.insert("promptId".into(), json!(prompt_id));
@@ -889,6 +1007,9 @@ async fn execute(state: &AppState, job: &Job) -> Terminal {
         terminal.message = format!("{}\n{note}", terminal.message);
     }
     if let Some(note) = prompt_note {
+        terminal.message = format!("{}\n{note}", terminal.message);
+    }
+    if let Some(note) = attachment_note {
         terminal.message = format!("{}\n{note}", terminal.message);
     }
     terminal
@@ -1206,14 +1327,30 @@ fn read_job(conn: &Connection, queue_id: &str) -> rusqlite::Result<Option<Job>> 
         |row| {
             let overrides_json: Option<String> = row.get("overrides_json")?;
             let media_ids_json: Option<String> = row.get("media_ids_json")?;
-            // "只说族"那几项**存在 payload_json 里**（不另加列：它本来就是这次指令的原文）
+            // "只说族"那几项与参考图 id **存在 payload_json 里**（不另加列：它本来就是指令原文）
             let payload_json: Option<String> = row.get("payload_json")?;
-            let auto = payload_json
+            let payload_value = payload_json
                 .as_deref()
-                .and_then(|text| serde_json::from_str::<Value>(text).ok())
-                .and_then(|value| value.as_object().cloned())
+                .and_then(|text| serde_json::from_str::<Value>(text).ok());
+            let payload_obj = payload_value.as_ref().and_then(Value::as_object);
+            let auto = payload_obj
+                .cloned()
                 .map(|obj| AutoPick::from_payload(&obj))
                 .unwrap_or_default();
+            let mut attachment_ids: Vec<String> = Vec::new();
+            if let Some(items) = payload_obj
+                .and_then(|obj| obj.get("attachmentIds"))
+                .and_then(Value::as_array)
+            {
+                for item in items {
+                    let Some(text) = item.as_str().map(str::trim).filter(|v| !v.is_empty()) else {
+                        continue;
+                    };
+                    if !attachment_ids.iter().any(|existing| existing == text) {
+                        attachment_ids.push(text.to_string());
+                    }
+                }
+            }
             Ok(Job {
                 queue_id: row.get("queue_id")?,
                 call_id: row.get("call_id")?,
@@ -1227,6 +1364,7 @@ fn read_job(conn: &Connection, queue_id: &str) -> rusqlite::Result<Option<Job>> 
                     .and_then(|text| serde_json::from_str::<Value>(text).ok())
                     .and_then(|value| value.as_object().cloned())
                     .unwrap_or_default(),
+                attachment_ids,
                 nsfw: row.get::<_, i64>("nsfw")? != 0,
                 state: row.get("state")?,
                 approval: row.get("approval")?,

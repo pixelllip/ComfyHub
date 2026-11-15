@@ -704,6 +704,94 @@ class HarnessRunnerTest {
         assertEquals("ui-assistant-1", startedEvent.payload["messageId"]?.toString()?.trim('"'))
     }
 
+    // --- 本机附件（r2i 的参考图）--------------------------------------------
+
+    /** 带图片能力的 kit（默认那份只有 text，内联图片会被正确跳过）。 */
+    private fun imageKit(
+        inputModalities: String = """["text","image"]""",
+        transports: String = """{"image":["inline_base64"]}""",
+        perImageBytes: Long = 8L * 1024 * 1024,
+    ): RunKit = RunKitCodec.parse(
+        kitJson()
+            .replace("\"inputModalities\":[\"text\"]", "\"inputModalities\":$inputModalities")
+            .replace("\"attachmentTransports\":{}", "\"attachmentTransports\":$transports")
+            .replace("8388608", perImageBytes.toString()),
+    )
+
+    @Test
+    fun `本机图片附件：真的内联进上游请求，并在用户消息里落 attachment 块`() = runBlocking {
+        val transport = ScriptedTransport()
+        transport.script(*(sse(textFrame("看到了"), doneFrame("stop"))).toTypedArray())
+        val image = dir.resolve("ref.png").toFile().apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val bus = com.comfyhub.harness.event.RunEventBus()
+        val outcome = runner(transport, bus).run(
+            request().copy(
+                kit = imageKit(),
+                userMessageId = "u-att-1",
+                attachments = listOf(
+                    AttachmentInput(
+                        id = "att-1",
+                        path = image.absolutePath,
+                        name = "ref.png",
+                        mimeType = "image/png",
+                        sizeBytes = image.length(),
+                        modality = "image",
+                    ),
+                ),
+            ),
+        )
+
+        assertEquals(RunStatus.COMPLETED, outcome.status)
+        val body = transport.bodies.single()
+        assertTrue("图片要以 data URL 内联：$body", body.contains("data:image/png;base64,AQID"))
+        assertFalse("没超预算就不该出现跳过说明", body.contains("未随本次请求发送"))
+
+        val parts = store.listParts("u-att-1")
+        assertEquals("附件块必须排在正文前", PartType.ATTACHMENT, parts.first().type)
+        assertEquals("att-1", parts.first().attachmentId)
+        assertEquals("ref.png", parts.first().text)
+    }
+
+    @Test
+    fun `本机附件超预算：不发图片，但必须拼一句没随本次请求发送`() = runBlocking {
+        val transport = ScriptedTransport()
+        transport.script(*(sse(textFrame("好"), doneFrame("stop"))).toTypedArray())
+        val image = dir.resolve("big.png").toFile().apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val outcome = runner(transport).run(
+            request().copy(
+                kit = imageKit(perImageBytes = 2),
+                attachments = listOf(
+                    AttachmentInput("att-2", image.absolutePath, "big.png", "image/png", image.length(), "image"),
+                ),
+            ),
+        )
+
+        assertEquals(RunStatus.COMPLETED, outcome.status)
+        val body = transport.bodies.single()
+        assertFalse("超预算的图不能发", body.contains("data:image/png;base64"))
+        assertTrue("必须如实说少了哪张：$body", body.contains("big.png") && body.contains("未随本次请求发送"))
+    }
+
+    @Test
+    fun `模型不支持看图：附件不发，也不静默吞掉`() = runBlocking {
+        val transport = ScriptedTransport()
+        transport.script(*(sse(textFrame("好"), doneFrame("stop"))).toTypedArray())
+        val image = dir.resolve("ref2.png").toFile().apply { writeBytes(byteArrayOf(9)) }
+        val outcome = runner(transport).run(
+            request().copy(
+                kit = imageKit(inputModalities = """["text"]"""),
+                attachments = listOf(
+                    AttachmentInput("att-3", image.absolutePath, "ref2.png", "image/png", 1, "image"),
+                ),
+            ),
+        )
+
+        assertEquals(RunStatus.COMPLETED, outcome.status)
+        val body = transport.bodies.single()
+        assertFalse(body.contains("data:image/png;base64"))
+        assertTrue(body.contains("ref2.png") && body.contains("未随本次请求发送"))
+    }
+
     /** 不给 id 时照旧自己生成（单测与"不做乐观渲染"的调用方走这条）。 */
     @Test
     fun `不给 id 时自己生成一对，且两条不重复`() = runBlocking {

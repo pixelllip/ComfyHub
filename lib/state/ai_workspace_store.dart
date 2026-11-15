@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show File;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' show AppLifecycleListener, FocusNode;
@@ -324,6 +325,7 @@ class AiWorkspaceStore extends ChangeNotifier {
               sizeBytes: (m['sizeBytes'] as num?)?.toInt() ?? 0,
               width: (m['width'] as num?)?.toInt(),
               height: (m['height'] as num?)?.toInt(),
+              localPath: m['localPath']?.toString(),
             ),
           );
         }
@@ -677,6 +679,22 @@ class AiWorkspaceStore extends ChangeNotifier {
     // 有未上传成功的附件时禁止发送：否则会误认为图片已发送，实际只发送了文字
     if (!attachments.every((a) => a.hasId)) {
       return '有附件还没上传成功，已阻断发送。请移除它们或重新选择文件。';
+    }
+    // 手机上的 Run 由本机 harness 执行，模型只认**本机文件**。上传成功不等于
+    // 本机那份还在（草稿跨重启 / 系统清过缓存 / 上一次同名文件已删）——
+    // 没有路径就必须拦住：否则界面显示"带了图"，模型收到的却只有文字（R9）。
+    if (_source.isLocal) {
+      final missing = attachments
+          .where((a) {
+            final path = a.localPath;
+            return path == null || path.isEmpty || !File(path).existsSync();
+          })
+          .map((a) => a.name)
+          .toList();
+      if (missing.isNotEmpty) {
+        return '这些附件在本机找不到原件：${missing.join('、')}。'
+            '请移除后重新选择文件再发（模型读不到图，发出去只会按文字回答）。';
+      }
     }
     return null;
   }
@@ -2462,7 +2480,13 @@ class AiWorkspaceStore extends ChangeNotifier {
   /// 上传失败**如实报出来**（哪个文件、为什么），不是静默吞掉。
   Future<void> attachFiles(List<({String name, String path})> files) async {
     if (files.isEmpty) return;
-    await _runUpload(() => _api.uploadAttachments(files));
+    // 上传结果是后端 DTO（没有本机路径），但手机上的 Run 由本机 harness 执行：
+    // 把"名字 → 本机路径"一起交给 _runUpload，回填到 AiAttachment.localPath。
+    final localPaths = {for (final file in files) file.name: file.path};
+    await _runUpload(
+      () => _api.uploadAttachments(files),
+      localPaths: localPaths,
+    );
   }
 
   /// 剪贴板里的**一张图**（截图 / 浏览器复制图片按 Ctrl+V）—— 直接传字节。
@@ -2481,15 +2505,39 @@ class AiWorkspaceStore extends ChangeNotifier {
   /// 抽出来是为了让"选文件"与"粘图片"不会长成两份逐渐走样的实现
   /// （尤其是 `notice` / `error` / `uploadingAttachments` 这三件事）。
   Future<void> _runUpload(
-    Future<AiAttachmentUploadResult> Function() upload,
-  ) async {
+    Future<AiAttachmentUploadResult> Function() upload, {
+    Map<String, String> localPaths = const {},
+  }) async {
     uploadingAttachments = true;
     error = null;
     notice = null;
     notifyListeners();
     try {
       final result = await upload();
-      attachments.addAll(result.items);
+      // 后端只回 id / 类型 / 尺寸；本机路径按**同一个文件名**回填。
+      // 没对上（同名冲突 / 后端改过名）时保留 null，发送前会拦住并让用户重选，
+      // 绝不出现"界面上有图、模型没收到"的静默丢失。
+      for (final item in result.items) {
+        final path = localPaths[item.name];
+        final id = item.id;
+        if (path == null || id == null) {
+          // 粘贴图片字节（没有本机路径）或名字没对上：原样收下，发送前会如实拦住。
+          attachments.add(item);
+        } else {
+          attachments.add(
+            AiAttachment(
+              id: id,
+              name: item.name,
+              modality: item.modality,
+              mimeType: item.mimeType,
+              sizeBytes: item.sizeBytes,
+              width: item.width,
+              height: item.height,
+              localPath: path,
+            ),
+          );
+        }
+      }
       if (result.failed.isNotEmpty) {
         notice = '有 ${result.failed.length} 个附件没能上传，${result.failedLabel}';
       }
@@ -2646,6 +2694,21 @@ class AiWorkspaceStore extends ChangeNotifier {
     final model = selectedModel!;
     // 上传失败的附件没有 id：上面已经挡过了，这里拿到的都是能发的
     final ids = attachments.map((a) => a.id).whereType<String>().toList();
+    // 手机本地 Run 的模型只认本机文件；远端（桌面）按 id 查库，不需要这些路径。
+    final localAttachments = _source.isLocal
+        ? [
+            for (final a in attachments)
+              if (a.id != null && a.localPath != null)
+                <String, Object?>{
+                  'id': a.id,
+                  'path': a.localPath,
+                  'name': a.name,
+                  'mimeType': a.mimeType,
+                  'sizeBytes': a.sizeBytes,
+                  if (a.modality != null) 'modality': a.modality,
+                },
+          ]
+        : const <Map<String, Object?>>[];
 
     sending = true;
     error = null;
@@ -2693,6 +2756,7 @@ class AiWorkspaceStore extends ChangeNotifier {
           headers: provider.headers,
           query: provider.query,
           attachmentIds: ids,
+          localAttachments: localAttachments,
         ),
       );
       _activeRunId = start.runId;

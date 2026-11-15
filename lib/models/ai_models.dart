@@ -1192,6 +1192,14 @@ class AiAttachment {
   final int? width;
   final int? height;
 
+  /// **手机本机**那份文件的路径（桌面端恒 null）。
+  ///
+  /// 为什么后端 DTO 里没有它：附件真源在桌面，后端只需要 id。但手机上的 Run 由
+  /// **本机 Kotlin harness** 执行，它拿不到桌面的 HTTP 文件地址（离线时更拿不到）；
+  /// 要让 r2i 的参考图真的进模型，必须把用户选中时的本机路径一起带过去。
+  /// 草稿会保存它（同一台手机上重开 App 仍可用）；文件被系统清掉时由发送前检查拦住。
+  final String? localPath;
+
   const AiAttachment({
     this.id,
     required this.name,
@@ -1200,6 +1208,7 @@ class AiAttachment {
     required this.sizeBytes,
     this.width,
     this.height,
+    this.localPath,
   });
 
   /// 后端 `AiAttachmentDto` → 前端模型。
@@ -1211,6 +1220,7 @@ class AiAttachment {
     sizeBytes: (json['sizeBytes'] as num?)?.toInt() ?? 0,
     width: (json['width'] as num?)?.toInt(),
     height: (json['height'] as num?)?.toInt(),
+    localPath: json['localPath']?.toString(),
   );
 
   /// 预检用的"线索"（后端有 id 时以库里的判定为准，这里只是兼容老路径与草稿存储）
@@ -1220,6 +1230,7 @@ class AiAttachment {
     if (modality != null) 'modality': modality,
     'mimeType': mimeType,
     'sizeBytes': sizeBytes,
+    if (localPath != null) 'localPath': localPath,
   };
 
   bool get isImage => modality == 'image';

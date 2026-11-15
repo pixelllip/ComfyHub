@@ -108,6 +108,19 @@ class SubmitJobPayloadTest {
         assertEquals("file:abc123", viaWorkflow["sourceRef"]!!.jsonPrimitive.content)
     }
 
+    /** 参考图附件 id：原样进 payload（桌面靠它把图投进 ComfyUI 并写进 LoadImage）。 */
+    @Test
+    fun `attachmentIds 原样摊平，重复的 id 只留一份`() {
+        val payload = ok("""{"task":"i2i","modelFamily":"krea2","attachmentIds":["att-1","att-1","att-2"]}""")
+        val ids = payload["attachmentIds"]!!.jsonArray.map { it.jsonPrimitive.content }
+        assertEquals(listOf("att-1", "att-2"), ids)
+
+        val tooMany = bad(
+            """{"task":"i2i","attachmentIds":["1","2","3","4","5","6","7","8","9"]}""",
+        )
+        assertTrue(tooMany, tooMany.contains("最多"))
+    }
+
     /** `workflow` 里给的是**数字 id** 时当 `promptId`（模型很自然会那么写）。 */
     @Test
     fun `workflow 给数字时当 promptId`() {

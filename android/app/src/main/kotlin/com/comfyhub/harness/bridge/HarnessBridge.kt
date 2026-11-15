@@ -1,6 +1,7 @@
 package com.comfyhub.harness.bridge
 
 import android.content.Context
+import com.comfyhub.harness.agent.AttachmentInput
 import com.comfyhub.harness.agent.HarnessRunner
 import com.comfyhub.harness.agent.MentionSpec
 import com.comfyhub.harness.agent.RunRequest
@@ -431,6 +432,15 @@ class HarnessBridge(private val context: Context) :
             result.error("BAD_ARGUMENTS", e.message ?: "mentions 读不懂", null)
             return
         }
+        // 本机附件（当前消息）：Flutter 把选中文件的本机路径一起送下来，
+        // 由 harness 读字节内联给模型。解析不了当场回 BAD_ARGUMENTS ——
+        // 静默当空数组会让"图明明在托盘里，模型却看不到"变成最难查的一类故障。
+        val attachments = try {
+            parseAttachments(call.argument<String>("attachments"))
+        } catch (e: IllegalArgumentException) {
+            result.error("BAD_ARGUMENTS", e.message ?: "attachments 读不懂", null)
+            return
+        }
         // Provider 的额外请求参数（OpenCode 那类网关要求每次请求都带固定头）。
         // 解析不了就当场报错：静默当空会让"测试连接通过、发消息 400"这个现象再出现一次。
         val extraHeaders = try {
@@ -460,6 +470,7 @@ class HarnessBridge(private val context: Context) :
             // 少了它们，重开会话时那条气泡会退化成一大段卡正文（与刚发出时长得不一样）。
             displayText = call.argument<String>("displayText"),
             mentions = mentions,
+            attachments = attachments,
             reasoningEffort = ReasoningEffort.parse(call.argument<String>("reasoningEffort")),
             maxSteps = call.argument<Int>("maxSteps") ?: 8,
             // 界面自己生成的 id：它已经按这两个 id 插好气泡了，库里必须用同一对
@@ -516,6 +527,41 @@ class HarnessBridge(private val context: Context) :
                 name = name,
                 modelText = obj["modelText"]?.jsonPrimitive?.contentOrNull,
                 snapshotJson = snapshot,
+            )
+        }
+    }
+
+    /**
+     * 解析 Dart 侧送来的本机附件清单（JSON **数组字符串**）。
+     *
+     * 形状固定：`{id, path, name, mimeType, sizeBytes?, modality?}`。
+     * `path` 是手机本地文件（通常是 `file_picker` 的缓存副本），harness 直接读字节；
+     * **没有路径就没有图**，所以这里缺 `id` / `path` 一律报错，不静默跳过。
+     * 上限比桌面宽一点（20）只是防呆，真正的准入在 `HarnessRunner` 的预算里。
+     */
+    private fun parseAttachments(raw: String?): List<AttachmentInput> {
+        if (raw.isNullOrBlank()) return emptyList()
+        val array = Json.parseToJsonElement(raw) as? JsonArray
+            ?: throw IllegalArgumentException("attachments 必须是一段 JSON 数组")
+        if (array.size > MAX_ATTACHMENTS) {
+            throw IllegalArgumentException("一条消息最多带 $MAX_ATTACHMENTS 个附件")
+        }
+        return array.map { item ->
+            val obj = item as? JsonObject
+                ?: throw IllegalArgumentException("attachments 里每一项都必须是 JSON 对象")
+            val id = obj["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val path = obj["path"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (id.isEmpty()) throw IllegalArgumentException("attachments 里有一项没有 id")
+            if (path.isEmpty()) throw IllegalArgumentException("attachments 里有一项没有本机路径")
+            AttachmentInput(
+                id = id,
+                path = path,
+                name = obj["name"]?.jsonPrimitive?.contentOrNull?.trim()
+                    ?.takeIf { it.isNotEmpty() } ?: File(path).name,
+                mimeType = obj["mimeType"]?.jsonPrimitive?.contentOrNull?.trim()
+                    ?.takeIf { it.isNotEmpty() } ?: "application/octet-stream",
+                sizeBytes = obj["sizeBytes"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L,
+                modality = obj["modality"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() },
             )
         }
     }
@@ -581,6 +627,7 @@ class HarnessBridge(private val context: Context) :
                     put("text", p.text)
                     put("toolCallId", p.toolCallId)
                     put("jsonPayload", p.jsonPayload)
+                    put("attachmentId", p.attachmentId)
                 })
             }
         }.toString()
@@ -913,6 +960,9 @@ class HarnessBridge(private val context: Context) :
 
         /** 一条消息最多带几个卡片 / 技能引用（与桌面 `run_lifecycle::MAX_MENTIONS` 同值）。 */
         const val MAX_MENTIONS = 32
+
+        /** 一条消息最多带几个附件（防呆；真正的准入是 run-kit 的预算与模型模态）。 */
+        const val MAX_ATTACHMENTS = 20
     }
 }
 

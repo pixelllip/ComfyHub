@@ -1,15 +1,20 @@
 package com.comfyhub.harness.agent
 
+import com.comfyhub.harness.attachment.Base64Codec
+import com.comfyhub.harness.attachment.InlineBudget
 import com.comfyhub.harness.event.RunEvent
 import com.comfyhub.harness.event.RunEventBus
 import com.comfyhub.harness.event.RunEventType
 import com.comfyhub.harness.event.payload
+import com.comfyhub.harness.kit.KitModel
 import com.comfyhub.harness.kit.RunKit
 import com.comfyhub.harness.kit.RunKitGuard
 import com.comfyhub.harness.kit.KitStatus
 import com.comfyhub.harness.net.HttpTransport
 import com.comfyhub.harness.protocol.Adapters
 import com.comfyhub.harness.protocol.AiApiRef
+import com.comfyhub.harness.protocol.AttachmentKindRef
+import com.comfyhub.harness.protocol.ChatAttachment
 import com.comfyhub.harness.protocol.ChatTurn
 import com.comfyhub.harness.protocol.ReasoningEffort
 import com.comfyhub.harness.protocol.ReasoningRequest
@@ -44,6 +49,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -77,6 +83,15 @@ data class RunRequest(
     val displayText: String? = null,
     /** `@` 卡片 / `/技能` 的发送时快照，落成用户消息的有序块（`mention`）。 */
     val mentions: List<MentionSpec> = emptyList(),
+    /**
+     * 用户随这条消息发来的附件（**本机文件路径**）。
+     *
+     * 手机上的附件先由 Flutter 上传到桌面（缩略图、入库都在那边），但本次 Run 由
+     * **本机 harness** 执行 —— 桌面那份 URL 它拿不到（离线时更拿不到）。界面因此把
+     * 选中时的本机路径一起传下来，这里直接读字节内联给模型。没有路径 / 文件不在了
+     * 就**如实记一条"没随本次请求发送"**，绝不静默丢掉（R9）。
+     */
+    val attachments: List<AttachmentInput> = emptyList(),
     val reasoningEffort: ReasoningEffort? = null,
     /**
      * 单次回复的工具轮数上限。
@@ -140,6 +155,22 @@ data class MentionSpec(
     val modelText: String? = null,
     /** 发送那一刻的卡片快照（原样 JSON 文本；界面弹窗只读）。 */
     val snapshotJson: String? = null,
+)
+
+/**
+ * 一条随消息发来的附件（平台通道传下来的**本机路径**）。
+ *
+ * `id` 是桌面附件库里的 id（缩略图 / 落块 / 排队提交都要用它）；`path` 是手机本地
+ * 那份文件，给本机模型内联用。`mimeType` 与 `modality` 由 Flutter 在选文件时给出，
+ * harness 仍会按 `image/` 前缀再判一次 —— 不能只信调用方。
+ */
+data class AttachmentInput(
+    val id: String,
+    val path: String,
+    val name: String,
+    val mimeType: String,
+    val sizeBytes: Long = 0,
+    val modality: String? = null,
 )
 
 /**
@@ -313,8 +344,20 @@ class HarnessRunner(
      */
     private fun writeUserParts(messageId: String, request: RunRequest) {
         val display = request.displayText ?: request.userText
-        if (request.mentions.isEmpty() && display == request.userText) return
+        if (request.mentions.isEmpty() && request.attachments.isEmpty() && display == request.userText) return
         var ordinal = 0
+        // 附件块放在最前面：界面的消息气泡按块顺序画，缩略图在正文前（与桌面同序）。
+        // `text` 存原始文件名 —— 历史里只有 attachmentId 时界面靠它显示可读的名字。
+        for (attachment in request.attachments) {
+            if (attachment.id.isBlank()) continue // 没有 id 的占位画不出图，落下去只是垃圾行
+            store.appendPart(
+                messageId = messageId,
+                ordinal = ordinal++,
+                type = PartType.ATTACHMENT,
+                text = attachment.name,
+                attachmentId = attachment.id,
+            )
+        }
         for (mention in request.mentions) {
             if (mention.name.isBlank()) continue // 没有名字就画不出卡片，落下去只是垃圾行
             store.appendPart(
@@ -338,6 +381,62 @@ class HarnessRunner(
             runCatching { Json.parseToJsonElement(raw) }.getOrNull()?.let { put("snapshot", it) }
         }
     }.toString()
+
+    /** 本次消息的附件内联计划：真发出去的 + 没发出去的名字（后者必须说出来）。 */
+    private data class InlineAttachmentPlan(
+        val attachments: List<ChatAttachment>,
+        val skipped: List<String>,
+    )
+
+    /**
+     * 把本机文件读成模型能吃的 `ChatAttachment`（目前只有图片内联）。
+     *
+     * 三条判据都**必须**在发请求前过一遍，任何一条不满足都记进 [InlineAttachmentPlan.skipped]：
+     *  1. 模型声明了 `image` 模态，且该协议的图片传输方式里有 `inline_base64`
+     *     （不满足就根本不该发，发出去只会换回 400）；
+     *  2. 单文件 ≤ run-kit 下发的 `perImageBytes`，累计 ≤ `totalBytes`
+     *     （与桌面同一套预算，避免"桌面发得出、手机发不出"）；
+     *  3. 文件真的在（路径失效 / 用户清过缓存）。
+     */
+    private fun inlineAttachments(request: RunRequest, model: KitModel?): InlineAttachmentPlan {
+        if (request.attachments.isEmpty()) return InlineAttachmentPlan(emptyList(), emptyList())
+        val canInlineImage = model?.inputModalities?.contains("image") == true &&
+            model.attachmentTransports["image"]?.contains("inline_base64") == true
+        if (!canInlineImage) {
+            return InlineAttachmentPlan(emptyList(), request.attachments.map { it.name })
+        }
+        val limits = request.kit.inlineBudget
+        var total = 0L
+        val sent = mutableListOf<ChatAttachment>()
+        val skipped = mutableListOf<String>()
+        for (attachment in request.attachments) {
+            val isImage = attachment.modality == "image" ||
+                attachment.mimeType.startsWith("image/", ignoreCase = true)
+            if (!isImage) {
+                skipped += attachment.name
+                continue
+            }
+            val file = File(attachment.path)
+            val size = runCatching { file.length() }.getOrDefault(0L)
+            if (!file.isFile || size <= 0L || size > limits.perImageBytes || total + size > limits.totalBytes) {
+                skipped += attachment.name
+                continue
+            }
+            val bytes = runCatching { file.readBytes() }.getOrNull()
+            if (bytes == null || bytes.isEmpty()) {
+                skipped += attachment.name
+                continue
+            }
+            total += size
+            sent += ChatAttachment(
+                kind = AttachmentKindRef.IMAGE,
+                mimeType = attachment.mimeType.ifBlank { "image/jpeg" },
+                base64 = Base64Codec.encode(bytes),
+                fileName = attachment.name,
+            )
+        }
+        return InlineAttachmentPlan(sent, skipped)
+    }
 
     // -----------------------------------------------------------------------
     //  主循环
@@ -426,6 +525,33 @@ class HarnessRunner(
                     ChatTurn(m.role, m.text.orEmpty())
                 } else {
                     null
+                }
+            }.toMutableList()
+
+            // 本次消息的附件**挂在最后一条用户轮上**（它就是当前这条）。
+            // 历史里更早的图片暂不重放（它们仍在桌面附件库；手机本地路径只保证当前这次），
+            // 但一张都不能静默丢：超出预算 / 文件不在了会拼成一句"没随本次请求发送"。
+            val inlined = inlineAttachments(request, model)
+            if (inlined.attachments.isNotEmpty() || inlined.skipped.isNotEmpty()) {
+                val current = historyTurns.indexOfLast { it.role == "user" }
+                if (current >= 0) {
+                    val turn = historyTurns[current]
+                    // 附件 id 对照：模型要把某张图交给桌面排队提交（i2i / r2i）时，
+                    // 只能从这条说明里拿到 id（它看不到桌面附件库）。没有内联成功也要列 ——
+                    // 图在桌面上仍然可用，只是这一轮模型自己看不见它。
+                    val ids = request.attachments
+                        .filter { it.id.isNotBlank() }
+                        .joinToString("；") { "${it.name}=id:${it.id}" }
+                    val idNote = if (ids.isEmpty()) "" else "（本消息附件：$ids）"
+                    val skippedNote = InlineBudget.skippedNote(inlined.skipped)
+                    val extra = listOf(idNote, skippedNote).filter { it.isNotEmpty() }
+                    val content = (listOf(turn.content) + extra)
+                        .filter { it.isNotBlank() }
+                        .joinToString("\n\n")
+                    historyTurns[current] = turn.copy(
+                        content = content,
+                        attachments = inlined.attachments,
+                    )
                 }
             }
 

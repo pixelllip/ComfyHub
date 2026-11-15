@@ -158,6 +158,7 @@
     "promptId": 310, "sourceRef": "file:<sha256>",
     "task": "t2i", "modelFamily": "anima", "positivePrompt": "…",
     "width": 832, "height": 1216,
+    "attachmentIds": ["<图片附件 id>", "…"],
     "overrides": { "6.text": "…" }, "nsfw": false,
     "requestedAt": "2026-09-27T…Z", "requestedBy": "phone-7f3a…"
   } }
@@ -173,6 +174,10 @@
 - **`promptId` / `sourceRef` 与"只说族"互斥地优先**：给了前两者就按精确的那份走，族只用来记账。
 - **`task` 只认七档**（t2i / i2i / edit / inpaint / upscale / video / audio）；`width` / `height`
   只认 64~8192 —— 形状错是**永久性**拒绝（重推一万次也一样）。
+- **`attachmentIds`**（可选，最多 8 张）是参考图附件 id，顺序对应目标工作流里的 `LoadImage`
+  节点。桌面批准后先把每张图投进 ComfyUI 的 `input` 目录，再写 `节点id.image`；工作流里没有
+  `LoadImage` 或数量对不上时回 `REFERENCE_IMAGE_FAILED` / `REFERENCE_IMAGE_COUNT_MISMATCH`
+  并**不提交**（不猜哪张图放哪个槽位）。纯文生图不要带。
 - **默认不改构图分辨率**：`width` / `height` 不给就沿用目标工作流自己的宽高；
   给了才写进那份工作流自己的 `width` / `height` 键（它没有就如实写在回执里）。
 - 走① / ② 那一路时，`capture_runs.source_kind` 记成 `recent` / `recipe`

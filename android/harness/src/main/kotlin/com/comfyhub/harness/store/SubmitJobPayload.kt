@@ -1,7 +1,9 @@
 package com.comfyhub.harness.store
 
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
@@ -67,6 +69,10 @@ object SubmitJobPayload {
     private const val ARG_WIDTH = "width"
     private const val ARG_HEIGHT = "height"
 
+    /** 参考图附件的 id（i2i / r2i 必须带；桌面会投进 ComfyUI input 并写进 LoadImage）。 */
+    private const val ARG_ATTACHMENT_IDS = "attachmentIds"
+    private const val MAX_ATTACHMENT_IDS = 8
+
     /** 宽高的合理区间（与桌面 `submit_queue::parse_payload` 同一条判据）。 */
     private const val MIN_SIZE = 64L
     private const val MAX_SIZE = 8192L
@@ -106,6 +112,10 @@ object SubmitJobPayload {
         val positivePrompt = textOf(args[ARG_POSITIVE_PROMPT]) ?: textOf(args[ARG_PROMPT])
         val width = intOf(args[ARG_WIDTH])
         val height = intOf(args[ARG_HEIGHT])
+        val attachmentIds = stringListOf(args[ARG_ATTACHMENT_IDS])
+        if (attachmentIds.size > MAX_ATTACHMENT_IDS) {
+            return Flattened.Bad("参考图最多 $MAX_ATTACHMENT_IDS 张（收到 ${attachmentIds.size} 张）")
+        }
         for ((key, value) in listOf("width" to width, "height" to height)) {
             if (value != null && (value < MIN_SIZE || value > MAX_SIZE)) {
                 return Flattened.Bad("$key=$value 不合理：要在 $MIN_SIZE~$MAX_SIZE 之间（像素）")
@@ -157,6 +167,9 @@ object SubmitJobPayload {
                 positivePrompt?.let { put(ARG_POSITIVE_PROMPT, it) }
                 width?.let { put(ARG_WIDTH, it) }
                 height?.let { put(ARG_HEIGHT, it) }
+                if (attachmentIds.isNotEmpty()) {
+                    put(ARG_ATTACHMENT_IDS, buildJsonArray { attachmentIds.forEach { add(JsonPrimitive(it)) } })
+                }
                 // 空对象与"没给"等价（桌面 `accept` 里 overrides 空 = 不改任何参数），省掉这个键
                 overrides?.takeIf { it.isNotEmpty() }?.let { put("overrides", it) }
                 // `nsfw` 永远写出来（契约 §4.1 有这个键；缺省 = false，与桌面 `accept` 同义）
@@ -214,6 +227,9 @@ object SubmitJobPayload {
                 textOf(stored[ARG_POSITIVE_PROMPT])?.let { put(ARG_POSITIVE_PROMPT, it) }
                 intOf(stored[ARG_WIDTH])?.let { put(ARG_WIDTH, it) }
                 intOf(stored[ARG_HEIGHT])?.let { put(ARG_HEIGHT, it) }
+                stringListOf(stored[ARG_ATTACHMENT_IDS]).takeIf { it.isNotEmpty() }?.let { ids ->
+                    put(ARG_ATTACHMENT_IDS, buildJsonArray { ids.forEach { add(JsonPrimitive(it)) } })
+                }
                 (stored["overrides"] as? JsonObject)?.takeIf { it.isNotEmpty() }?.let { put("overrides", it) }
                 put("nsfw", boolOf(stored["nsfw"]) ?: false)
                 put("requestedAt", textOf(stored["requestedAt"]) ?: Timestamps.now())
@@ -273,6 +289,14 @@ object SubmitJobPayload {
 
     private fun intOf(value: kotlinx.serialization.json.JsonElement?): Long? =
         textOf(value)?.toLongOrNull()
+
+    /** 字符串数组（模型偶尔把单个 id 写成字符串：宽容成一个元素的数组）。 */
+    private fun stringListOf(value: kotlinx.serialization.json.JsonElement?): List<String> = when (value) {
+        null, is kotlinx.serialization.json.JsonNull -> emptyList()
+        is JsonArray -> value.mapNotNull { textOf(it) }.distinct()
+        is JsonPrimitive -> textOf(value)?.let { listOf(it) } ?: emptyList()
+        else -> emptyList()
+    }
 
     private fun boolOf(value: kotlinx.serialization.json.JsonElement?): Boolean? =
         textOf(value)?.toBooleanStrictOrNull()

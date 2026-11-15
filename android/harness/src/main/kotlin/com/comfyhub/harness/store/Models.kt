@@ -40,6 +40,8 @@ data class MessagePartRecord(
     val text: String?,
     val toolCallId: String?,
     val jsonPayload: String?,
+    /** `type = attachment` 时那张附件在后端的 id（桌面 `/api/ai/attachments/{id}`）。 */
+    val attachmentId: String? = null,
 )
 
 data class RunRecord(
