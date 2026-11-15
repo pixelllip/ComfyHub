@@ -973,7 +973,9 @@ class HarnessStore(private val session: SqlSession) {
     /**
      * 落一行**桌面同步下来的整行**（契约 §2：`upserts` 里给的是完整行，手机直接覆盖本地行）。
      *
-     * ## 三条判据（按顺序）—— 这一节就是"本机删除标记"存在的全部意义
+     * ## 四条判据（按顺序）
+     *
+     * 前三条就是"本机删除标记"存在的全部意义：
      *
      * 1. **这一行自己的主键被标过删**（标记的 `kind` 就是本表名）；
      * 2. **它所属的会话被标过删**（会话删除在本地是级联的，桌面那份还在；只跳过会话行本身
@@ -981,6 +983,10 @@ class HarnessStore(private val session: SqlSession) {
      *    一条 SQL 异常，整个 apply 都得炸）；
      * 3. 子行自己的父行在本机已经没了（`ai_message_parts` / `ai_tool_calls` 靠各自的 id 标记
      *    认出来 —— [deleteConversation] 会把级联删掉的 id 一并记进标记）。
+     *
+     * 第四条是**兜底自检**：前三关都过了、父行却仍然查不到（说明本机镜像与账本已经对不上，
+     * 不是"用户删过"能解释的）→ 回 [MirrorApply.PARENT_MISSING]，由调用方丢镜像重建。
+     * 不这么做的话这里会抛 `FOREIGN KEY constraint failed`（787），而那台手机的同步会**永久**失败。
      *
      * ⚠ **判据不参与 LWW**（这是有意定的，别改成"比 `updated_at`"）：
      * 手机侧的删除**在 wire 上没有任何表示**（R3：上行只有 upsert），所以桌面那份的
@@ -992,7 +998,7 @@ class HarnessStore(private val session: SqlSession) {
      *   `ai_tool_calls` 自己**没有** `conversation_id` 列，而它们的父行可能刚被本批落库、
      *   也可能被标记跳过了 —— 那时本机查不到父行，只能靠调用方把父行上的会话 id 带下来。
      * @return 落库结果（[MirrorApply]）。**未知表**如实回 [MirrorApply.UNKNOWN_TABLE]，
-     *   不抛也不静默当作成功。
+     *   不抛也不静默当作成功；**父行缺失**回 [MirrorApply.PARENT_MISSING]（见判据 ④）。
      */
     fun applyMirrorRow(
         table: String,
@@ -1037,6 +1043,12 @@ class HarnessStore(private val session: SqlSession) {
                 "桌面发来的 $table 行里有本机没有的列：${unknown.sorted()}（schemaVersion 对不上？）",
             )
         }
+        // 判据 ④：父行在本机不存在 ⇒ **不许硬插**（`PRAGMA foreign_keys=ON` 下那是一条
+        // `FOREIGN KEY constraint failed`，整个 apply 当场炸、而且永远补不回来）。
+        // 三条删除标记判据已经放过它了，所以这里真的对不上 = 本机镜像与账本不一致：
+        // 如实回 [MirrorApply.PARENT_MISSING]，由 `SyncPullClient` 决定"丢镜像 + 全量"。
+        val missingParent = missingParentOf(mirror.name, row)
+        if (missingParent != null) return MirrorApply.PARENT_MISSING
         val pk = mirror.pkColumns
         if (pk.any { !row.containsKey(it) }) {
             throw IllegalStateException("$table 的行缺主键列 ${pk.filter { !row.containsKey(it) }}")
@@ -1065,6 +1077,47 @@ class HarnessStore(private val session: SqlSession) {
     /** 这张镜像表实际的列清单（**从 PRAGMA 现查**，不手写第二份 —— 手写的那份一漂移就静默少写一列）。 */
     private fun mirroredColumns(table: String): Set<String> =
         session.query("PRAGMA table_info($table)").map { it.str("name") }.toSet()
+
+    /**
+     * 这一行引用的**父行**在本机有没有；返回人话描述（`prompts(42)`），都在就回 `null`。
+     *
+     * 为什么要在插入**之前**问一次：`PRAGMA foreign_keys=ON`（R1）下，父行不在时那条 INSERT
+     * 会抛 `SQLiteConstraintException: FOREIGN KEY constraint failed (code 787 ...)`，
+     * 而异常里**没有说哪一行**、也没法在调用方区分"该重试"还是"该重建镜像"。
+     * 提前问一句，代价是一条走索引的 SELECT，换来的是"能如实说出缺的是哪张表的哪一行"。
+     *
+     * 表之间的关系就是 [MobileSchema.MIRROR_DDL] 里那些 `REFERENCES`：
+     *  - `prompt_tags` → `prompts` / `tags`
+     *  - `media_assets` → `prompts` / `media_collections`（两个都允许 NULL）
+     *  - `media_tags` → `media_assets` / `tags`
+     *  - `capture_runs` → `prompts`（允许 NULL）
+     *  - `ai_messages` / `ai_runs` → `ai_conversations`
+     *  - `ai_message_parts` → `ai_messages`
+     *  - `ai_tool_calls` → `ai_runs`
+     *
+     * `ai_attachments` 刻意没有父行（桌面 schema 对 `ai_message_parts.attachment_id`
+     * 也没加外键：附件是用户可删的临时对象）。
+     */
+    private fun missingParentOf(table: String, row: Map<String, Any?>): String? {
+        fun check(parentTable: String, id: Any?): String? {
+            if (id == null) return null
+            val found = session.queryOne("SELECT 1 AS x FROM $parentTable WHERE id = ?", listOf(id)) != null
+            return if (found) null else "$parentTable($id)"
+        }
+
+        return when (table) {
+            "prompt_tags" -> check("prompts", row["prompt_id"]) ?: check("tags", row["tag_id"])
+            "media_assets" ->
+                check("prompts", row["prompt_id"]) ?: check("media_collections", row["collection_id"])
+            "media_tags" -> check("media_assets", row["media_id"]) ?: check("tags", row["tag_id"])
+            "capture_runs" -> check("prompts", row["prompt_id"])
+            "ai_messages" -> check(MobileSchema.CONVERSATIONS_TABLE, row["conversation_id"])
+            "ai_message_parts" -> check("ai_messages", row["message_id"])
+            "ai_runs" -> check(MobileSchema.CONVERSATIONS_TABLE, row["conversation_id"])
+            "ai_tool_calls" -> check("ai_runs", row["run_id"])
+            else -> null
+        }
+    }
 
     /**
      * 这一行属于哪个会话（判据 ② 的解析路径）。
@@ -1194,7 +1247,11 @@ class HarnessStore(private val session: SqlSession) {
             )
 
             // ③ 只读投影表：整表清掉（契约 §3.3 明写这几张**由桌面产生**，手机不许创建）
-            for (table in listOf("media_tags", "prompt_tags", "capture_runs", "media_assets", "prompts", "tags")) {
+            //    顺序：先子后父。`media_collections` 曾经**漏在这里**（它是 media_assets 的父表，
+            //    不清就会在手机上留下一批桌面上已经不存在的集合 —— 界面按它折叠出幽灵分组）。
+            for (table in listOf(
+                "media_tags", "prompt_tags", "capture_runs", "media_assets", "media_collections", "prompts", "tags",
+            )) {
                 dropped += session.update("DELETE FROM $table")
             }
 

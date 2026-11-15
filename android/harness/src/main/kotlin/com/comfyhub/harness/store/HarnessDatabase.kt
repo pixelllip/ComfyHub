@@ -72,7 +72,12 @@ class HarnessDatabase private constructor(val session: SqlSession) : AutoCloseab
          * （表由 DDL 建，这里只补列）。
          */
         private val NEW_COLUMNS: Map<String, List<Pair<String, String>>> = mapOf(
-            "prompts" to listOf("negative_mode" to "TEXT NOT NULL DEFAULT 'keep'"),
+            "prompts" to listOf(
+                "negative_mode" to "TEXT NOT NULL DEFAULT 'keep'",
+                // 2026-11-15（桌面 schema 16）：常规预设的 AI 编辑锁。老库补上之后全是 1
+                // （用户已有的预设一律锁定 —— 与桌面 `NEW_COLUMNS` 那句同义）。
+                "locked" to "INTEGER NOT NULL DEFAULT 1",
+            ),
             "media_assets" to listOf(
                 "collection_id" to "INTEGER NULL REFERENCES media_collections(id) ON DELETE SET NULL",
                 "collection_opt_out" to "INTEGER NOT NULL DEFAULT 0",

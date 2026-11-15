@@ -33,7 +33,7 @@ object MobileSchema {
 
     /**
      * 手机侧本地库的结构版本 —— ⚠ **它必须与桌面的 `SCHEMA_VERSION` 同值**
-     * （`server-rs/src/db.rs`，2026-11-09 起是 **15**）。
+     * （`server-rs/src/infra/db.rs`，2026-11-15 起是 **16**）。
      *
      * ## 这个数代表什么（2026-09-27 拍板；理由写在这里，免得两边各说各话）
      *
@@ -56,7 +56,7 @@ object MobileSchema {
      * （`SyncPullClient.MODE_BOOTSTRAP`）。本地库自己的 `PRAGMA user_version` 是同一个数的
      * 记号（`HarnessDatabase.from` 幂等建完表之后写上它）。
      */
-    const val VERSION = 15
+    const val VERSION = 16
 
     /** 镜像表的同步范围与主键形态（`/api/sync` 那三条读端点的 apply 也按它走）。 */
     enum class PkKind { SINGLE, COMPOSITE }
@@ -161,6 +161,8 @@ object MobileSchema {
           -- 2026-11-08：桌面 SCHEMA_VERSION 13 的列（位置照 db/schema.sqlite.sql）
           negative_mode     TEXT    NOT NULL DEFAULT 'keep',
           favorite          INTEGER NOT NULL DEFAULT 0 CHECK (favorite IN (0,1)),
+          -- 2026-11-15：桌面 SCHEMA_VERSION 16 的列（常规预设的 AI 编辑锁，默认锁定）
+          locked            INTEGER NOT NULL DEFAULT 1 CHECK (locked IN (0,1)),
           source            TEXT    NULL DEFAULT 'Manual',
           source_ref        TEXT    NULL,
           workflow_json     TEXT    NULL,

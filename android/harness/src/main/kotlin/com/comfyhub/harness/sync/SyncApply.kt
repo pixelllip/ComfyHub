@@ -63,19 +63,38 @@ class SyncApply(private val store: HarnessStore) {
         var written = 0
         var skippedDeleted = 0
         var skippedUnknown = 0
+        var parentMissing = 0
         rows.forEach { row ->
             when (applyRow(table, row)) {
                 MirrorApply.WRITTEN -> written++
                 MirrorApply.SKIPPED_DELETED -> skippedDeleted++
                 MirrorApply.UNKNOWN_TABLE -> skippedUnknown++
+                MirrorApply.PARENT_MISSING -> parentMissing++
             }
         }
-        return ApplyOutcome(written = written, skippedDeleted = skippedDeleted, skippedUnknown = skippedUnknown)
+        return ApplyOutcome(
+            written = written,
+            skippedDeleted = skippedDeleted,
+            skippedUnknown = skippedUnknown,
+            parentMissing = parentMissing,
+        )
     }
 
     /**
      * `/api/sync/changes` 的一批：`upserts` 按 [MobileSchema.MIRROR_TABLES] 的顺序落
      * （父表在前 —— 乱序会让子行先到、当场撞外键），`deletes` 再逐表删。
+     *
+     * ## ⚠ "先写后删"能成立的前提：同一个键在一个窗口里只出现一次
+     *
+     * 响应里 `upserts` / `deletes` 分两组、组内**没有 seq**，所以手机没法按账本顺序回放，
+     * 只能"先把该写的都写进去，再把该删的删掉"。这对**互不相干**的行没问题（最终状态一样），
+     * 但同一行要是既出现在 `upserts` 又出现在 `deletes` 里，手机就只能二选一 —— 而
+     * "删了又重建"的行被删掉之后，它的**子行**（消息 / 块 / Run）下一批过来就撞
+     * `FOREIGN KEY constraint failed`（787），那台手机的同步永久失败（2026-11-15 真机事故）。
+     *
+     * 所以桌面从 2026-11-15 起**只发窗口内最后一次操作**（`server-rs/src/mobile/sync.rs` 的
+     * `changes_on`，契约 §2）。手机这边还有一道兜底：父行真的不在时不再硬插，
+     * 而是回 [MirrorApply.PARENT_MISSING] 让 [SyncPullClient] 丢镜像重建。
      *
      * ## 下行的 delete 是**真删**，与上行的"不许发明 delete"不冲突
      *
@@ -93,6 +112,7 @@ class SyncApply(private val store: HarnessStore) {
         var written = 0
         var skippedDeleted = 0
         var skippedUnknown = 0
+        var parentMissing = 0
         var deleted = 0
 
         // 顺序：按镜像表清单走（父表在前），而不是按 JSON 对象里的键序（那是随机的）
@@ -102,6 +122,7 @@ class SyncApply(private val store: HarnessStore) {
                     MirrorApply.WRITTEN -> written++
                     MirrorApply.SKIPPED_DELETED -> skippedDeleted++
                     MirrorApply.UNKNOWN_TABLE -> skippedUnknown++
+                    MirrorApply.PARENT_MISSING -> parentMissing++
                 }
             }
         }
@@ -120,6 +141,7 @@ class SyncApply(private val store: HarnessStore) {
             deleted = deleted,
             skippedDeleted = skippedDeleted,
             skippedUnknown = skippedUnknown,
+            parentMissing = parentMissing,
         )
     }
 
@@ -171,6 +193,13 @@ data class ApplyOutcome(
     val skippedDeleted: Int = 0,
     /** 不认识的表 / 列型（桌面比我们新）而跳过的行数。 */
     val skippedUnknown: Int = 0,
+    /**
+     * 父行在本机不存在、因而**没落库**的行数（[MirrorApply.PARENT_MISSING]）。
+     *
+     * 它不是"正常的跳过"：说明本机镜像与账本对不上了。`SyncPullClient` 见到非零就
+     * **丢弃镜像 + 走全量**（否则那台手机的同步会永久失败，见 [MirrorApply.PARENT_MISSING]）。
+     */
+    val parentMissing: Int = 0,
 )
 
 // ---------------------------------------------------------------------------

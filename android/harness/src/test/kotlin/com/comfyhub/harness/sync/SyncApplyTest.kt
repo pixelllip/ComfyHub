@@ -254,10 +254,48 @@ class SyncApplyTest {
         assertEquals("留着的会话的消息也照常落", 1, store.listMessages("c-keep").size)
     }
 
+    /**
+     * ★ **父行不在本机时不许硬插**（2026-11-15 真机 787 的兜底）。
+     *
+     * 真机现场：桌面账本里同一个会话出现过 `upsert → delete → upsert`，旧版桌面把三条都发进
+     * 同一个窗口；手机只能先写后删，于是那个会话在镜像里**消失**了。紧接着它的消息同步下来，
+     * `ai_messages.conversation_id` 的外键当场抛
+     * `SQLiteConstraintException: FOREIGN KEY constraint failed (code 787)` —— 而且那行父行
+     * **永远不会再发一遍**，这台手机的同步就永久失败了。
+     *
+     * 现在的纪律：三道删除标记判据都放过它、父行却还是查不到 ⇒ 回
+     * [MirrorApply.PARENT_MISSING]（**不抛**），由 `SyncPullClient` 丢镜像重建。
+     */
+    @Test
+    fun `父行不在本机：回 PARENT_MISSING，不抛外键异常`() {
+        val outcome = SyncApply(store).applyChanges(
+            upserts = mapOf("ai_messages" to listOf(messageRow("m-orphan", "c-missing", 1))),
+        )
+        assertEquals(0, outcome.written)
+        assertEquals("缺父行要如实计数（不抛、不硬插）", 1, outcome.parentMissing)
+        assertNull("这一行不许落库", store.getMessage("m-orphan"))
+
+        assertEquals(
+            MirrorApply.PARENT_MISSING,
+            SyncApply(store).applyRow("ai_messages", messageRow("m-orphan-2", "c-missing", 1)),
+        )
+    }
+
+    /** `media_assets.collection_id` 的父行（集合）也一样：**不存在的集合**不许硬插（也是 787）。 */
+    @Test
+    fun `collection_id 指向不存在的集合：回 PARENT_MISSING`() {
+        val row = obj(
+            """{"id":7,"kind":"IMAGE","title":"","original_name":"a.png","stored_name":"a.png",
+                "mime_type":"image/png","size_bytes":1,"collection_id":999,
+                "created_at":"2026-09-27T00:00:00.000Z","updated_at":"2026-09-27T00:00:00.000Z"}""",
+        )
+        assertEquals(MirrorApply.PARENT_MISSING, SyncApply(store).applyRow("media_assets", row))
+        assertEquals(0L, db.session.queryOne("SELECT COUNT(*) AS c FROM media_assets")!!.long("c"))
+    }
+
     /** 不认识的表 / 列：如实计数（**不抛、也不假装落库**）—— 桌面比我们新时不该整页作废。 */
     @Test
-    fun `不认识的表如实计入 skippedUnknown`() {
-        val outcome = SyncApply(store).applyChanges(
+    fun `不认识的表如实计入 skippedUnknown`() {        val outcome = SyncApply(store).applyChanges(
             upserts = mapOf("ai_something_new" to listOf(obj("""{"id":"x"}"""))),
             deletes = mapOf("ai_something_new" to listOf(Json.parseToJsonElement("\"x\""))),
         )
