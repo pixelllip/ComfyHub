@@ -495,9 +495,9 @@ class _AiHomePageState extends State<AiHomePage> {
     if (wide) {
       // 三栏之间**不画分隔线**：层次由底色差表达，中间的消息区保持 `surface`。
       //
-      // 两栏**不是同一档底色**：会话列表用 `sidebar` 角色、右侧状态栏用 `navigation`
-      // 角色；右侧栏里的卡片走 `raised`（[panelCardDecoration]），深色 High、
-      // 浅色白 + 描边。四块各有各的底色，不会糊成一片。
+      // 会话列表与右侧栏都是"离正文 1 步"的并列面板（`sidebar` / `navigation`，
+      // 两套主题同一档：浅色更深、深色更亮）；右侧栏里的卡片再走 `raised`
+      // （[panelCardDecoration]：深色 High、浅色白 + 描边）。
       final scheme = Theme.of(context).colorScheme;
       final conversationPaneColor = AppSurfaces.sidebar(scheme);
       final contextPaneColor = AppSurfaces.navigation(scheme);

@@ -54,10 +54,13 @@ void main() {
   });
 
   // 浅色模式"看起来闷"的那类回归（2026-11-15 用户报"浅色观感不舒服"）：
-  // 深色主题里"抬起来"= 比页面亮一档（surfaceContainerHigh），浅色主题照搬这条
-  // 会得到一块**比页面深的灰** —— 大卡片、侧栏、对话框全变灰块。
-  // 规则：浅色向白走（surfaceContainerLowest）+ 一像素描边；深色保持原样。
-  test('浅色主题：卡片/对话框是白底 + 描边，侧栏不再用 High 那层灰；深色保持不变', () {
+  // 以前"抬起"固定取 `surfaceContainerHigh`，浅色下得到一块**比页面深的灰** ——
+  // 大卡片、侧栏、对话框全变灰块。规则改成按角色走：浅色抬起取白
+  // （`surfaceContainerLowest`）+ 一像素描边。
+  //
+  // 2026-11-16 起深色也按同一套角色走：侧栏与浅色一样只离正文 1 步（Low），
+  // 不再单独取 High（那会让"并列面板"在深色里多走一步）。
+  test('浅色主题：卡片/对话框是白底 + 描边；两套主题的角色步数一致', () {
     final light = AppTheme.build(Brightness.light);
     final dark = AppTheme.build(Brightness.dark);
 
@@ -69,11 +72,7 @@ void main() {
     final lightCardSide =
         (light.cardTheme.shape! as RoundedRectangleBorder).side;
     expect(lightCardSide.color, light.colorScheme.outlineVariant);
-    expect(
-      lightCardSide.width,
-      1,
-      reason: '白卡压在白底上，边界只剩这条线',
-    );
+    expect(lightCardSide.width, 1, reason: '白卡压在白底上，边界只剩这条线');
     expect(
       light.dialogTheme.backgroundColor,
       light.colorScheme.surfaceContainerLowest,
@@ -84,7 +83,8 @@ void main() {
       reason: '侧栏也别再压一层灰',
     );
 
-    // 深色主题一个字都不许动（用户明确说深色观感合适）
+    // 深色：同一套角色、同样的步数 —— 抬起仍是最远的卡片档，描边交给对比度
+    // （High 对页面约 1.30，不需要线），侧栏与浅色一样只离正文 1 步。
     expect(dark.cardTheme.color, dark.colorScheme.surfaceContainerHigh);
     expect(
       (dark.cardTheme.shape! as RoundedRectangleBorder).side,
@@ -97,7 +97,8 @@ void main() {
     );
     expect(
       AppSurfaces.sidebar(dark.colorScheme),
-      dark.colorScheme.surfaceContainerHigh,
+      dark.colorScheme.surfaceContainerLow,
+      reason: '侧栏的"步数"两套主题必须一致：都是离正文 1 步',
     );
   });
 

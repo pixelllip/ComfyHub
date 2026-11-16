@@ -286,8 +286,8 @@ void main() {
   // 分类项竖排、同一列宽，选中项只有一个。
   //
   // ⚠ 断言写的是**角色**（`AppSurfaces.sidebar`）而不是某个 `surfaceContainerX`：
-  // 2026-11-15 起"抬起"在浅色主题里方向相反（浅色向白走，深色向上亮一档），
-  // 钉死 High 会把那条规则又按回深色那一套。
+  // 2026-11-16 起两套主题按"离正文的步数"对齐（侧栏都只 1 步），
+  // 钉死某个令牌会把角色规则又按回某一种明暗方向。
   testWidgets('桌面设置：分类栏与正文分属两档底色，分类项竖排且只选中一个', (tester) async {
     tester.view.physicalSize = const Size(1700, 1200);
     tester.view.devicePixelRatio = 1.0;

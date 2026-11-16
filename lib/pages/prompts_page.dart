@@ -231,8 +231,8 @@ class PromptsPageState extends State<PromptsPage>
             CollapsingPageTitle(title: '预设库', progress: _titleProgress),
           // 详情（列表）**上面**的一条导航：常规预设 / 角色卡 / 画风卡同级
           //
-          // 页签与下面的筛选栏同属"操作带"，用同一档底色；列表回到正文的
-          // `surface`，卡片再高一档 —— 三层不画分隔线也分得开。
+          // 页签与下面的筛选栏同属"操作带"，用同一档底色（band）；列表回到正文的
+          // `surface`，卡片再走 `raised` —— 三层不画分隔线也分得开。
           Material(
             color: AppSurfaces.band(Theme.of(context).colorScheme),
             child: TabBar(

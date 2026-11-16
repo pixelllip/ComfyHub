@@ -1,16 +1,20 @@
 // **深浅两套主题的颜色规则**（2026-11-16，把浅色的规则同步到深色时立的防线）。
 //
-// 规则只有一句：**越亮 = 越靠前**。抬起面 / 浮层比它下面的面亮，面板比正文靠后。
-// 深浅不是镜像 —— "深色里抬起 = 变暗"是另一套观感。两套主题的差别只在**余量**：
+// 规则：每个角色只有一个**离正文的步数**，两套主题的步数相同；走的方向由配色
+// 方案自己的容器序列给出（浅色的容器比 surface 深，深色的比它亮）。
 //
-//   * 浅色页面贴顶（surface 接近白），抬起只剩白这一格，对比度约 1.03，
-//     **必须补一条 1px 描边**；
-//   * 深色页面贴底，抬起有四五档可用，对比度约 1.30，**不画线**。
+//   0 步  content   = surface
+//   1 步  navigation / band / sidebar = Low
+//   2 步  fill      = Container
+//   最远  raised    = 浅色 Lowest（白）/ 深色 High
 //
-// 所以这里查的是**关系**（谁比谁亮、差够不够、描边是否由差值算出来），
-// 不是钉死某个 `surfaceContainerX` —— 钉死令牌会把"浅色向白走"的规则又按回深色那套。
+// 这不是"照抄颜色"，也不是"镜像"：同一个角色在两套主题里走同样的步数，只是序列
+// 方向不同。浅色的 raised 是唯一反着走的一档 —— 序列里没有比 surface 更亮的面。
 //
-// ⚠ 页面里也不许再出现裸 `surfaceContainerX` 当角色用（见 docs/ui-conventions.md §10）。
+// 描边由**对比度**决定：浅色白卡对白页约 1.03（补线），深色 High 对页面约 1.30
+// （不画线）。浮层另有一条规则：它可能压在任意面上，两套主题都给线。
+//
+// ⚠ 这里查的是"角色 ↔ 序列档位"和"角色之间的关系"，不是某个绝对颜色值。
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -22,7 +26,41 @@ void main() {
     Brightness.dark: AppTheme.build(Brightness.dark),
   };
 
-  test('抬起面在两套主题里都比页面亮（同一句规则，不是镜像）', () {
+  test('同一角色在两套主题里走同样的步数（方向由配色序列决定）', () {
+    themes.forEach((brightness, theme) {
+      final s = theme.colorScheme;
+      final reason = '[${brightness.name}]';
+      expect(AppSurfaces.content(s), s.surface, reason: '$reason 正文 = surface');
+      for (final role in <String, Color>{
+        'navigation': AppSurfaces.navigation(s),
+        'band': AppSurfaces.band(s),
+        'sidebar': AppSurfaces.sidebar(s),
+      }.entries) {
+        expect(
+          role.value,
+          s.surfaceContainerLow,
+          reason: '$reason ${role.key} 是离正文 1 步',
+        );
+      }
+      expect(
+        AppSurfaces.fill(s),
+        s.surfaceContainer,
+        reason: '$reason fill 是离正文 2 步',
+      );
+    });
+
+    // raised 是最远一步：浅色的序列里没有比 surface 更亮的面，只能取白。
+    expect(
+      AppSurfaces.raised(themes[Brightness.light]!.colorScheme),
+      themes[Brightness.light]!.colorScheme.surfaceContainerLowest,
+    );
+    expect(
+      AppSurfaces.raised(themes[Brightness.dark]!.colorScheme),
+      themes[Brightness.dark]!.colorScheme.surfaceContainerHigh,
+    );
+  });
+
+  test('抬起面在两套主题里都比页面亮（"抬起来"这个方向不变）', () {
     themes.forEach((brightness, theme) {
       final scheme = theme.colorScheme;
       final raised = AppSurfaces.raised(scheme);
@@ -31,6 +69,20 @@ void main() {
         raised.computeLuminance(),
         greaterThan(content.computeLuminance()),
         reason: '[${brightness.name}] 抬起面必须比页面亮 —— 这才是"浮起来"',
+      );
+    });
+  });
+
+  test('凹槽比并列面板离正文更远（2 步 > 1 步）', () {
+    themes.forEach((brightness, theme) {
+      final s = theme.colorScheme;
+      final content = AppSurfaces.content(s);
+      final fillGap = AppSurfaces.contrastRatio(AppSurfaces.fill(s), content);
+      final bandGap = AppSurfaces.contrastRatio(AppSurfaces.band(s), content);
+      expect(
+        fillGap,
+        greaterThan(bandGap),
+        reason: '[${brightness.name}] fill 应比 band 更远离正文（$fillGap 对 $bandGap）',
       );
     });
   });

@@ -165,18 +165,28 @@ class AppShapes extends ThemeExtension<AppShapes> {
 ///
 /// ## 一条规则，两套主题
 ///
-/// 判据只有一句：**越亮 = 越靠前**。抬起面、浮层比它下面的面亮；面板比正文更靠后。
-/// 这条规则在深浅两套主题里是**同一句，不是镜像** —— "镜像"会变成"深色里抬起 = 变暗"，
-/// 那是另一套观感，不是同一套。
+/// 每个角色只有一个**离正文的步数**，两套主题的步数**相同**；走的方向由配色方案
+/// 自己的容器序列给出（浅色的 `surfaceContainer*` 比 `surface` 深，深色的比它亮）。
+/// 所以这不是"照抄颜色"，也不是"镜像"：同一个角色在两套主题里都走同样的步数。
 ///
-/// 两套主题的差别只在**余量**（这才是 [raisedBorder] 存在的理由）：
-///   * 浅色页面已经贴顶（`surface` 接近白，往上只剩 `surfaceContainerLowest` 一格），
-///     抬起面与页面只差约 1.03 的对比度，**必须补一条 1px 描边**才看得出边界；
-///   * 深色页面贴底，往上还有几档可走，抬起面与页面的对比度约 1.30，**不需要描边**
-///     （描边会把卡片画成表格）。
+/// | 角色 | 步数 | 浅色 | 深色 |
+/// | --- | --- | --- | --- |
+/// | [navigation] / [band] / [sidebar] | 1 步 | `Low` | `Low` |
+/// | [fill] | 2 步 | `Container` | `Container` |
+/// | [raised] | 最远一步 | `Lowest`（白） | `High`（卡片档） |
+/// | [content] | 0 | `surface` | `surface` |
 ///
-/// 所以"要不要描边"是**算出来的**（[needsBoundary]），不是按 `brightness` 写死的；
-/// 以后加新角色也照这个顺序判断：它压在什么面上 → 差够不够 → 不够才补线。
+/// 浅色的 [raised] 是唯一"反着走"的一档：容器序列里没有比 `surface` 更亮的面，
+/// 只有白（`surfaceContainerLowest`）。这也是它这一档只比页面亮约 1.03 的原因。
+///
+/// ## 描边由对比度决定，不由明暗决定
+///
+/// 浅色白卡对白页只差约 1.03，**必须补一条 1px 描边**；深色 `High` 对页面约 1.30，
+/// **不画线**（描边会把卡片画成表格）。判断在 [raisedBorder] 里按
+/// [needsBoundary] 算，不要写 `brightness == light`。
+///
+/// 浮层（菜单 / 下拉 / 右键菜单）是另一条规则：它可能正好压在另一张同色卡片上，
+/// **两套主题都给一条线**（[floatingBorder]）。
 ///
 /// ## 角色（页面里一律从这里取，不要再写裸 `surfaceContainerX`）
 ///
@@ -192,24 +202,22 @@ class AppShapes extends ThemeExtension<AppShapes> {
 class AppSurfaces {
   AppSurfaces._();
 
-  /// 一级导航所在的整条（左侧 `NavigationRail` / 手机底部导航）。
+  /// 一级导航所在的整条（左侧 `NavigationRail` / 手机底部导航）。离正文 1 步。
   static Color navigation(ColorScheme scheme) => scheme.surfaceContainerLow;
 
-  /// 正文顶部的工具条（搜索、页签、筛选条件）。
+  /// 正文顶部的工具条（搜索、页签、筛选条件）。离正文 1 步，与导航同档。
   static Color band(ColorScheme scheme) => scheme.surfaceContainerLow;
 
-  /// 与正文并排的二级面板（会话列表、设置分类、集合详情）。
+  /// 与正文并排的二级面板（会话列表、设置分类、集合详情）。离正文 1 步。
   ///
-  /// 深色比正文亮一档；浅色用很淡的一层（`surfaceContainerLow`），
-  /// 不用 `surfaceContainerHigh` 那层灰 —— 大面积深灰在浅色里会发闷。
-  static Color sidebar(ColorScheme scheme) =>
-      scheme.brightness == Brightness.light
-      ? scheme.surfaceContainerLow
-      : scheme.surfaceContainerHigh;
+  /// 两套主题都取 `Low`：这一步在浅色里比页面深（96 对 98），在深色里比页面亮
+  /// （10 对 6）。以前深色单独取 `High`，等于同一个"并列面板"在深色里多走了两步、
+  /// 观感比正文更靠前，与浅色不是同一套规则。
+  static Color sidebar(ColorScheme scheme) => scheme.surfaceContainerLow;
 
   /// 浮在页面上的面：卡片 / 对话框 / 菜单 / 底部面板 / 搜索条 / 横幅。
   ///
-  /// 深色：比页面亮一档，自然像"抬起来"。
+  /// 深色：`High`（M3 的卡片档），比页面亮，自然像"抬起来"。
   /// 浅色：**不能再往上取**（`surfaceContainerHigh` 是更深的灰），改取最亮一档（白），
   /// 边界交给 [raisedBorder] 那一条一像素的线。
   static Color raised(ColorScheme scheme) =>
@@ -217,18 +225,15 @@ class AppSurfaces {
       ? scheme.surfaceContainerLowest
       : scheme.surfaceContainerHigh;
 
-  /// 嵌在面里的那一层底：输入框、分组容器、代码块、元信息小格。
+  /// 嵌在面里的那一层底：输入框、分组容器、代码块、元信息小格。离正文 2 步。
   ///
-  /// 两套主题都只和承载它的 [raised] 面差**一格**，但方向不同：
-  ///   * 浅色取 `surfaceContainer`（比白卡深 6 tone，读作凹槽）；
-  ///   * 深色取 `surfaceContainerHighest`（比卡片 High 亮 5 tone）。
+  /// 两套主题都取 `Container`，与 [raised] 相差 5~6 个 tone：
+  ///   * 浅色：`Container`(94) 比白卡(100) 深，读作凹槽；
+  ///   * 深色：`Container`(12) 比卡片(17) 暗，同样读作凹槽。
   ///
-  /// ⚠ 深色这一档是 M3 filled 输入框的既定做法，深色下读作"焦点区"而不是凸起，
-  /// 所以保留。**但不要再用 `Highest.withValues(alpha: 0.3~0.6)` 自己去叠**：
-  /// 叠出来的值在浅色白卡上只差 2~5 tone，边界直接消失（2026-11-16 审计）。
-  static Color fill(ColorScheme scheme) => scheme.brightness == Brightness.light
-      ? scheme.surfaceContainer
-      : scheme.surfaceContainerHighest;
+  /// ⚠ 不要再用 `Highest.withValues(alpha: 0.3~0.6)` 自己去叠：叠出来的值在浅色
+  /// 白卡上只差 2~5 tone，边界直接消失（2026-11-16 审计）。
+  static Color fill(ColorScheme scheme) => scheme.surfaceContainer;
 
   /// [raised] 的描边：**算出来的**，不是"浅色才有"。
   ///

@@ -109,9 +109,16 @@ App 文案本来就是中文，但文本框选择菜单、返回按钮 tooltip �
 
 ## 10. 分区底色（2026-11-14 建立，2026-11-16 补齐深浅规则）
 
-**层次用底色明度表达，不画分隔线、不用 elevation**。规则只有一句：**越亮 = 越靠前**。抬起面 / 浮层比它下面的面亮；面板比正文靠后。深浅两套主题是**同一条规则**，不是镜像 —— "深色里抬起 = 变暗"会得到另一套观感。
+**层次用底色明度表达，不画分隔线、不用 elevation**。每个角色只有一个**离正文的步数**，两套主题的步数**相同**；走的方向由配色方案自己的容器序列给出（浅色的 `surfaceContainer*` 比 `surface` 深，深色的比它亮）。这不是"照抄颜色"，也不是"镜像"：同一个角色在两套主题里走同样的步数。
 
-两套主题的差别只在**余量**：浅色页面已经贴顶（`surface` 接近白），抬起只剩白这一格，与页面只差约 1.03 的对比度，**必须补一条 1px 描边**；深色页面贴底，抬起有四五档可用（约 1.30），**不画线**（描边会把卡片画成表格）。所以"要不要描边"是**按对比度算出来的**（`AppSurfaces.raisedBorder` / `needsBoundary`），不是按 `brightness` 写死的。
+| 角色 | 步数 | 浅色 | 深色 |
+| --- | --- | --- | --- |
+| `navigation` / `band` / `sidebar` | 1 步 | `Low` | `Low` |
+| `fill` | 2 步 | `Container` | `Container` |
+| `raised` | 最远一步 | `Lowest`（白） | `High`（卡片档） |
+| `content` | 0 | `surface` | `surface` |
+
+浅色的 `raised` 是唯一反着走的一档：容器序列里没有比 `surface` 更亮的面，只有白，所以它只比页面亮约 1.03 —— **必须补一条 1px 描边**；深色 `High` 对页面约 1.30，**不画线**（描边会把卡片画成表格）。所以"要不要描边"是**按对比度算出来的**（`AppSurfaces.raisedBorder` / `needsBoundary`），不是按 `brightness` 写死的。
 
 - 角色只在 `lib/core/theme.dart` 的 `AppSurfaces` 里定义，页面不要再各写 `surfaceContainerX`：
   - `navigation` —— 一级导航（`HomeShell` 侧边栏 / 手机底部导航）；
@@ -126,4 +133,4 @@ App 文案本来就是中文，但文本框选择菜单、返回按钮 tooltip �
 - **桌面设置**（`SettingsDesktopShell`）：左侧 264 宽的分类栏只有大项主标题（图标 + 一行字，没有副标题），用 `sidebar` 档；右侧正文 `content` 档。分类项高 44，比右侧 56 的 AppBar 矮一档；左栏顶部的「设置」直接复用 `appBarTheme.titleTextStyle`，与右侧页标题同字号。点分类只换右边；**设置搜索页也 push 进当前分类的右侧 Navigator**，不盖住分类栏，搜索结果同样只替换右边。次级页由右侧自己的 `Navigator` 承接。右侧正文按**自己这一格的宽度**排版（`MediaQuery` 改成 pane 宽度），窗口 900 宽时正文按窄版排，不硬撑宽版。
 - **NSFW 与产物缓存归「偏好」**：概览只回答"库里有什么"（库统计、导出），内容策略不在概览里摊开。
 - **画廊 / 预设 / 标签**的搜索 + 筛选条是 `band` 档；列表与网格回到 `content` 档；卡片 / 集合面板用 `raised`。`PageBar` 本来就是 `band`，不要再改。
-- 回归：`test/theme_surfaces_test.dart`（两套主题的角色关系、描边按对比度算、菜单 / 底部面板 / 输入框都走同一角色）、`test/settings_layout_test.dart`（分类栏与正文两档底色、900 宽逐项不溢出）、`test/settings_desktop_shell_test.dart`（次级页留在右侧、切分类保留各自路由栈）。
+- 回归：`test/theme_surfaces_test.dart`（角色 ↔ 步数、凹槽比面板更远、描边按对比度算、菜单 / 底部面板 / 输入框都走同一角色）、`test/settings_layout_test.dart`（分类栏与正文两档底色、900 宽逐项不溢出）、`test/settings_desktop_shell_test.dart`（次级页留在右侧、切分类保留各自路由栈）。
