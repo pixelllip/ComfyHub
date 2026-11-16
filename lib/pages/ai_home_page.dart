@@ -495,12 +495,13 @@ class _AiHomePageState extends State<AiHomePage> {
     if (wide) {
       // 三栏之间**不画分隔线**：层次由底色差表达，中间的消息区保持 `surface`。
       //
-      // 会话列表与右侧栏都是"离正文 1 步"的并列面板（`sidebar` / `navigation`，
-      // 两套主题同一档：浅色更深、深色更亮）；右侧栏里的卡片再走 `raised`
-      // （[panelCardDecoration]：深色 High、浅色白 + 描边）。
+      // 会话列表与右侧栏都是"离正文 1 步"的并列面板，走同一个 `sidebar` 角色；
+      // 右侧栏里的卡片再走 `raised`（[panelCardDecoration]：深色 High、浅色白 + 描边）。
+      // `navigation` 是壳层（窗口最外圈的导航栏），不拿来当栏底 —— 它永远比正文暗，
+      // 用在这里会让右侧栏平白比左侧栏深一截。
       final scheme = Theme.of(context).colorScheme;
       final conversationPaneColor = AppSurfaces.sidebar(scheme);
-      final contextPaneColor = AppSurfaces.navigation(scheme);
+      final contextPaneColor = AppSurfaces.sidebar(scheme);
       return Scaffold(
         body: LayoutBuilder(
           builder: (context, constraints) {

@@ -163,18 +163,26 @@ class AppShapes extends ThemeExtension<AppShapes> {
 /// 层次**只用底色明度表达**：不画分隔线、不用 elevation（阴影是每帧都要重绘的一笔，
 /// 而卡片 / 缩略图在画廊、预设、标签页里是几十上百份叠在一起）。
 ///
-/// ## 一条规则，两套主题
+/// ## 规则，两套主题
 ///
-/// 每个角色只有一个**离正文的步数**，两套主题的步数**相同**；走的方向由配色方案
+/// 面上的角色只有一个**离正文的步数**，两套主题的步数**相同**；走的方向由配色方案
 /// 自己的容器序列给出（浅色的 `surfaceContainer*` 比 `surface` 深，深色的比它亮）。
 /// 所以这不是"照抄颜色"，也不是"镜像"：同一个角色在两套主题里都走同样的步数。
 ///
-/// | 角色 | 步数 | 浅色 | 深色 |
+/// 唯一的例外是 [navigation]：它是壳层，**永远比正文暗**（见下）。
+///
+/// | 角色 | 离正文 | 浅色 | 深色 |
 /// | --- | --- | --- | --- |
-/// | [navigation] / [band] / [sidebar] | 1 步 | `Low` | `Low` |
+/// | [navigation] | 后面一档（永远更暗） | `Low` | `Lowest` |
+/// | [band] / [sidebar] | 1 步 | `Low` | `Low` |
 /// | [fill] | 2 步 | `Container` | `Container` |
-/// | [raised] | 最远一步 | `Lowest`（白） | `High`（卡片档） |
+/// | [raised] | 最远一步（永远更亮） | `Lowest`（白） | `High`（卡片档） |
 /// | [content] | 0 | `surface` | `surface` |
+///
+/// [navigation] 单独一条：它是**壳层**（窗口最外圈的导航栏），在观感上要退到正文
+/// 后面，所以不跟着容器序列走，永远取比正文更暗的一档。深色里比 `surface` 更暗的
+/// 容器只有 `surfaceContainerLowest`（4 对 6），这是 M3 给的余量上限 —— 想再暗就
+/// 只能是纯黑，和正文的差异也只会从 1.04 走到 1.13，不值得为它离开配色方案。
 ///
 /// 浅色的 [raised] 是唯一"反着走"的一档：容器序列里没有比 `surface` 更亮的面，
 /// 只有白（`surfaceContainerLowest`）。这也是它这一档只比页面亮约 1.03 的原因。
@@ -202,10 +210,16 @@ class AppShapes extends ThemeExtension<AppShapes> {
 class AppSurfaces {
   AppSurfaces._();
 
-  /// 一级导航所在的整条（左侧 `NavigationRail` / 手机底部导航）。离正文 1 步。
-  static Color navigation(ColorScheme scheme) => scheme.surfaceContainerLow;
+  /// 一级导航所在的整条（左侧 `NavigationRail` / 手机底部导航）。
+  ///
+  /// 壳层，**永远比正文暗一档**：浅色取 `Low`(96)，深色取 `Lowest`(4)。
+  /// 深色里它与会话列表 / 右侧面板（`Low`，10）差 6 个 tone，两块不会连成一片。
+  static Color navigation(ColorScheme scheme) =>
+      scheme.brightness == Brightness.light
+      ? scheme.surfaceContainerLow
+      : scheme.surfaceContainerLowest;
 
-  /// 正文顶部的工具条（搜索、页签、筛选条件）。离正文 1 步，与导航同档。
+  /// 正文顶部的工具条（搜索、页签、筛选条件）。离正文 1 步，与侧栏同档。
   static Color band(ColorScheme scheme) => scheme.surfaceContainerLow;
 
   /// 与正文并排的二级面板（会话列表、设置分类、集合详情）。离正文 1 步。

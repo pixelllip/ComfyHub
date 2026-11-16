@@ -1,15 +1,16 @@
 // **深浅两套主题的颜色规则**（2026-11-16，把浅色的规则同步到深色时立的防线）。
 //
-// 规则：每个角色只有一个**离正文的步数**，两套主题的步数相同；走的方向由配色
-// 方案自己的容器序列给出（浅色的容器比 surface 深，深色的比它亮）。
+// 规则分两层：
 //
-//   0 步  content   = surface
-//   1 步  navigation / band / sidebar = Low
-//   2 步  fill      = Container
-//   最远  raised    = 浅色 Lowest（白）/ 深色 High
+// ① **壳层永远在正文后面**：navigation 比正文暗（浅色 Low / 深色 Lowest）。
+//    它是窗口最外圈的导航栏，要"退到后面"，不跟容器序列走。
+// ② **面上的角色按"离正文的步数"**，两套主题步数相同，方向由配色序列给出：
+//      0 步  content = surface
+//      1 步  band / sidebar = Low
+//      2 步  fill = Container
+//      最远  raised = 浅色 Lowest（白）/ 深色 High
 //
-// 这不是"照抄颜色"，也不是"镜像"：同一个角色在两套主题里走同样的步数，只是序列
-// 方向不同。浅色的 raised 是唯一反着走的一档 —— 序列里没有比 surface 更亮的面。
+// 浅色的 raised 是唯一反着走的一档 —— 序列里没有比 surface 更亮的面。
 //
 // 描边由**对比度**决定：浅色白卡对白页约 1.03（补线），深色 High 对页面约 1.30
 // （不画线）。浮层另有一条规则：它可能压在任意面上，两套主题都给线。
@@ -26,13 +27,32 @@ void main() {
     Brightness.dark: AppTheme.build(Brightness.dark),
   };
 
+  test('壳层（导航栏）永远比正文暗 —— 深色里也不会浮到正文前面', () {
+    themes.forEach((brightness, theme) {
+      final s = theme.colorScheme;
+      expect(
+        AppSurfaces.navigation(s).computeLuminance(),
+        lessThan(AppSurfaces.content(s).computeLuminance()),
+        reason: '[${brightness.name}] 导航栏要退到正文后面，不能比正文亮',
+      );
+    });
+    expect(
+      AppSurfaces.navigation(themes[Brightness.light]!.colorScheme),
+      themes[Brightness.light]!.colorScheme.surfaceContainerLow,
+    );
+    expect(
+      AppSurfaces.navigation(themes[Brightness.dark]!.colorScheme),
+      themes[Brightness.dark]!.colorScheme.surfaceContainerLowest,
+      reason: '深色里唯一比 surface 更暗的容器档就是 Lowest',
+    );
+  });
+
   test('同一角色在两套主题里走同样的步数（方向由配色序列决定）', () {
     themes.forEach((brightness, theme) {
       final s = theme.colorScheme;
       final reason = '[${brightness.name}]';
       expect(AppSurfaces.content(s), s.surface, reason: '$reason 正文 = surface');
       for (final role in <String, Color>{
-        'navigation': AppSurfaces.navigation(s),
         'band': AppSurfaces.band(s),
         'sidebar': AppSurfaces.sidebar(s),
       }.entries) {
