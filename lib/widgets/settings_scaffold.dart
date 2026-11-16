@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../core/theme.dart';
 import 'scroll_linked_title.dart';
 
 /// **设置正文的宽度上限**（逻辑像素）。
@@ -294,7 +295,9 @@ Widget _circleBackButton(ThemeData theme, {VoidCallback? onPressed}) => Center(
   child: BackButton(
     onPressed: onPressed,
     style: IconButton.styleFrom(
-      backgroundColor: theme.colorScheme.surfaceContainerHigh,
+      // 圆钮的底色走 fill 角色（与输入框、搜索入口同一档）：
+      // 以前写 `High`，另一个返回键写 `Highest`，同一个控件两种灰。
+      backgroundColor: AppSurfaces.fill(theme.colorScheme),
       foregroundColor: theme.colorScheme.onSurface,
       minimumSize: const Size(40, 40),
       maximumSize: const Size(40, 40),

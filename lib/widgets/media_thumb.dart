@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../core/api_client.dart';
 import '../core/formatting.dart';
 import '../core/media_cache.dart';
+import '../core/theme.dart';
 import '../models/models.dart';
 import '../state/library_store.dart';
 import 'common.dart';
@@ -62,8 +63,10 @@ class MediaThumb extends StatelessWidget {
             : null);
 
     return Material(
-      // 占位底色走 surface 角色（不用叠 alpha：深色下叠出来会发灰）
-      color: theme.colorScheme.surfaceContainerHighest,
+      // 占位底色走 fill 角色（与输入框、分组块同一档）。
+      // 不再用 `surfaceContainerHighest`：那一档在深色里是"抬起"、在浅色里
+      // 却是整屏最重的一层灰，格子会一块块压在页面上。
+      color: AppSurfaces.fill(theme.colorScheme),
       borderRadius: BorderRadius.circular(12),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
@@ -341,10 +344,12 @@ class MediaThumb extends StatelessWidget {
     }
     return Container(
       decoration: BoxDecoration(
+        // 视频格子的占位底：两端都从 fill 出发，只做很小的明度差，
+        // 不再拿 Highest/High 当"格子底"（浅色下那是两层更深的灰）。
         gradient: LinearGradient(
           colors: [
-            theme.colorScheme.surfaceContainerHighest,
-            theme.colorScheme.surfaceContainerHigh,
+            AppSurfaces.fill(theme.colorScheme),
+            AppSurfaces.fill(theme.colorScheme).withValues(alpha: 0.82),
           ],
         ),
       ),

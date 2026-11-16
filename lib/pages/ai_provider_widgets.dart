@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../core/theme.dart';
 import '../models/ai_models.dart';
 
 /// 一条说明 / 错误：浅色底 + 同色描边。
@@ -38,7 +39,11 @@ class AiCredentialDot extends StatelessWidget {
     final theme = Theme.of(context);
     final color = !status.configured
         ? theme.colorScheme.error
-        : (status.source == 'env' ? theme.colorScheme.outline : Colors.green);
+        : (status.source == 'env'
+              // 凭据来源是"环境变量"时用中性色，否则是"已就绪" → 语义成功色。
+              // 不再写 `Colors.green`：浅色白底上只有约 2.8:1，且与别处 green 不同档。
+              ? theme.colorScheme.outline
+              : AppColors.of(context).success);
     return Tooltip(
       message: status.label,
       child: Icon(Icons.circle, size: 10, color: color),

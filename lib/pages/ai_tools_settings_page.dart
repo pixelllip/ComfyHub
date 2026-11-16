@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../core/ai_api_client.dart';
 import '../core/formatting.dart';
 import '../core/settings_store.dart';
+import '../core/theme.dart';
 import '../models/ai_models.dart';
 import '../widgets/settings_scaffold.dart';
 
@@ -233,7 +234,8 @@ class _AiToolsSettingsPageState extends State<AiToolsSettingsPage> {
                       ? theme.colorScheme.outline
                       : (cred.source == 'env'
                             ? theme.colorScheme.outline
-                            : Colors.green),
+                            // 已配置 = 成功语义，走 AppColors.success
+                            : AppColors.of(context).success),
                 ),
                 const SizedBox(width: 6),
                 Text(

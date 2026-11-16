@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../core/theme.dart';
 import '../models/models.dart';
 import '../widgets/common.dart';
 
@@ -174,9 +175,8 @@ class _PresetRunDialogState extends State<_PresetRunDialog> {
           width: double.infinity,
           padding: const EdgeInsets.all(10),
           decoration: BoxDecoration(
-            color: theme.colorScheme.surfaceContainerHighest.withValues(
-              alpha: 0.4,
-            ),
+            // 提示词预览块：与代码块同一角色（fill），不再叠 40% alpha
+            color: AppSurfaces.fill(theme.colorScheme),
             borderRadius: BorderRadius.circular(8),
           ),
           child: SelectableText(

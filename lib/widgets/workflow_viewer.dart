@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import '../core/theme.dart';
 import 'workflow_blueprint_page.dart';
 
 /// 这份 JSON 是不是「API 格式节点图」。
@@ -369,13 +370,9 @@ class _WorkflowDialogState extends State<_WorkflowDialog> {
             width: double.infinity,
             clipBehavior: Clip.antiAlias,
             decoration: BoxDecoration(
-              color: theme.colorScheme.surfaceContainerHighest.withValues(
-                alpha: 0.5,
-              ),
+              // 源码 / 蓝图文本块：与代码块同一角色（fill），不再叠 50% alpha
+              color: AppSurfaces.fill(theme.colorScheme),
               borderRadius: BorderRadius.circular(10),
-              border: Border.all(
-                color: theme.dividerColor.withValues(alpha: 0.4),
-              ),
             ),
             child: SingleChildScrollView(
               padding: const EdgeInsets.all(12),

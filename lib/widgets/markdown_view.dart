@@ -18,6 +18,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../core/theme.dart';
 import 'markdown.dart';
 
 /// 渲染一段 Markdown。文本为空时返回空盒子（调用方自己决定占位）。
@@ -371,14 +372,11 @@ class _CodeBlockState extends State<_CodeBlock> {
       margin: const EdgeInsets.symmetric(vertical: 6),
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
-        // 0.7 → 0.42：留出透光率，选择高亮即使被画在底色下面也看得见。
-        color: theme.colorScheme.surfaceContainerHighest.withValues(
-          alpha: 0.42,
-        ),
+        // 代码块 = 文本块，走 fill 角色。以前是 `Highest@0.42`：
+        // 浅色下叠在气泡上只差不到 1 tone，块边界直接消失。
+        // 选择高亮由 `SelectionArea` 的 overlay 画在内容之上，实色底不吃掉它。
+        color: AppSurfaces.fill(theme.colorScheme),
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(
-          color: theme.colorScheme.outlineVariant.withValues(alpha: 0.5),
-        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -533,9 +531,8 @@ class _MarkdownTableState extends State<_MarkdownTable> {
       children: [
         TableRow(
           decoration: BoxDecoration(
-            color: theme.colorScheme.surfaceContainerHighest.withValues(
-              alpha: 0.7,
-            ),
+            // 表头行 = 分组/表头，走 fill 角色（不再叠 70% alpha）
+            color: AppSurfaces.fill(theme.colorScheme),
           ),
           children: [
             for (var c = 0; c < widget.alignments.length; c++)

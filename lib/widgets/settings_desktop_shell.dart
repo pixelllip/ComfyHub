@@ -38,9 +38,9 @@ class SettingsNavItem {
 /// 逐工具权限…）只替换右边，左侧分类栏一个字都不动。
 ///
 /// 三层底色由 [AppSurfaces] 统一：
-///   * 分类栏 = `sidebar`（比正文高一档）；
+///   * 分类栏 = `sidebar`（与正文并列的那一层）；
 ///   * 正文 = `content`；
-///   * 正文里的卡片仍用主题的 `surfaceContainerHigh`。
+///   * 正文里的卡片走主题的 `raised`（浅色白 + 描边、深色 High）。
 ///
 /// 每一栏各有一个 `Navigator` 且只在第一次点开时创建，切回来时表单、滚动位置都还在
 /// （与 `HomeShell` 的五页常驻同一个道理）。切分类**不会**清掉另一个分类里的
@@ -255,7 +255,8 @@ class _SettingsDesktopShellState extends State<SettingsDesktopShell> {
             BackButton(
               onPressed: widget.onBack,
               style: IconButton.styleFrom(
-                backgroundColor: scheme.surfaceContainerHighest,
+                // 与右侧 `_circleBackButton` 同一档：fill 角色，不写 Highest
+                backgroundColor: AppSurfaces.fill(scheme),
                 foregroundColor: scheme.onSurface,
                 minimumSize: const Size(40, 40),
                 maximumSize: const Size(40, 40),
@@ -289,7 +290,9 @@ class _SettingsDesktopShellState extends State<SettingsDesktopShell> {
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
       child: Material(
-        color: scheme.surfaceContainerHighest,
+        // 伪装成输入框的搜索入口：与真输入框同一档（fill 角色），
+        // 侧栏本身是 sidebar 档，这里再取 Highest 会比输入框深一档。
+        color: AppSurfaces.fill(scheme),
         shape: const StadiumBorder(),
         clipBehavior: Clip.antiAlias,
         child: InkWell(

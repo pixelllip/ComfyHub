@@ -123,25 +123,34 @@ class _AndroidVideoViewState extends State<AndroidVideoView> {
   Widget build(BuildContext context) {
     final error = _error;
     if (error != null) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.movie_outlined, size: 42, color: Colors.white54),
-              const SizedBox(height: 10),
-              SelectableText(
-                error,
-                textAlign: TextAlign.center,
-                style: const TextStyle(color: Colors.white70),
-              ),
-              const SizedBox(height: 6),
-              const Text(
-                '可以用右上角菜单里的「用系统播放器打开」',
-                style: TextStyle(color: Colors.white38, fontSize: 12),
-              ),
-            ],
+      // 失败态**必须自带黑底**：这段白字以前假定宿主一定铺了黑底，
+      // 在附件预览弹窗里宿主是 surface，浅色主题下就是白字白底。
+      return ColoredBox(
+        color: Colors.black,
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(
+                  Icons.movie_outlined,
+                  size: 42,
+                  color: Colors.white54,
+                ),
+                const SizedBox(height: 10),
+                SelectableText(
+                  error,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.white70),
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  '可以用右上角菜单里的「用系统播放器打开」',
+                  style: TextStyle(color: Colors.white38, fontSize: 12),
+                ),
+              ],
+            ),
           ),
         ),
       );

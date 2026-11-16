@@ -78,18 +78,17 @@ class MenuOption<T> {
 /// 一组菜单项。
 typedef MenuSpec<T> = List<MenuOption<T>>;
 
-/// 菜单面板外观：对齐 M2 的观感（M3 的 `MenuStyle` 默认更扁平）。
-MenuStyle appMenuStyle(ThemeData theme) => MenuStyle(
-  backgroundColor: WidgetStatePropertyAll(
-    theme.menuTheme.style?.backgroundColor?.resolve({}),
-  ),
-  elevation: const WidgetStatePropertyAll(8),
-  shadowColor: WidgetStatePropertyAll(theme.colorScheme.shadow),
-  padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(vertical: 4)),
-  shape: WidgetStatePropertyAll(
-    RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-  ),
-);
+/// 菜单面板外观：**只在主题的 `menuTheme` 上补内边距**。
+///
+/// 底色 / 描边 / 圆角 / elevation 全部由 `lib/core/theme.dart` 的 `_menuStyle` 给，
+/// 这里再写一套就会出现"同一个 App 里两种菜单"（历史上这里写死过 elevation 8、
+/// 8 圆角、以及自己取一次的底色）。
+MenuStyle appMenuStyle(ThemeData theme) {
+  final base = theme.menuTheme.style ?? const MenuStyle();
+  return base.copyWith(
+    padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(vertical: 4)),
+  );
+}
 
 /// [MenuOption] → `MenuAnchor.menuChildren`。
 List<Widget> menuChildrenOf<T>(

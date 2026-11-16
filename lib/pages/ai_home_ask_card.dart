@@ -878,11 +878,10 @@ class _AskFollowUpCardState extends State<_AskFollowUpCard> {
     TextEditingController controller,
   ) {
     return Material(
-      color: theme.colorScheme.surfaceContainerHighest,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(10),
-        side: BorderSide(color: theme.dividerColor),
-      ),
+      // 选项行 / 自答行是"嵌在提问卡里的底"，走 fill 角色（浅色深一档、深色亮一档）；
+      // 序号徽标反过来取页面色，才不会被同色的 fill 吞掉。
+      color: AppSurfaces.fill(theme.colorScheme),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       clipBehavior: Clip.antiAlias,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
@@ -895,7 +894,7 @@ class _AskFollowUpCardState extends State<_AskFollowUpCard> {
               margin: const EdgeInsets.only(top: 6),
               alignment: Alignment.center,
               decoration: BoxDecoration(
-                color: theme.colorScheme.surfaceContainerHighest,
+                color: theme.colorScheme.surface,
                 borderRadius: BorderRadius.circular(6),
               ),
               child: Text(
@@ -977,7 +976,7 @@ class _AskOptionRow extends StatelessWidget {
         // Flutter 会直接抛断言，见 AGENTS.md 第 6 节）
         color: selected
             ? color.withValues(alpha: 0.10)
-            : theme.colorScheme.surfaceContainerHighest,
+            : AppSurfaces.fill(theme.colorScheme),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(10),
           side: BorderSide(
@@ -997,7 +996,7 @@ class _AskOptionRow extends StatelessWidget {
                   height: 20,
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
-                    color: theme.colorScheme.surfaceContainerHighest,
+                    color: theme.colorScheme.surface,
                     borderRadius: BorderRadius.circular(6),
                   ),
                   child: Text(
@@ -1136,7 +1135,8 @@ class _AskQuestionImage extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Material(
-      color: theme.colorScheme.surfaceContainerHighest,
+      // 题图占位底：与输入框、分组块同一档（fill），不再写 `Highest`
+      color: AppSurfaces.fill(theme.colorScheme),
       borderRadius: BorderRadius.circular(8),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
@@ -1215,7 +1215,8 @@ class _AskOptionThumb extends StatelessWidget {
           cacheWidth: 168,
           filterQuality: FilterQuality.low,
           errorBuilder: (_, _, _) => Container(
-            color: theme.colorScheme.surfaceContainerHighest,
+            // 破图占位：fill 角色（与题图占位同一档）
+            color: AppSurfaces.fill(theme.colorScheme),
             alignment: Alignment.center,
             child: Icon(
               Icons.image_not_supported_outlined,
@@ -1446,7 +1447,14 @@ class _AskComposerState extends State<_AskComposer> {
     final paged = total > 1;
     // 矮窗口（< 700）里把配图与选项区一起收一收：180 的图 + 240 的选项 +
     // 输入行 + 底行会把 500 高的窗口撑破（Flutter 会直接画黄黑条纹）。
-    final compact = MediaQuery.sizeOf(context).height < 700;
+    // ⚠ 必须把虚拟键盘占掉的高度也扣掉：`MediaQuery.sizeOf` 是整窗高度，
+    //   键盘弹起后 body 只剩一半，只看 size 会让"矮窗口"那一档永远不触发
+    //   （2026-11-16 真机：手机上弹键盘后提问卡底行显示不全）。
+    final view = View.of(context);
+    final keyboardInset = view.devicePixelRatio > 0
+        ? view.viewInsets.bottom / view.devicePixelRatio
+        : 0.0;
+    final compact = MediaQuery.sizeOf(context).height - keyboardInset < 700;
     final answered = q.answered;
     final picked = _multi[q.questionId] ?? const <int>{};
     final single = _single[q.questionId];
@@ -1461,232 +1469,244 @@ class _AskComposerState extends State<_AskComposer> {
     final focus = store.pendingQuestionFocus;
 
     return Container(
-      // 与普通输入区同一套分层：底色高一档，不画顶边横线。
-      color: theme.colorScheme.surfaceContainer,
+      // 提问接管时的输入区底盘：与普通输入区同一条规则（fill 角色），
+      // 不再写死 `surfaceContainer`。
+      color: AppSurfaces.fill(theme.colorScheme),
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-      child: Column(
-        // 与普通输入区同一条：写在页面那层 `ConstrainedBox` 里的上限（页面高度的 85%）
-        // 只是**上限**。写成 max 会把它当成实际高度，提问一出现输入区就吃掉大半屏，
-        // 消息区只剩一条缝，底行下面拖着一大片空白。
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (store.notice != null)
-            _Banner(
-              text: store.notice!,
-              icon: Icons.info_outline,
-              onClose: store.clearNotice,
-            ),
-          if (store.error != null)
-            _Banner(text: store.error!, icon: Icons.error_outline),
-          // 卡片高度**由内容决定**（不给它设上限）：里面的选项区自己有 240 上限、
-          // 内部滚动，"自己输入答案"那行始终排在它下面、永远看得见。
-          // 试过给整张卡设"可用高度的 60%"再让选项区 Flexible —— 矮窗口下那张卡会缩到
-          // 只剩一行（Flexible 在紧高度里先被压扁），反而把作答入口挤没了，所以退回这个。
-          Container(
-            padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(
-                color: theme.colorScheme.tertiary.withValues(alpha: 0.55),
+      // 整块放不下时**向上滚**（与普通输入区同一条纪律）：键盘弹起后提问卡
+      // 里"题目 + 选项 + 自己输入答案 + 底行"会超过上限，不滚的话最后一行
+      // （跳过本题 / 提交）就被挤出可视区 —— 用户看到的是"下方控件区显示不完全"。
+      // `reverse` = 停在底部，所以底行永远先看得见；往上看才是题目与选项。
+      child: SingleChildScrollView(
+        reverse: true,
+        child: Column(
+          // 与普通输入区同一条：写在页面那层 `ConstrainedBox` 里的上限（页面高度的 85%）
+          // 只是**上限**。写成 max 会把它当成实际高度，提问一出现输入区就吃掉大半屏，
+          // 消息区只剩一条缝，底行下面拖着一大片空白。
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (store.notice != null)
+              _Banner(
+                text: store.notice!,
+                icon: Icons.info_outline,
+                onClose: store.clearNotice,
               ),
-              color: theme.colorScheme.surface,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(
-                  children: [
-                    Icon(
-                      Icons.help_outline,
-                      size: 15,
-                      color: theme.colorScheme.tertiary,
-                    ),
-                    const SizedBox(width: 6),
-                    // 与上面的折叠头一样：标题独占整行剩余宽度，不再与 `Spacer` 平分。
-                    Expanded(
-                      child: Text(
-                        q.header?.isNotEmpty == true ? q.header! : 'AI 想确认一件事',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.labelMedium?.copyWith(
+            if (store.error != null)
+              _Banner(text: store.error!, icon: Icons.error_outline),
+            // 卡片高度**由内容决定**（不给它设上限）：里面的选项区自己有 240 上限、
+            // 内部滚动，"自己输入答案"那行始终排在它下面、永远看得见。
+            // 试过给整张卡设"可用高度的 60%"再让选项区 Flexible —— 矮窗口下那张卡会缩到
+            // 只剩一行（Flexible 在紧高度里先被压扁），反而把作答入口挤没了，所以退回这个。
+            Container(
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: theme.colorScheme.tertiary.withValues(alpha: 0.55),
+                ),
+                color: theme.colorScheme.surface,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.help_outline,
+                        size: 15,
+                        color: theme.colorScheme.tertiary,
+                      ),
+                      const SizedBox(width: 6),
+                      // 与上面的折叠头一样：标题独占整行剩余宽度，不再与 `Spacer` 平分。
+                      Expanded(
+                        child: Text(
+                          q.header?.isNotEmpty == true
+                              ? q.header!
+                              : 'AI 想确认一件事',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: theme.colorScheme.tertiary,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      // 多题卡需显示"还有几题"（参照 DSH 的「第 N/M 题」）
+                      Text(
+                        paged ? '第 ${page + 1}/$total 题' : '等你回答',
+                        key: const Key('ask-page-indicator'),
+                        style: theme.textTheme.labelSmall?.copyWith(
                           color: theme.colorScheme.tertiary,
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 6),
-                    // 多题卡需显示"还有几题"（参照 DSH 的「第 N/M 题」）
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  _AskQuestionHead(
+                    question: q.question,
+                    imageUrl: q.imageUrl == null
+                        ? null
+                        : absoluteBackendUrl(store.baseUrl, q.imageUrl!),
+                    compact: compact,
+                    imageKey: const Key('ask-composer-question-image'),
+                  ),
+                  if (q.multiSelect)
                     Text(
-                      paged ? '第 ${page + 1}/$total 题' : '等你回答',
-                      key: const Key('ask-page-indicator'),
+                      '可多选${q.options.isEmpty ? '' : '（选完按「${paged ? (_isLast ? '提交' : '下一题') : '提交'}」）'}',
                       style: theme.textTheme.labelSmall?.copyWith(
-                        color: theme.colorScheme.tertiary,
+                        color: theme.colorScheme.outline,
                       ),
                     ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                _AskQuestionHead(
-                  question: q.question,
-                  imageUrl: q.imageUrl == null
-                      ? null
-                      : absoluteBackendUrl(store.baseUrl, q.imageUrl!),
-                  compact: compact,
-                  imageKey: const Key('ask-composer-question-image'),
-                ),
-                if (q.multiSelect)
-                  Text(
-                    '可多选${q.options.isEmpty ? '' : '（选完按「${paged ? (_isLast ? '提交' : '下一题') : '提交'}」）'}',
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: theme.colorScheme.outline,
-                    ),
-                  ),
-                if (answered)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 4),
-                    child: Text(
-                      (q.answer ?? '').isEmpty
-                          ? '（这一题已跳过，模型会当作"用户没有回答"）'
-                          : '已作答，${q.answer}',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.primary,
+                  if (answered)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        (q.answer ?? '').isEmpty
+                            ? '（这一题已跳过，模型会当作"用户没有回答"）'
+                            : '已作答，${q.answer}',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.primary,
+                        ),
                       ),
                     ),
-                  ),
-                // 选项多 / 问题长时**只有选项那段**内部滚动（240 上限），
-                // "自己输入答案"排在它下面、永远看得见
-                ConstrainedBox(
-                  constraints: BoxConstraints(maxHeight: compact ? 130 : 240),
-                  child: SingleChildScrollView(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        for (var i = 0; i < q.options.length; i++) ...[
-                          const SizedBox(height: 6),
-                          _AskOptionRow(
-                            // 带 key：气泡里那张提问卡**折叠时不该有**这些行，
-                            // 测试用例依靠 key 区分"选项渲染份数"
-                            key: Key('ask-composer-option-$i'),
-                            index: i,
-                            label: q.options[i],
-                            imageUrl: q.optionImageAt(i) == null
-                                ? null
-                                : absoluteBackendUrl(
-                                    store.baseUrl,
-                                    q.optionImageAt(i)!,
-                                  ),
-                            // 多选题画复选框（勾了哪几个），单选画单选高亮
-                            selected: q.multiSelect
-                                ? picked.contains(i)
-                                : single == i,
-                            enabled: !_busy && !answered,
-                            trailing: q.multiSelect
-                                ? Icon(
-                                    picked.contains(i)
-                                        ? Icons.check_box
-                                        : Icons.check_box_outline_blank,
-                                    size: 18,
-                                    color: picked.contains(i)
-                                        ? theme.colorScheme.primary
-                                        : theme.colorScheme.outline,
-                                  )
-                                : null,
-                            onTap: () {
-                              // 单问单选的**老手感**：点一下即答，不再要求按提交
-                              if (!paged && !q.multiSelect) {
-                                unawaited(_answerNow(q, optionIndex: i));
-                                return;
-                              }
-                              setState(() {
-                                if (q.multiSelect) {
-                                  final set = _multi.putIfAbsent(
-                                    q.questionId,
-                                    () => <int>{},
-                                  );
-                                  set.contains(i) ? set.remove(i) : set.add(i);
-                                  // 多选题：勾了选项就把手打的字清掉（两条路只能走一条）
-                                  _controllerOf(q).clear();
-                                } else {
-                                  _single[q.questionId] = i;
-                                  _controllerOf(q).clear();
+                  // 选项多 / 问题长时**只有选项那段**内部滚动（240 上限），
+                  // "自己输入答案"排在它下面、永远看得见
+                  ConstrainedBox(
+                    constraints: BoxConstraints(maxHeight: compact ? 130 : 240),
+                    child: SingleChildScrollView(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          for (var i = 0; i < q.options.length; i++) ...[
+                            const SizedBox(height: 6),
+                            _AskOptionRow(
+                              // 带 key：气泡里那张提问卡**折叠时不该有**这些行，
+                              // 测试用例依靠 key 区分"选项渲染份数"
+                              key: Key('ask-composer-option-$i'),
+                              index: i,
+                              label: q.options[i],
+                              imageUrl: q.optionImageAt(i) == null
+                                  ? null
+                                  : absoluteBackendUrl(
+                                      store.baseUrl,
+                                      q.optionImageAt(i)!,
+                                    ),
+                              // 多选题画复选框（勾了哪几个），单选画单选高亮
+                              selected: q.multiSelect
+                                  ? picked.contains(i)
+                                  : single == i,
+                              enabled: !_busy && !answered,
+                              trailing: q.multiSelect
+                                  ? Icon(
+                                      picked.contains(i)
+                                          ? Icons.check_box
+                                          : Icons.check_box_outline_blank,
+                                      size: 18,
+                                      color: picked.contains(i)
+                                          ? theme.colorScheme.primary
+                                          : theme.colorScheme.outline,
+                                    )
+                                  : null,
+                              onTap: () {
+                                // 单问单选的**老手感**：点一下即答，不再要求按提交
+                                if (!paged && !q.multiSelect) {
+                                  unawaited(_answerNow(q, optionIndex: i));
+                                  return;
                                 }
-                              });
-                            },
-                          ),
+                                setState(() {
+                                  if (q.multiSelect) {
+                                    final set = _multi.putIfAbsent(
+                                      q.questionId,
+                                      () => <int>{},
+                                    );
+                                    set.contains(i)
+                                        ? set.remove(i)
+                                        : set.add(i);
+                                    // 多选题：勾了选项就把手打的字清掉（两条路只能走一条）
+                                    _controllerOf(q).clear();
+                                  } else {
+                                    _single[q.questionId] = i;
+                                    _controllerOf(q).clear();
+                                  }
+                                });
+                              },
+                            ),
+                          ],
                         ],
-                      ],
+                      ),
                     ),
                   ),
+                  // --- 最后一行：固定"自己输入答案" ---
+                  const SizedBox(height: 6),
+                  _customAnswerRow(theme, focus, controller, q, paged),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+            // 底行：左"跳过本题"（多题卡再加"上一题"），右"下一题 / 提交" + "停止生成"。
+            // 两条退路都必须有：跳过让模型带着已有信息继续；停止则直接收掉这一轮。
+            Row(
+              children: [
+                if (paged)
+                  TextButton(
+                    key: const Key('ask-prev-page'),
+                    onPressed: (_busy || page == 0) ? null : () => _go(-1),
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      minimumSize: const Size(0, 44),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    child: const Text('上一题'),
+                  ),
+                TextButton(
+                  key: const Key('ask-skip-current'),
+                  onPressed: _busy ? null : _skipCurrent,
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    minimumSize: const Size(0, 44),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  child: const Text('跳过本题'),
                 ),
-                // --- 最后一行：固定"自己输入答案" ---
-                const SizedBox(height: 6),
-                _customAnswerRow(theme, focus, controller, q, paged),
+                const Spacer(),
+                if (store.running)
+                  TextButton.icon(
+                    onPressed: () => store.stop(),
+                    icon: const Icon(Icons.stop_circle_outlined, size: 16),
+                    label: const Text('停止生成'),
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      minimumSize: const Size(0, 44),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                  ),
+                const SizedBox(width: 4),
+                // 最后一页为「提交」；中间页为「下一题」。
+                // ⚠ key 固定为 `ask-answer-submit`：它在单题卡上仍然就是"提交"那个按钮。
+                FilledButton(
+                  key: const Key('ask-answer-submit'),
+                  onPressed: (_busy || !canSubmit)
+                      ? null
+                      : () {
+                          if (_isLast) {
+                            unawaited(_submit());
+                          } else {
+                            _go(1);
+                          }
+                        },
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    minimumSize: const Size(0, 44),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  child: Text(_isLast ? '提交' : '下一题'),
+                ),
               ],
             ),
-          ),
-          const SizedBox(height: 8),
-          // 底行：左"跳过本题"（多题卡再加"上一题"），右"下一题 / 提交" + "停止生成"。
-          // 两条退路都必须有：跳过让模型带着已有信息继续；停止则直接收掉这一轮。
-          Row(
-            children: [
-              if (paged)
-                TextButton(
-                  key: const Key('ask-prev-page'),
-                  onPressed: (_busy || page == 0) ? null : () => _go(-1),
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    minimumSize: const Size(0, 44),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  child: const Text('上一题'),
-                ),
-              TextButton(
-                key: const Key('ask-skip-current'),
-                onPressed: _busy ? null : _skipCurrent,
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  minimumSize: const Size(0, 44),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-                child: const Text('跳过本题'),
-              ),
-              const Spacer(),
-              if (store.running)
-                TextButton.icon(
-                  onPressed: () => store.stop(),
-                  icon: const Icon(Icons.stop_circle_outlined, size: 16),
-                  label: const Text('停止生成'),
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    minimumSize: const Size(0, 44),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                ),
-              const SizedBox(width: 4),
-              // 最后一页为「提交」；中间页为「下一题」。
-              // ⚠ key 固定为 `ask-answer-submit`：它在单题卡上仍然就是"提交"那个按钮。
-              FilledButton(
-                key: const Key('ask-answer-submit'),
-                onPressed: (_busy || !canSubmit)
-                    ? null
-                    : () {
-                        if (_isLast) {
-                          unawaited(_submit());
-                        } else {
-                          _go(1);
-                        }
-                      },
-                style: FilledButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                  minimumSize: const Size(0, 44),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-                child: Text(_isLast ? '提交' : '下一题'),
-              ),
-            ],
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -1701,13 +1721,14 @@ class _AskComposerState extends State<_AskComposer> {
   ) {
     final outline = theme.colorScheme.outline;
     return Material(
-      color: theme.colorScheme.surfaceContainerHighest,
+      // 自答行与选项行是同一角色（嵌在提问卡里的底）：fill + 焦点色描边。
+      color: AppSurfaces.fill(theme.colorScheme),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(10),
         side: BorderSide(
           color: focus.hasFocus
               ? theme.colorScheme.tertiary
-              : theme.dividerColor,
+              : Colors.transparent,
         ),
       ),
       clipBehavior: Clip.antiAlias,
@@ -1722,7 +1743,7 @@ class _AskComposerState extends State<_AskComposer> {
               margin: const EdgeInsets.only(top: 6),
               alignment: Alignment.center,
               decoration: BoxDecoration(
-                color: theme.colorScheme.surfaceContainerHighest,
+                color: theme.colorScheme.surface,
                 borderRadius: BorderRadius.circular(6),
               ),
               child: Text(

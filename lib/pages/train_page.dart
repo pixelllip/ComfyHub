@@ -382,8 +382,8 @@ class _StatusStrip extends StatelessWidget {
     Widget pill(String label, bool ok, String detail) => Container(
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
       decoration: BoxDecoration(
-        // 状态底色走 surface 角色 + 语义色描边（不再用 green@0.5 这种叠色）
-        color: theme.colorScheme.surfaceContainer,
+        // 状态胶囊的底走 fill 角色（与输入框、分组块同一档）
+        color: AppSurfaces.fill(theme.colorScheme),
         borderRadius: const BorderRadius.all(Radius.circular(999)),
         border: Border.all(
           color: ok ? colors.success : theme.colorScheme.outlineVariant,
@@ -401,7 +401,8 @@ class _StatusStrip extends StatelessWidget {
       width: double.infinity,
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
       decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerLow,
+        // 训练状态条 = 工具条，走 band 角色；底边那条线保留
+        color: AppSurfaces.band(theme.colorScheme),
         border: Border(
           bottom: BorderSide(color: theme.colorScheme.outlineVariant),
         ),

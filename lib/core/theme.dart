@@ -158,25 +158,37 @@ class AppShapes extends ThemeExtension<AppShapes> {
   }
 }
 
-/// **页面分区的底色梯度**（2026-11-14）。
+/// **页面底色的角色表**（2026-11-14 建立，2026-11-16 补齐深浅两套主题的判断）。
 ///
-/// 参照 AI 工作台的做法：不画分隔线，靠 `surfaceContainer*` 的深浅差把
-/// "导航 / 工具条 / 正文 / 侧栏卡片"分成几块。深色主题里越往上越亮，浅色主题里
-/// 越往上越深的灰，两种主题都成立。
+/// 层次**只用底色明度表达**：不画分隔线、不用 elevation（阴影是每帧都要重绘的一笔，
+/// 而卡片 / 缩略图在画廊、预设、标签页里是几十上百份叠在一起）。
 ///
-/// 角色固定为四档，页面里不要再各写各的 `surfaceContainerX`：
-///   * [navigation] —— 一级导航栏（`HomeShell` 的侧边栏、底部导航）；
+/// ## 一条规则，两套主题
+///
+/// 判据只有一句：**越亮 = 越靠前**。抬起面、浮层比它下面的面亮；面板比正文更靠后。
+/// 这条规则在深浅两套主题里是**同一句，不是镜像** —— "镜像"会变成"深色里抬起 = 变暗"，
+/// 那是另一套观感，不是同一套。
+///
+/// 两套主题的差别只在**余量**（这才是 [raisedBorder] 存在的理由）：
+///   * 浅色页面已经贴顶（`surface` 接近白，往上只剩 `surfaceContainerLowest` 一格），
+///     抬起面与页面只差约 1.03 的对比度，**必须补一条 1px 描边**才看得出边界；
+///   * 深色页面贴底，往上还有几档可走，抬起面与页面的对比度约 1.30，**不需要描边**
+///     （描边会把卡片画成表格）。
+///
+/// 所以"要不要描边"是**算出来的**（[needsBoundary]），不是按 `brightness` 写死的；
+/// 以后加新角色也照这个顺序判断：它压在什么面上 → 差够不够 → 不够才补线。
+///
+/// ## 角色（页面里一律从这里取，不要再写裸 `surfaceContainerX`）
+///
+///   * [navigation] —— 一级导航所在的整条（`HomeShell` 侧边栏 / 手机底部导航）；
 ///   * [band]       —— 正文顶部的工具条 / 筛选栏（搜索、页签、筛选芯片所在的整条）；
 ///   * [sidebar]    —— 与正文并排的二级面板（会话列表、设置分类栏、集合面板）；
-///   * [content]    —— 正文底；卡片 / 对话框用 [raised] 抬一档。
+///   * [content]    —— 正文 / 页面主体；
+///   * [raised]     —— 浮在页面上的面：卡片、对话框、菜单、底部面板、搜索条、横幅；
+///   * [fill]       —— 嵌在面里的那一层底：输入框、分组容器、代码块、元信息小格。
 ///
 /// 判据是**分区承担什么职责**，不是"哪一块看起来更高"。同一页里相邻两块的
-/// 底色必须不同；隔了一层的两块可以回到同一档（AI 工作台左右两栏就是 Low）。
-///
-/// ⚠ **浅色主题不能照搬"越往上越深"**（2026-11-15 用户报"浅色模式观感不舒服"）：
-/// 页面本身已经接近白，再往上取 `surfaceContainerHigh` 得到的是**一块比页面深的灰**，
-/// 于是整屏大卡片、整条侧栏、对话框全变成压抑的灰块，字的层次也跟着糊。
-/// 浅色里"抬起来"应当**向白走**：见 [raised] / [raisedBorder]。
+/// 底色必须不同；隔了一层的两块可以回到同一档。
 class AppSurfaces {
   AppSurfaces._();
 
@@ -188,14 +200,14 @@ class AppSurfaces {
 
   /// 与正文并排的二级面板（会话列表、设置分类、集合详情）。
   ///
-  /// 深色：比页面亮一档；浅色：用很淡的一层（`surfaceContainerLow`），
-  /// 不再用 `surfaceContainerHigh` 那层灰。
+  /// 深色比正文亮一档；浅色用很淡的一层（`surfaceContainerLow`），
+  /// 不用 `surfaceContainerHigh` 那层灰 —— 大面积深灰在浅色里会发闷。
   static Color sidebar(ColorScheme scheme) =>
       scheme.brightness == Brightness.light
       ? scheme.surfaceContainerLow
       : scheme.surfaceContainerHigh;
 
-  /// 浮在页面上的面：卡片 / 对话框 / 菜单 / 搜索条。
+  /// 浮在页面上的面：卡片 / 对话框 / 菜单 / 底部面板 / 搜索条 / 横幅。
   ///
   /// 深色：比页面亮一档，自然像"抬起来"。
   /// 浅色：**不能再往上取**（`surfaceContainerHigh` 是更深的灰），改取最亮一档（白），
@@ -205,13 +217,74 @@ class AppSurfaces {
       ? scheme.surfaceContainerLowest
       : scheme.surfaceContainerHigh;
 
-  /// [raised] 的描边。深色主题下不要（描边会把卡片画成表格），浅色主题下必须有
-  /// （白卡压在白底上，只剩一圈几乎看不出的色差，边界要靠这条线）。
+  /// 嵌在面里的那一层底：输入框、分组容器、代码块、元信息小格。
+  ///
+  /// 两套主题都只和承载它的 [raised] 面差**一格**，但方向不同：
+  ///   * 浅色取 `surfaceContainer`（比白卡深 6 tone，读作凹槽）；
+  ///   * 深色取 `surfaceContainerHighest`（比卡片 High 亮 5 tone）。
+  ///
+  /// ⚠ 深色这一档是 M3 filled 输入框的既定做法，深色下读作"焦点区"而不是凸起，
+  /// 所以保留。**但不要再用 `Highest.withValues(alpha: 0.3~0.6)` 自己去叠**：
+  /// 叠出来的值在浅色白卡上只差 2~5 tone，边界直接消失（2026-11-16 审计）。
+  static Color fill(ColorScheme scheme) => scheme.brightness == Brightness.light
+      ? scheme.surfaceContainer
+      : scheme.surfaceContainerHighest;
+
+  /// [raised] 的描边：**算出来的**，不是"浅色才有"。
+  ///
+  /// 对比度低于 [minSeparation] 时补一条线；浅色白卡对白页约 1.03 → 有线，
+  /// 深色 High 对页面约 1.30 → 无线。
   static Color? raisedBorder(ColorScheme scheme) =>
-      scheme.brightness == Brightness.light ? scheme.outlineVariant : null;
+      needsBoundary(raised(scheme), content(scheme))
+      ? scheme.outlineVariant
+      : null;
+
+  /// 浮层（菜单 / 下拉 / 右键菜单）的描边：**两套主题都给**。
+  ///
+  /// 它和 [raisedBorder] 不是一条规则：卡片只压在页面上，色差够就不用线；
+  /// 菜单会压在**任意**面上（包括另一张同色的卡片），深色里没有投影可依靠，
+  /// 边界只能靠这一条线。
+  static Color floatingBorder(ColorScheme scheme) => scheme.outlineVariant;
 
   /// 正文 / 页面主体。
   static Color content(ColorScheme scheme) => scheme.surface;
+
+  /// "两个面靠色差能不能分开"的门槛（WCAG 对比度）。
+  ///
+  /// 取值落在浅色抬起面（约 1.03）与深色抬起面（约 1.30）之间：
+  /// 浅色判"不够、补线"，深色判"够了、不画线"。动态取色下这两端的值都不会
+  /// 越过它 —— 深色的 surfaceContainer 系列离页面都有一段距离，浅色的白只差两档。
+  static const double minSeparation = 1.15;
+
+  /// 两色的 WCAG 对比度（1.0 = 同色）。
+  static double contrastRatio(Color a, Color b) {
+    final la = a.computeLuminance();
+    final lb = b.computeLuminance();
+    final hi = la > lb ? la : lb;
+    final lo = la > lb ? lb : la;
+    return (hi + 0.05) / (lo + 0.05);
+  }
+
+  /// [surface] 压在 [backdrop] 上时，是否已经靠色差分得开。
+  static bool needsBoundary(Color surface, Color backdrop) =>
+      contrastRatio(surface, backdrop) < minSeparation;
+
+  /// 画"浮起来的一块"时直接用它：颜色 + 该有的描边一次给全。
+  ///
+  /// 手写 `BoxDecoration(color: ...)` 的调用点十有八九会漏掉描边，
+  /// 结果就是浅色下白卡压白页、只剩一圈几乎看不出的色差。
+  static BoxDecoration raisedBox(
+    ThemeData theme, {
+    BorderRadius? borderRadius,
+  }) {
+    final scheme = theme.colorScheme;
+    final border = raisedBorder(scheme);
+    return BoxDecoration(
+      color: raised(scheme),
+      borderRadius: borderRadius,
+      border: border == null ? null : Border.all(color: border),
+    );
+  }
 }
 
 /// **语义色**（成功 / 警告 / 信息）。
@@ -282,6 +355,11 @@ class AppColors extends ThemeExtension<AppColors> {
     final theme = Theme.of(context);
     return theme.extension<AppColors>() ?? AppColors.from(theme.colorScheme);
   }
+
+  /// 只有 [ThemeData]、没有 `BuildContext` 时用它（例如把 `ThemeData` 当参数传的私有方法）。
+  /// 与 [of] 是同一条取值路径，只少一次 `Theme.of`。
+  static AppColors ofTheme(ThemeData theme) =>
+      theme.extension<AppColors>() ?? AppColors.from(theme.colorScheme);
 
   @override
   AppColors copyWith({
@@ -488,7 +566,7 @@ class AppTheme {
     //   · [line] —— 分隔线 / 卡片描边 / 菜单描边。直接用 `outlineVariant`，
     //     与 M3 的 divider 角色一致（以前压到 0.55 是为了深色下不抢戏，
     //     M3 的 outlineVariant 本来就是按主题调好的低对比色）。
-    //   · [fill] —— 输入框、分组容器那种"比页面底色高一档"的填充。
+    //   · [fill] —— 输入框、分组容器那种"嵌在面里的底"，见 [AppSurfaces.fill]。
     //
     //  ⚠ **层次一律用色彩表达，不用 `elevation`**：阴影是每帧都要重绘的一笔，
     //    而卡片 / 缩略图在画廊、预设、标签页里是几十上百份叠在一起。
@@ -497,15 +575,14 @@ class AppTheme {
     //    elevation 把 primary 叠上去，那才是"越浮越紫"的来源）。
     // -------------------------------------------------------------------------
     final line = scheme.outlineVariant;
-    // 输入框 / 分组容器那种"比页面底色高一档"的填充。
-    // 浅色主题下 `surfaceContainerHighest` 是偏重的灰（白卡上尤其明显），
-    // 往回收一档；深色主题保持原样（那里的 Highest 是恰当的"抬起"）。
-    final fill = scheme.brightness == Brightness.light
-        ? scheme.surfaceContainer
-        : scheme.surfaceContainerHighest;
-    // 浮起来的面的底色 / 描边：两套主题的"抬起"方向相反，见 [AppSurfaces.raised]。
+    // 嵌在面里的那一层底（输入框 / 分组容器 / 代码块），两套主题各取自己那一档。
+    final fill = AppSurfaces.fill(scheme);
+    // 浮起来的面的底色 / 描边：浅色白卡要一条线，深色色差够、不画线。
+    // 判断在 [AppSurfaces.raisedBorder] 里按对比度算，这里只取结果。
     final raised = AppSurfaces.raised(scheme);
     final raisedBorder = AppSurfaces.raisedBorder(scheme);
+    // 菜单 / 下拉的描边：它们会压在任意面上（包括同色卡片），两套主题都给。
+    final floatingBorder = AppSurfaces.floatingBorder(scheme);
 
     return base.copyWith(
       textTheme: _tune(base.textTheme, family, scheme.onSurface),
@@ -583,11 +660,10 @@ class AppTheme {
 
       // 卡片：M3 表达性的「填充卡」—— 24 圆角、无阴影。
       //
-      // 底色两套主题不同（见 [AppSurfaces.raised]）：
-      //   · 深色 —— `surfaceContainerHigh`，比页面亮一档，边界靠色差；
-      //   · 浅色 —— 最亮一档（白）+ **一像素描边**。浅色主题里再往上取就是更深的灰，
-      //     大白卡压在白底上会闷（用户原话"浅色模式观感不舒服"）；
-      //     白卡又必须靠这条线才不会和页面糊成一片。
+      // 底色走 [AppSurfaces.raised]，描边走 [AppSurfaces.raisedBorder]：
+      //   · 深色 —— `surfaceContainerHigh`，比页面亮一档，色差约 1.30，不画线；
+      //   · 浅色 —— 最亮一档（白）+ **一像素描边**（与页面只差约 1.03，
+      //     不补线就糊成一片）。浅色里再往上取是更深的灰，大白卡压白底会闷。
       // 网格中的缩略图不属于卡片（使用 12 圆角），不受此条影响。
       cardTheme: CardThemeData(
         color: raised,
@@ -663,9 +739,14 @@ class AppTheme {
         ),
       ),
 
-      // 弹出菜单：M3 的容器是 `surfaceContainer` + 4 圆角 + elevation 3。
+      // 弹出菜单：与卡片同一档底色（[AppSurfaces.raised]）+ 4 圆角 + elevation 3。
       // `AppMenuButton` / 右键菜单都走 `MenuAnchor`（见 widgets/app_menu.dart），
-      // 所以这里是**唯一**管到它们的入口。
+      // 所以这里是**唯一**管到它们的入口；`app_menu.dart` 与 `context_menu.dart`
+      // 不要再自己写底色、圆角或 elevation。
+      //
+      // ⚠ 菜单的描边用 [AppSurfaces.floatingBorder]（两套主题都给）：卡片只压在
+      //   页面上，菜单却会压在任意面上 —— 深色里一张菜单正好落在一张同色的卡片上时，
+      //   没有投影可依靠，只剩这条线。
       menuTheme: MenuThemeData(style: _menuStyle(scheme)),
       // 下拉选择框（Provider 详情页那两处 `DropdownButtonFormField`）
       dropdownMenuTheme: DropdownMenuThemeData(menuStyle: _menuStyle(scheme)),
@@ -677,16 +758,16 @@ class AppTheme {
         elevation: 3,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppShapes.standard.extraSmall),
-          side: raisedBorder == null
-              ? BorderSide.none
-              : BorderSide(color: raisedBorder),
+          side: BorderSide(color: floatingBorder),
         ),
       ),
 
-      // 底部面板：M3 的顶角 28 圆角 + 拖拽把手。
+      // 底部面板：也是"浮在页面上的面"，走 [AppSurfaces.raised] 而不是 Low ——
+      // 它和卡片 / 对话框是同一层级，不能因为"面板"两个字就取成更暗的一档。
+      // 顶角 28 圆角 + 拖拽把手。
       bottomSheetTheme: BottomSheetThemeData(
-        backgroundColor: scheme.surfaceContainerLow,
-        modalBackgroundColor: scheme.surfaceContainerLow,
+        backgroundColor: raised,
+        modalBackgroundColor: raised,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         showDragHandle: true,
@@ -694,6 +775,9 @@ class AppTheme {
           borderRadius: BorderRadius.vertical(
             top: Radius.circular(AppShapes.standard.extraLarge),
           ),
+          side: raisedBorder == null
+              ? BorderSide.none
+              : BorderSide(color: raisedBorder),
         ),
       ),
 
@@ -716,11 +800,12 @@ class AppTheme {
         ),
       ),
 
-      // 进度条 / 转圈：与主色一致，轨道压淡（默认轨道在深色下几乎和背景融为一体）
+      // 进度条 / 转圈：与主色一致，轨道用 [AppSurfaces.fill] ——
+      // 与输入框、分组容器同一档，不再单独写 `surfaceContainerHighest`。
       progressIndicatorTheme: ProgressIndicatorThemeData(
         color: scheme.primary,
-        linearTrackColor: scheme.surfaceContainerHighest,
-        circularTrackColor: scheme.surfaceContainerHighest,
+        linearTrackColor: fill,
+        circularTrackColor: fill,
       ),
 
       // 文本框里的选中色：默认是 primary@0.4，方块字上偏重
@@ -860,7 +945,9 @@ class AppTheme {
       sliderTheme: SliderThemeData(
         trackHeight: 8,
         activeTrackColor: scheme.primary,
-        inactiveTrackColor: scheme.surfaceContainerHighest,
+        // 未激活轨道与输入框、进度条同一档（[AppSurfaces.fill]），
+        // 不要单独写 `surfaceContainerHighest`：浅色下那是最重的一层灰。
+        inactiveTrackColor: fill,
         thumbColor: scheme.primary,
         overlayColor: scheme.primary.withValues(alpha: 0.12),
         thumbShape: const _BarSliderThumbShape(),
@@ -916,17 +1003,22 @@ class AppTheme {
 
   /// 弹出菜单样式（`AppMenuButton` / 右键菜单 / `DropdownButtonFormField` 共用）。
   ///
+  /// 底色 / 描边 / 形状与卡片、对话框同一套角色：底色 [AppSurfaces.raised]，
+  /// 描边 [AppSurfaces.floatingBorder]（菜单会压在任意面上，两套主题都给），
+  /// 4 圆角（`AppShapes.extraSmall`）。
+  ///
   /// 一层很轻的投影是**故意留的**：菜单必须"浮"在内容之上，而它同时只会存在
-  /// 一个 —— 与列表项那种每帧 N 份的阴影不是一回事。底色用 `surfaceContainer`
-  /// （M3 的菜单角色），配合 4 圆角。
+  /// 一个 —— 与列表项那种每帧 N 份的阴影不是一回事。elevation 用 M3 菜单的 3，
+  /// 不要在 `app_menu.dart` / `context_menu.dart` 里另写一个 8。
   static MenuStyle _menuStyle(ColorScheme scheme) => MenuStyle(
-    backgroundColor: WidgetStatePropertyAll(scheme.surfaceContainer),
+    backgroundColor: WidgetStatePropertyAll(AppSurfaces.raised(scheme)),
     surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
-    shadowColor: WidgetStatePropertyAll(Colors.black.withValues(alpha: 0.3)),
+    shadowColor: WidgetStatePropertyAll(scheme.shadow.withValues(alpha: 0.3)),
     elevation: const WidgetStatePropertyAll(3),
     shape: WidgetStatePropertyAll(
       RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AppShapes.standard.extraSmall),
+        side: BorderSide(color: AppSurfaces.floatingBorder(scheme)),
       ),
     ),
   );

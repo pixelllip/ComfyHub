@@ -432,7 +432,11 @@ class GalleryPageState extends State<GalleryPage> {
               avatar: Icon(
                 store.mediaOnlyFavorite ? Icons.star : Icons.star_border,
                 size: 16,
-                color: store.mediaOnlyFavorite ? Colors.amber : null,
+                // 收藏是"状态"：与缩略图、详情页一样走 tertiary，
+                // 不再写死 amber（浅色白底上只有约 1.6:1）。
+                color: store.mediaOnlyFavorite
+                    ? theme.colorScheme.tertiary
+                    : null,
               ),
               selected: store.mediaOnlyFavorite,
               // 这一档**无视集合**（见 `LibraryStore.mediaFavoritesFlat`）：
@@ -1186,12 +1190,20 @@ class GalleryPageState extends State<GalleryPage> {
     final folder = _openFolder!;
     final members = _folderMembers;
     final picked = _folderPicked.length;
+    final border = AppSurfaces.raisedBorder(theme.colorScheme);
     final panel = Material(
       key: _folderKey,
-      elevation: docked ? 0 : 8,
-      borderRadius: docked ? BorderRadius.zero : BorderRadius.circular(16),
+      // 集合面板是"浮在页面上的面"：与卡片、对话框同一档（raised），
+      // 边界交给描边角色；不再用 elevation 8 撑层级（层次一律用色彩表达）。
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: docked ? BorderRadius.zero : BorderRadius.circular(16),
+        side: docked || border == null
+            ? BorderSide.none
+            : BorderSide(color: border),
+      ),
       clipBehavior: Clip.antiAlias,
-      color: theme.colorScheme.surfaceContainerHigh,
+      color: AppSurfaces.raised(theme.colorScheme),
       child: SizedBox(
         // 手机（窄屏）上**限制弹窗大小**：
         width: docked
@@ -1418,7 +1430,9 @@ class GalleryPageState extends State<GalleryPage> {
         onAcceptWithDetails: (details) => unawaited(_dropOut(details.data)),
         builder: (context, candidates, _) => Container(
           padding: const EdgeInsets.symmetric(vertical: 14),
-          color: theme.colorScheme.surfaceContainerHigh,
+          // 落点条是"贴底的一条面板"，与工具条同一档（band），
+          // 不直接写 `High`：浅色下 High 比页面深，会像一块压下来的灰。
+          color: AppSurfaces.band(theme.colorScheme),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
@@ -1514,7 +1528,13 @@ class GalleryPageState extends State<GalleryPage> {
                   shape: BoxShape.circle,
                   color: Colors.black.withValues(alpha: 0.42),
                 ),
-                child: const Icon(Icons.star, size: 13, color: Colors.amber),
+                // 黑圆底 + tertiary：与 `MediaThumb` / 详情页同一套收藏色，
+                // 不再写死 amber（同一个"收藏"在三处三种颜色）。
+                child: Icon(
+                  Icons.star,
+                  size: 13,
+                  color: theme.colorScheme.tertiary,
+                ),
               ),
             ),
         ],
@@ -1925,8 +1945,8 @@ class _FilterSummary extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
-        // 用 surface 角色代替"叠 45% alpha"：深色下叠色会发灰，动态取色下还会串色。
-        color: theme.colorScheme.surfaceContainerHigh,
+        // 筛选摘要胶囊：嵌在工具条里的那一层底，走 fill 角色。
+        color: AppSurfaces.fill(theme.colorScheme),
         borderRadius: BorderRadius.circular(8),
       ),
       child: Row(
@@ -1981,7 +2001,9 @@ class _SelectionBar extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerHigh,
+        // 多选操作带：贴底的工具条，走 band 角色（与顶部工具条同一档）。
+        // 以前写死 `High`，与 `PageBar`（Low）不是同一档，同一页里两条带子两种灰。
+        color: AppSurfaces.band(theme.colorScheme),
         border: Border(top: BorderSide(color: theme.dividerColor)),
       ),
       child: LayoutBuilder(
@@ -2212,7 +2234,8 @@ class _CollectionPickerDialogState extends State<_CollectionPickerDialog> {
     bool dimmed = false,
   }) {
     return Container(
-      color: theme.colorScheme.surfaceContainerHighest,
+      // 破图 / 无封面占位：fill 角色（与缩略图占位同一档）
+      color: AppSurfaces.fill(theme.colorScheme),
       alignment: Alignment.center,
       child: Icon(
         kind == 'VIDEO'

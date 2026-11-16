@@ -367,7 +367,8 @@ class _LocalServicesSettingsPageState extends State<LocalServicesSettingsPage> {
                       width: double.infinity,
                       padding: const EdgeInsets.all(8),
                       decoration: BoxDecoration(
-                        color: theme.colorScheme.surfaceContainer,
+                        // 启动输出日志块：与代码块同一角色（fill）
+                        color: AppSurfaces.fill(theme.colorScheme),
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: Column(

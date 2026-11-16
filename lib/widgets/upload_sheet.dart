@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../core/formatting.dart';
+import '../core/theme.dart';
 import '../models/models.dart';
 import '../state/library_store.dart';
 import 'tag_editor.dart';
@@ -205,7 +206,8 @@ class _UploadSheetState extends State<_UploadSheet> {
                 constraints: const BoxConstraints(maxHeight: 140),
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(10),
-                  color: theme.colorScheme.surfaceContainerHigh,
+                  // 已选文件列表：底部面板里的分组块，走 fill 角色
+                  color: AppSurfaces.fill(theme.colorScheme),
                 ),
                 child: ListView.builder(
                   shrinkWrap: true,
@@ -360,9 +362,8 @@ class _PromptSelector extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(10),
-              color: theme.colorScheme.surfaceContainerHighest.withValues(
-                alpha: 0.4,
-              ),
+              // 关联提示块：与已选列表同一档（fill 角色）
+              color: AppSurfaces.fill(theme.colorScheme),
             ),
             child: Text(
               promptId == null

@@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../core/backend_launcher.dart';
 import '../core/formatting.dart';
 import '../core/settings_store.dart';
+import '../core/theme.dart';
 import '../models/backup_models.dart';
 import '../state/library_store.dart';
 
@@ -445,7 +446,8 @@ class _Banner extends StatelessWidget {
       width: double.infinity,
       padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
       decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
+        // 备份提示条：卡片里的分组块，走 fill 角色（不再叠 50% alpha）
+        color: AppSurfaces.fill(theme.colorScheme),
         borderRadius: BorderRadius.circular(8),
       ),
       child: Row(

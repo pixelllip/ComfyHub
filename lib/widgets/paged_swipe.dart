@@ -3,6 +3,8 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../core/theme.dart';
+
 /// **分页内容的左右滑动切换**（统一交互）。
 ///
 /// 过渡要求：
@@ -541,10 +543,7 @@ class _SwipePageViewState extends State<SwipePageView>
               enabled: page == _shownPage,
               child: IgnorePointer(
                 ignoring: page != _shownPage,
-                child: KeyedSubtree(
-                  key: _pageKey(page),
-                  child: content,
-                ),
+                child: KeyedSubtree(key: _pageKey(page), child: content),
               ),
             ),
           ),
@@ -631,7 +630,8 @@ class PageBar extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 6),
       decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerLow,
+        // 翻页条 = 贴底的工具条，与顶部工具条同一档（band 角色）
+        color: AppSurfaces.band(theme.colorScheme),
         border: Border(top: BorderSide(color: theme.dividerColor)),
       ),
       child: LayoutBuilder(

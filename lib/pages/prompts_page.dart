@@ -419,7 +419,9 @@ class PromptsPageState extends State<PromptsPage>
               avatar: Icon(
                 store.onlyFavorite ? Icons.star : Icons.star_border,
                 size: 17,
-                color: store.onlyFavorite ? Colors.amber : null,
+                // 收藏是"状态"：与缩略图、详情页统一走 tertiary
+                // （写死 amber 在浅色白底上只有约 1.6:1）。
+                color: store.onlyFavorite ? theme.colorScheme.tertiary : null,
               ),
               selected: store.onlyFavorite,
               onSelected: (v) => store.setOnlyFavorite(v),
@@ -431,7 +433,10 @@ class PromptsPageState extends State<PromptsPage>
               avatar: Icon(
                 Icons.link_off,
                 size: 16,
-                color: store.onlyUnlinked ? Colors.orange : null,
+                // "未关联"是警告语义：走主题的 warning，不再写死 orange。
+                color: store.onlyUnlinked
+                    ? AppColors.of(context).warning
+                    : null,
               ),
               selected: store.onlyUnlinked,
               onSelected: (v) => store.setOnlyUnlinked(v),
@@ -821,8 +826,8 @@ class _FilterSummary extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
-        // 用 surface 角色代替"叠 45% alpha"：与画廊的筛选摘要保持同一档。
-        color: theme.colorScheme.surfaceContainerHigh,
+        // 筛选摘要胶囊：嵌在工具条里的那一层底，走 fill 角色（与画廊同一档）。
+        color: AppSurfaces.fill(theme.colorScheme),
         borderRadius: BorderRadius.circular(8),
       ),
       child: Row(
@@ -919,7 +924,8 @@ class _SelectionBar extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerHigh,
+        // 多选操作带：贴底的工具条，走 band 角色（与画廊、翻页条同一档）。
+        color: AppSurfaces.band(theme.colorScheme),
         border: Border(top: BorderSide(color: theme.dividerColor)),
       ),
       child: LayoutBuilder(
@@ -1013,6 +1019,10 @@ class PromptCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    // 语义色：成功 / 警告 / 信息统一从 `AppColors` 取，页面里不再写死 orange。
+    final warning = AppColors.of(context).warning;
+    final warningContainer = AppColors.of(context).warningContainer;
+    final onWarningContainer = AppColors.of(context).onWarningContainer;
     final store = context.read<LibraryStore>();
     // 多选模式下藏掉单条操作，避免"想选中却点了收藏"。
     final actions = selectionMode
@@ -1108,21 +1118,21 @@ class PromptCard extends StatelessWidget {
                         message: '没有关联任何产物，可能是产物被删掉了，或还没关联过',
                         child: Chip(
                           visualDensity: VisualDensity.compact,
-                          backgroundColor: Colors.orange.withValues(
-                            alpha: 0.12,
-                          ),
+                          // 警告语义走主题色（浅色下 orange 在白卡上约 2.2:1，
+                          // 12px 小字读不清）。
+                          backgroundColor: warningContainer,
                           side: BorderSide(
-                            color: Colors.orange.withValues(alpha: 0.6),
+                            color: warning.withValues(alpha: 0.6),
                           ),
-                          avatar: const Icon(
+                          avatar: Icon(
                             Icons.link_off,
                             size: 14,
-                            color: Colors.orange,
+                            color: onWarningContainer,
                           ),
                           label: Text(
                             '未关联',
                             style: theme.textTheme.labelSmall?.copyWith(
-                              color: Colors.orange,
+                              color: onWarningContainer,
                             ),
                           ),
                         ),
@@ -1130,7 +1140,11 @@ class PromptCard extends StatelessWidget {
                     ),
                   if (inline) ...actions,
                   if (selectionMode && prompt.favorite)
-                    const Icon(Icons.star, size: 18, color: Colors.amber),
+                    Icon(
+                      Icons.star,
+                      size: 18,
+                      color: theme.colorScheme.tertiary,
+                    ),
                 ],
               ),
               // 窄卡片：操作放在标题下面一行，靠右。三枚按钮的宽度加起来
@@ -1229,7 +1243,10 @@ class PromptCard extends StatelessWidget {
         visualDensity: VisualDensity.compact,
         icon: Icon(
           prompt.favorite ? Icons.star : Icons.star_border,
-          color: prompt.favorite ? Colors.amber : theme.colorScheme.outline,
+          // 与缩略图 / 详情页的收藏星同一套色（tertiary）
+          color: prompt.favorite
+              ? theme.colorScheme.tertiary
+              : theme.colorScheme.outline,
         ),
         onPressed: () => store.togglePromptFavorite(prompt),
       ),

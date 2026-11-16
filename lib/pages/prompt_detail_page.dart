@@ -108,7 +108,8 @@ class _PromptDetailPageState extends State<PromptDetailPage> {
             tooltip: p.favorite ? '取消收藏' : '收藏',
             icon: Icon(
               p.favorite ? Icons.star : Icons.star_border,
-              color: p.favorite ? Colors.amber : null,
+              // 收藏与缩略图 / 列表页同一套色（tertiary），不再写死 amber
+              color: p.favorite ? Theme.of(context).colorScheme.tertiary : null,
             ),
             onPressed: () async {
               await store.api.setPromptFavorite(p.id, !p.favorite);

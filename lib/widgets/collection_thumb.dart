@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../models/models.dart';
+import '../core/theme.dart';
 import '../state/library_store.dart';
 import 'common.dart';
 import 'media_thumb.dart' show CachedThumbImage, kThumbMaxDecodeEdge;
@@ -134,7 +135,8 @@ class CollectionThumb extends StatelessWidget {
     );
 
     return Material(
-      color: theme.colorScheme.surfaceContainerHighest,
+      // 与 `MediaThumb` 同一档：占位/格底走 fill 角色，不直接取 Highest。
+      color: AppSurfaces.fill(theme.colorScheme),
       borderRadius: BorderRadius.circular(12),
       clipBehavior: Clip.antiAlias,
       child: Stack(

@@ -7,6 +7,7 @@ import '../core/inbound_auth_api.dart';
 import '../core/provider_store.dart';
 import '../core/provider_sync.dart';
 import '../core/settings_store.dart';
+import '../core/theme.dart';
 import '../models/ai_models.dart';
 import '../state/ai_workspace_store.dart';
 import '../widgets/settings_scaffold.dart';
@@ -244,7 +245,8 @@ class _AiProviderSettingsPageState extends State<AiProviderSettingsPage> {
                           color: o.skipped
                               ? Theme.of(ctx).colorScheme.outline
                               : (o.ok
-                                    ? Colors.green.shade600
+                                    // 测试通过 = 成功语义（含动态取色下的对比度）
+                                    ? AppColors.of(ctx).success
                                     : Theme.of(ctx).colorScheme.error),
                         ),
                         const SizedBox(width: 6),

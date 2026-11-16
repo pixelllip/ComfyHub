@@ -271,9 +271,11 @@ class TagsPageState extends State<TagsPage> {
                                         vertical: 2,
                                       ),
                                       decoration: BoxDecoration(
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .surfaceContainerHigh,
+                                        // 计数小胶囊：与 MetaChip、来源标签同属
+                                        // "嵌在卡片里的小格子"，走 fill 角色。
+                                        color: AppSurfaces.fill(
+                                          Theme.of(context).colorScheme,
+                                        ),
                                         borderRadius: BorderRadius.circular(8),
                                       ),
                                       child: Text(
@@ -436,8 +438,10 @@ class TagsPageState extends State<TagsPage> {
                               color: parseHexColor(c),
                               shape: BoxShape.circle,
                               border: Border.all(
+                                // 选中圈不能用白色：它画在白弹窗上，
+                                // 浅色主题里正好和底色一样，等于没有选中提示。
                                 color: colorHex == c
-                                    ? Colors.white
+                                    ? Theme.of(context).colorScheme.onSurface
                                     : Colors.transparent,
                                 width: 2,
                               ),

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../core/layout_constants.dart';
+import '../core/theme.dart';
 import '../core/workflow_blueprint.dart';
 import 'markdown_view.dart';
 import 'workflow_blueprint_painter.dart';
@@ -712,7 +713,8 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
     if (notes.isEmpty) return const SizedBox.shrink();
     return Container(
       width: double.infinity,
-      color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.55),
+      // 顶部提示条：贴在页面上的条带，走 fill 角色（不再叠 55% alpha）
+      color: AppSurfaces.fill(theme.colorScheme),
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -850,8 +852,9 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
         final issue = blueprint.issues[index];
         final colour = issue.isError
             ? theme.colorScheme.error
+            // 警告走语义色（浅色白卡上，固定琥珀只有约 2:1）
             : issue.isWarn
-            ? const Color(0xFFF9A825)
+            ? AppColors.ofTheme(theme).warning
             : theme.colorScheme.primary;
         return Card(
           margin: const EdgeInsets.only(bottom: 8),
@@ -980,9 +983,13 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
                     ? '警告'
                     : '提示'}，${issue.title}',
                 style: theme.textTheme.bodySmall?.copyWith(
+                  // 错误 / 警告 / 提示三档各自取语义色；
+                  // 以前非错误一律用琥珀，连"提示"也被画成警告。
                   color: issue.isError
                       ? theme.colorScheme.error
-                      : const Color(0xFFF9A825),
+                      : issue.isWarn
+                      ? AppColors.ofTheme(theme).warning
+                      : AppColors.ofTheme(theme).info,
                 ),
                 selectable: false,
               ),
@@ -1067,7 +1074,8 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerHighest,
+        // 节点类型胶囊：与 MetaChip 同一角色（fill）
+        color: AppSurfaces.fill(theme.colorScheme),
         borderRadius: BorderRadius.circular(4),
       ),
       child: Text(label, style: theme.textTheme.labelSmall),
@@ -1193,7 +1201,7 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
     final colour = issues.any((issue) => issue.isError)
         ? theme.colorScheme.error
         : issues.any((issue) => issue.isWarn)
-        ? const Color(0xFFF9A825)
+        ? AppColors.ofTheme(theme).warning
         : theme.colorScheme.outline;
     return Padding(
       padding: const EdgeInsets.only(bottom: 4),
@@ -1346,10 +1354,16 @@ class _InlineWidgetEditorState extends State<_InlineWidgetEditor> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final border = AppSurfaces.raisedBorder(theme.colorScheme);
     return Material(
-      elevation: 4,
-      borderRadius: BorderRadius.circular(6),
-      color: theme.colorScheme.surfaceContainerHigh,
+      // 行内编辑弹层：浮在画布上的面，与卡片同一档（raised）；
+      // 不再用 elevation 4 撑层级，边界交给描边角色。
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(6),
+        side: border == null ? BorderSide.none : BorderSide(color: border),
+      ),
+      color: AppSurfaces.raised(theme.colorScheme),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 6),
         child: TextField(

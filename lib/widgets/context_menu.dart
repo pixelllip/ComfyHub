@@ -165,6 +165,14 @@ class ContextMenuScopeState extends State<ContextMenuScope> {
 
   Widget _buildOverlay(BuildContext context, ContextMenuRequest pending) {
     final theme = Theme.of(context);
+    // 菜单面板的外观**只从主题取**（`menuTheme`）：底色 / 描边 / 圆角 / elevation
+    // 与 `MenuAnchor` 那套菜单必须一致，这里另写一份就会出现两种菜单。
+    final menuStyle = theme.menuTheme.style;
+    final menuColor =
+        menuStyle?.backgroundColor?.resolve({}) ?? theme.colorScheme.surface;
+    final menuShape =
+        menuStyle?.shape?.resolve({}) ??
+        RoundedRectangleBorder(borderRadius: BorderRadius.circular(8));
     // 菜单尺寸按屏幕边界夹一下：点得太靠右下角时不能跑出窗口
     final screen = MediaQuery.sizeOf(context);
     final estimated = pending.estimatedSize();
@@ -191,12 +199,11 @@ class ContextMenuScopeState extends State<ContextMenuScope> {
             child: TapRegion(
               groupId: _groupId,
               child: Material(
-                elevation: 8,
-                borderRadius: BorderRadius.circular(8),
+                elevation: menuStyle?.elevation?.resolve({}) ?? 3,
+                shadowColor: menuStyle?.shadowColor?.resolve({}),
+                shape: menuShape,
                 clipBehavior: Clip.antiAlias,
-                color:
-                    theme.menuTheme.style?.backgroundColor?.resolve({}) ??
-                    theme.canvasColor,
+                color: menuColor,
                 child: IntrinsicWidth(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,

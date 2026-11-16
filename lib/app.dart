@@ -239,10 +239,9 @@ class _StartupView extends StatelessWidget {
                     width: double.infinity,
                     padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
-                      color: theme.colorScheme.surfaceContainerHighest
-                          .withValues(alpha: 0.35),
+                      // 启动日志块：与代码块同一条（fill 角色），不叠 alpha
+                      color: AppSurfaces.fill(theme.colorScheme),
                       borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: theme.dividerColor),
                     ),
                     child: ListView.builder(
                       reverse: true,

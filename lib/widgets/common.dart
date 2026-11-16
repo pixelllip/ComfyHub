@@ -209,8 +209,9 @@ class FilterGroup extends StatelessWidget {
         // 只给一层**很淡的底**，**不加描边** —— 组里的 `ChoiceChip` / `FilterChip`
         // 自己就带描边，容器再套一圈会出现"双边框"，看着很脏（2026-10-11 试过）。
         // 分组靠"底色块 + 块之间的空隙"表达，足够清楚。
-        // 用 M3 的表面角色而不是 `@0.3` 的叠色：叠色在深色下会发灰、层次不清。
-        color: theme.colorScheme.surfaceContainer,
+        // 用 M3 的角色（[AppSurfaces.fill]）而不是 `@0.3` 的叠色：
+        // 叠色在深色下会发灰、层次不清；这一档也是输入框、代码块用的同一档。
+        color: AppSurfaces.fill(theme.colorScheme),
         borderRadius: AppShapes.of(context).mediumRadius,
       ),
       child: Wrap(
@@ -298,7 +299,8 @@ class KindBadge extends StatelessWidget {
     PromptKind.image => scheme.primaryContainer,
     PromptKind.video => scheme.tertiaryContainer,
     PromptKind.audio => scheme.secondaryContainer,
-    PromptKind.mixed => scheme.surfaceContainerHighest,
+    // 只有兜底档用表面角色：与其它小格子同一档（fill）
+    PromptKind.mixed => AppSurfaces.fill(scheme),
   };
 
   static Color _onContainerOf(ColorScheme scheme, PromptKind k) => switch (k) {
@@ -523,9 +525,11 @@ class CopyableText extends StatelessWidget {
           width: double.infinity,
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
-            color: theme.colorScheme.surfaceContainer,
+            // 可复制参数块 = 代码/文本块，走 fill 角色；
+            // 不再自己加 `outlineVariant` 边：深色主题下这条线会多出来，
+            // 与"色差够就不画线"的规则相抵。
+            color: AppSurfaces.fill(theme.colorScheme),
             borderRadius: AppShapes.of(context).smallRadius,
-            border: Border.all(color: theme.colorScheme.outlineVariant),
           ),
           child: SelectableText(
             value,
@@ -556,7 +560,8 @@ class MetaChip extends StatelessWidget {
       margin: const EdgeInsets.only(right: 8, bottom: 8),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerHigh,
+        // 元信息小格：与输入框、分组块同一档（fill）
+        color: AppSurfaces.fill(theme.colorScheme),
         borderRadius: AppShapes.of(context).smallRadius,
       ),
       child: Row(

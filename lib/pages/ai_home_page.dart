@@ -495,10 +495,9 @@ class _AiHomePageState extends State<AiHomePage> {
     if (wide) {
       // 三栏之间**不画分隔线**：层次由底色差表达，中间的消息区保持 `surface`。
       //
-      // 两栏**不是同一档底色**：导航栏是 `surfaceContainerLow`，会话列表再抬一档
-      // （`surfaceContainerHigh`），右侧状态栏回到 `surfaceContainerLow` 并把内容
-      // 放进 `surfaceContainerHigh` 的卡片里。这样导航栏、会话列表、右侧栏、
-      // 底部输入区四块各有各的底色，不会糊成一片。
+      // 两栏**不是同一档底色**：会话列表用 `sidebar` 角色、右侧状态栏用 `navigation`
+      // 角色；右侧栏里的卡片走 `raised`（[panelCardDecoration]），深色 High、
+      // 浅色白 + 描边。四块各有各的底色，不会糊成一片。
       final scheme = Theme.of(context).colorScheme;
       final conversationPaneColor = AppSurfaces.sidebar(scheme);
       final contextPaneColor = AppSurfaces.navigation(scheme);
@@ -848,10 +847,19 @@ class _Thread extends StatelessWidget {
         // ★ 输入区**有上限**（治本）：面板 / 已选卡片 / 多行输入加起来若超过
         //   页面剩下的高度，Colum 会直接 `BOTTOM OVERFLOWED`。给它一个上限，
         //   里面的弹层用 `Flexible` 自己收 —— 面板永远不会把输入框和底行顶出去。
-        //   （桌面没有虚拟键盘，140 只是留给消息区的最小高度，正常永远用不满。）
-        final composerMax = (constraints.maxHeight * 0.85)
-            .clamp(180.0, constraints.maxHeight)
-            .toDouble();
+        //
+        // ⚠ 上限**不能**写成"整页的 85%"（2026-11-16 真机：横屏 + 键盘时
+        // `BOTTOM OVERFLOWED BY 43 PIXELS`，底行被压到导航栏后面点不到）：
+        //   横屏 / 键盘弹起时整页只剩两三百逻辑像素，15% 留不出顶栏那 56 +
+        //   状态栏内边距的高度。也不能再 `clamp(180.0, …)`：可用高度比 180 还小时
+        //   lower > upper，`clamp` 直接抛 `Invalid argument(s): 180.0`。
+        //   所以按"**顶栏 + 手机上那条连接横幅**实际占掉的高度"扣，剩下的才给输入区。
+        final topChrome =
+            MediaQuery.paddingOf(context).top +
+            kToolbarHeight +
+            (store.desktopUnreachable ? 64.0 : 0.0) +
+            8.0;
+        final composerMax = math.max(0.0, constraints.maxHeight - topChrome);
         return Column(
           // `stretch` 不能省略（否则聊天主体与两侧边栏之间出现大片空白）。
           //
@@ -2086,11 +2094,13 @@ class _MessageBubble extends StatelessWidget {
     final theme = Theme.of(context);
     final m = message;
     final align = m.isUser ? CrossAxisAlignment.end : CrossAxisAlignment.start;
-    // 请求气泡 = primaryContainer（M3 的"我"侧），助手气泡 = surfaceContainerHigh
+    // 请求气泡 = primaryContainer（M3 的"我"侧）；助手气泡 = [AppSurfaces.raised]
     // （实色，不再叠 alpha：叠色在深色下会发灰、在动态取色下还会串色）。
-    final bg = m.isUser
-        ? theme.colorScheme.primaryContainer
-        : theme.colorScheme.surfaceContainerHigh;
+    // 助手气泡是"浮在页面上的一块"，不能直接取 `surfaceContainerHigh`：那一档在
+    // 深色里是抬起、在浅色里却是比页面更深的灰，同一条消息两套主题观感相反。
+    final scheme = theme.colorScheme;
+    final bg = m.isUser ? scheme.primaryContainer : AppSurfaces.raised(scheme);
+    final bgBorder = m.isUser ? null : AppSurfaces.raisedBorder(scheme);
     // M3 表达性气泡：大圆角 + 靠近说话人的一角收小（请求消息靠右、助手靠左）。
     final bubbleShape = BorderRadius.only(
       topLeft: const Radius.circular(16),
@@ -2135,7 +2145,11 @@ class _MessageBubble extends StatelessWidget {
           width: m.isUser ? null : double.infinity,
           margin: const EdgeInsets.symmetric(vertical: 6),
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          decoration: BoxDecoration(color: bg, borderRadius: bubbleShape),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: bubbleShape,
+            border: bgBorder == null ? null : Border.all(color: bgBorder),
+          ),
           // 整条气泡为一个选择域：
           // 一段回复被解析成很多个块（段落 / 标题 / 列表 / 表格 / 代码块），
           // 每块一个 SelectableText 的话，鼠标拖到当前块末尾就拉不动了。
@@ -2641,9 +2655,11 @@ class _ToolSection extends StatelessWidget {
       margin: const EdgeInsets.only(bottom: 6),
       padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
       decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerHighest,
+        // 工具卡里的分组块：嵌在卡片里的那一层底，走 fill 角色。
+        // 以前用 `Highest` + 一圈 divider 色描边 —— 浅色下是最重的灰，
+        // 深色下却比卡片还亮，"凹槽"和"抬起"两套观感。
+        color: AppSurfaces.fill(theme.colorScheme),
         borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: theme.dividerColor.withValues(alpha: 0.6)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2741,11 +2757,11 @@ class _ProducedMediaCard extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(8),
       decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerHighest.withValues(
-          alpha: 0.45,
-        ),
+        // 产物条：气泡里的分组块，走 fill 角色（浅色深一档、深色亮一档）。
+        // 以前是 `Highest@0.45` + 一圈 divider 色：浅色下叠完几乎和气泡同色，
+        // 只能靠描边撑边界。
+        color: AppSurfaces.fill(theme.colorScheme),
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: theme.dividerColor),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2795,8 +2811,8 @@ class _ProducedMediaCard extends StatelessWidget {
                               headers: mediaHeaders,
                               fit: BoxFit.cover,
                               errorBuilder: (_, _, _) => Container(
-                                color:
-                                    theme.colorScheme.surfaceContainerHighest,
+                                // 破图占位：fill 角色（与周围分组块同一档）
+                                color: AppSurfaces.fill(theme.colorScheme),
                                 child: Icon(
                                   Icons.image_not_supported_outlined,
                                   size: 18,
@@ -4250,10 +4266,10 @@ class _ComposerState extends State<_Composer> {
     final inputMax = _inputMaxLines;
 
     return Container(
-      // 输入区与消息区之间**不画横线**：换成比消息区高两档的底色，
-      // 让"这里开始是输入区"由色阶表达（Material 3 的分层方式）。
-      // 比左右两栏再高一档，避免和导航栏 / 会话列表糊成同一个灰块。
-      color: theme.colorScheme.surfaceContainer,
+      // 输入区是嵌在页面里的"底盘"（不是浮起来的卡片），走 fill 角色：
+      // 浅色比页面深一档、深色比页面亮一档，和输入框、分组容器同一档。
+      // 不再直接写 `surfaceContainer`（那样浅色/深色各说各话）。
+      color: AppSurfaces.fill(theme.colorScheme),
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
       // 内容超出上限时**整块向上滚**（`reverse` = 停在底部）：
       // 附件 / 提示横幅 / Skill 菜单 / 已选卡片再多，输入框与底行也始终贴着底部，
@@ -4333,12 +4349,14 @@ class _ComposerState extends State<_Composer> {
                   // 底色必须由 Material 给：用 Container 的 decoration 会盖掉
                   // ListTile 的水波纹（Flutter 会直接抛断言）
                   child: Material(
-                    color: theme.colorScheme.surfaceContainerHighest.withValues(
-                      alpha: 0.4,
-                    ),
+                    // `/` 技能弹层：浮在输入区之上、可能压住任意内容，
+                    // 与菜单同一档（raised + floatingBorder），不要自己叠 alpha。
+                    color: AppSurfaces.raised(theme.colorScheme),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(8),
-                      side: BorderSide(color: theme.dividerColor),
+                      side: BorderSide(
+                        color: AppSurfaces.floatingBorder(theme.colorScheme),
+                      ),
                     ),
                     clipBehavior: Clip.antiAlias,
                     child: ListView.builder(
@@ -4660,13 +4678,19 @@ class _ComposerState extends State<_Composer> {
                     .toLowerCase();
             return tokens.every((token) => haystack.contains(token));
           }).toList();
+    final panelBorder = AppSurfaces.raisedBorder(theme.colorScheme);
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
       child: Material(
-        color: theme.colorScheme.surfaceContainerHigh,
+        // 浮在输入区上方的预设 / 技能面板：与卡片、对话框同一档（raised）。
+        // 以前写死 `High` + 一圈描边 —— 浅色下 High 比输入区底盘还深，
+        // "浮起来"反了；描边在深色下又与"色差够就不画线"的规则相抵。
+        color: AppSurfaces.raised(theme.colorScheme),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(12),
-          side: BorderSide(color: theme.colorScheme.outlineVariant),
+          side: panelBorder == null
+              ? BorderSide.none
+              : BorderSide(color: panelBorder),
         ),
         clipBehavior: Clip.antiAlias,
         child: SizedBox(
@@ -5786,10 +5810,23 @@ class _AttachmentTile extends StatelessWidget {
                         ),
                       ),
                     if (blocked)
-                      const Positioned(
+                      Positioned(
                         left: 3,
                         bottom: 3,
-                        child: Icon(Icons.block, size: 15, color: Colors.white),
+                        // 压在缩略图上 → 必须自带深底：没图时下面是 fill 占位块，
+                        // 白图标在浅色主题里会消失。
+                        child: Container(
+                          padding: const EdgeInsets.all(2),
+                          decoration: const BoxDecoration(
+                            color: Colors.black54,
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(
+                            Icons.block,
+                            size: 13,
+                            color: Colors.white,
+                          ),
+                        ),
                       ),
                     Positioned(
                       top: -6,
@@ -5877,9 +5914,9 @@ class _AttachmentTile extends StatelessWidget {
   Widget _iconFallback(BuildContext context, {bool dim = false}) {
     final theme = Theme.of(context);
     return Container(
-      color: theme.colorScheme.surfaceContainerHighest.withValues(
-        alpha: dim ? 0.3 : 0.6,
-      ),
+      // 附件缩略图的占位底：与输入框、分组块同一档（fill）。
+      color: AppSurfaces.fill(theme.colorScheme)
+          .withValues(alpha: dim ? 0.3 : 0.6),
       child: Center(
         child: Icon(
           attachmentIcon(attachment.modality),
@@ -6140,13 +6177,12 @@ class _ComfyProgress extends StatelessWidget {
 /// 刻意**手写**而不是直接 `Card`：Skills 那一块要罩住"标题 + 懒构建的条目列表"，
 /// 只能用 `DecoratedSliver`（它只吃 `Decoration`，给不了 `Card`）。
 /// 两处共用这一个函数，就不会出现"只有实时进度有卡片"或者几张卡长得不一样。
-/// 数值与主题里的 `cardTheme` 对齐（M3 的 surfaceContainerLow、14 圆角、
-/// outlineVariant@0.5 描边）。
-/// 与 `cardTheme` 对齐的"填充卡"：实心 surfaceContainerHigh + 24 圆角，无描边。
-BoxDecoration panelCardDecoration(ThemeData theme) => BoxDecoration(
-  color: theme.colorScheme.surfaceContainerHigh,
-  borderRadius: BorderRadius.circular(24),
-);
+///
+/// 底色与描边走主题里的卡片角色（[AppSurfaces.raisedBox]）：深色 High、浅色白 + 描边。
+/// 以前固定写 `surfaceContainerHigh`，浅色下右侧栏每张卡都是一块比页面深的灰
+/// （用户报的"浅色模式观感不舒服"就包括这里）。
+BoxDecoration panelCardDecoration(ThemeData theme) =>
+    AppSurfaces.raisedBox(theme, borderRadius: BorderRadius.circular(24));
 
 /// 右侧栏里的一块：统一的卡片容器 + 一行标题（可选右侧动作）。
 ///
@@ -6547,10 +6583,14 @@ class _CardPickerSheetState extends State<_CardPickerSheet> {
     final shown = _tabIndex == 1
         ? _styles.length
         : (_tabIndex == 2 ? _presets.length : _characters.length);
+    final border = AppSurfaces.raisedBorder(theme.colorScheme);
     return Material(
-      color: theme.colorScheme.surfaceContainerHigh,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      // 这是"卡片选择"面板（弹在输入区上方），与底部面板同属"浮在页面上的面"，
+      // 走 raised 角色：深色 High，浅色白 + 描边。
+      color: AppSurfaces.raised(theme.colorScheme),
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+        side: border == null ? BorderSide.none : BorderSide(color: border),
       ),
       clipBehavior: Clip.antiAlias,
       child: Column(

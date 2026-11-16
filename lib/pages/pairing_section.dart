@@ -10,6 +10,7 @@ import '../core/inbound_auth_api.dart';
 import '../core/pairing_payload.dart';
 import '../core/pairing_token.dart';
 import '../core/sync_endpoints.dart';
+import '../core/theme.dart';
 import '../widgets/pairing_qr.dart';
 import 'scan_pairing_page.dart';
 
@@ -899,10 +900,11 @@ class _PairingSectionState extends State<PairingSection> {
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Icon(
+            Icon(
               Icons.check_circle_outline,
               size: 18,
-              color: Colors.green,
+              // 成功语义走 AppColors（浅色下 Colors.green 对比度不足）
+              color: AppColors.ofTheme(theme).success,
             ),
             const SizedBox(width: 8),
             Expanded(
@@ -1084,7 +1086,9 @@ class _PairingSectionState extends State<PairingSection> {
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Material(
-        color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.3),
+        // 配对会话卡 / 开关行底：嵌在卡片里的分组块，走 fill 角色；
+        // 不再用 `Highest@0.3`（浅色白卡上叠出来几乎同色）。
+        color: AppSurfaces.fill(theme.colorScheme),
         borderRadius: BorderRadius.circular(12),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -1374,7 +1378,10 @@ class _PairingSectionState extends State<PairingSection> {
                 Icon(
                   _paired ? Icons.link : Icons.link_off,
                   size: 18,
-                  color: _paired ? Colors.green : theme.colorScheme.outline,
+                  // 已配对 = 成功语义（AppColors.success），未配对用中性色
+                  color: _paired
+                      ? AppColors.ofTheme(theme).success
+                      : theme.colorScheme.outline,
                 ),
                 const SizedBox(width: 8),
                 Expanded(
@@ -1462,7 +1469,8 @@ class _PairingSectionState extends State<PairingSection> {
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Material(
-        color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.3),
+        // 与上面那张配对卡同一档（fill 角色）
+        color: AppSurfaces.fill(theme.colorScheme),
         borderRadius: BorderRadius.circular(12),
         clipBehavior: Clip.antiAlias,
         child: Padding(

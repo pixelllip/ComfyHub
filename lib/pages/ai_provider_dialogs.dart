@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../core/theme.dart';
 import '../models/ai_models.dart';
 import 'ai_provider_widgets.dart';
 
@@ -437,15 +438,15 @@ class _AiProviderDialogState extends State<AiProviderDialog> {
                   onPressed: () => setState(() {
                     _advancedOpen = !_advancedOpen;
                     // 第一次展开时给一行空白，省掉再点一次「添加」
-                    if (_advancedOpen && _headerRows.isEmpty && _queryRows.isEmpty) {
+                    if (_advancedOpen &&
+                        _headerRows.isEmpty &&
+                        _queryRows.isEmpty) {
                       _headerRows.add(_newRow('', ''));
                       _queryRows.add(_newRow('', ''));
                     }
                   }),
                   icon: Icon(
-                    _advancedOpen
-                        ? Icons.expand_less
-                        : Icons.expand_more,
+                    _advancedOpen ? Icons.expand_less : Icons.expand_more,
                     size: 18,
                   ),
                   label: Text(
@@ -735,7 +736,9 @@ class AiSourceChip extends StatelessWidget {
         theme.colorScheme.onSecondaryContainer,
       ),
       _ => (
-        theme.colorScheme.surfaceContainerHighest,
+        // 兜底来源标签：与其它"小格子"同一档（fill 角色），
+        // 不再单独取 Highest（浅色下比对话框深一档，像块灰）。
+        AppSurfaces.fill(theme.colorScheme),
         theme.colorScheme.outline,
       ),
     };

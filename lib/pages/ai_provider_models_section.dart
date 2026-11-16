@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../core/ai_api_client.dart';
 import '../core/provider_store.dart';
+import '../core/theme.dart';
 import '../models/ai_models.dart';
 import '../state/ai_workspace_store.dart';
 import 'ai_model_capability_card.dart';
@@ -229,8 +230,10 @@ class _AiProviderModelsSectionState extends State<AiProviderModelsSection> {
         // 保存按钮常驻底部：69 个模型不用一路滚到底才找得到它
         Container(
           decoration: BoxDecoration(
+            // 底部常驻保存条 = 工具条，走 band 角色。
+            // 以前用 `surface`，底色和页面一模一样，只剩那条线在分区。
             border: Border(top: BorderSide(color: theme.dividerColor)),
-            color: theme.colorScheme.surface,
+            color: AppSurfaces.band(theme.colorScheme),
           ),
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
           child: Row(

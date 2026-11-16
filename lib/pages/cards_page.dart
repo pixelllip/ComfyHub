@@ -222,6 +222,9 @@ class CardsViewState extends State<CardsView> {
           FilledButton(
             style: FilledButton.styleFrom(
               backgroundColor: Theme.of(ctx).colorScheme.error,
+              // 危险按钮自己给前景色：只用背景色时 M3 会套默认前景，
+              // 两套主题下都不保证压在 error 上读得清。
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
             ),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('删除'),
@@ -588,7 +591,8 @@ class _CardTile extends StatelessWidget {
                         height: 64,
                         alignment: Alignment.center,
                         decoration: BoxDecoration(
-                          color: theme.colorScheme.surfaceContainerHighest,
+                          // 缩略图格子底：走 fill 角色（浅色深一档、深色亮一档）
+                          color: AppSurfaces.fill(theme.colorScheme),
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: Text(
@@ -679,7 +683,7 @@ class _ExampleThumb extends StatelessWidget {
     };
     final child = imageUrl == null
         ? Container(
-            color: theme.colorScheme.surfaceContainerHighest,
+            color: AppSurfaces.fill(theme.colorScheme),
             alignment: Alignment.center,
             child: Icon(
               Icons.graphic_eq,
@@ -692,7 +696,7 @@ class _ExampleThumb extends StatelessWidget {
             cacheWidth: 128,
             filterQuality: FilterQuality.low,
             errorBuilder: (_, _, _) => Container(
-              color: theme.colorScheme.surfaceContainerHighest,
+              color: AppSurfaces.fill(theme.colorScheme),
               alignment: Alignment.center,
               child: Icon(
                 Icons.image_not_supported_outlined,
@@ -707,7 +711,7 @@ class _ExampleThumb extends StatelessWidget {
       child: Material(
         borderRadius: BorderRadius.circular(8),
         clipBehavior: Clip.antiAlias,
-        color: theme.colorScheme.surfaceContainerHighest,
+        color: AppSurfaces.fill(theme.colorScheme),
         child: InkWell(
           onTap: onTap,
           child: Stack(
@@ -725,11 +729,15 @@ class _ExampleThumb extends StatelessWidget {
                     media.kind == MediaKind.video
                         ? Icons.play_arrow_rounded
                         : Icons.graphic_eq,
-                    color: Colors.white,
+                    // 白图标只在"真的有画面"时才成立；音频没有封面，
+                    // 下面是 fill 占位块，浅色主题里白图标会直接消失。
+                    color: imageUrl == null
+                        ? theme.colorScheme.onSurfaceVariant
+                        : Colors.white,
                     size: 22,
-                    shadows: const [
-                      Shadow(blurRadius: 3, color: Colors.black87),
-                    ],
+                    shadows: imageUrl == null
+                        ? null
+                        : const [Shadow(blurRadius: 3, color: Colors.black87)],
                   ),
                 ),
             ],
@@ -1126,7 +1134,9 @@ class _PickerTile extends StatelessWidget {
       MediaKind.audio => null,
     };
     return Material(
-      color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
+      // 选图格子的底：fill 角色；音频（没有封面）时白字白图标会看不见，
+      // 所以前景色按"有没有画面"分档，见下面两处。
+      color: AppSurfaces.fill(theme.colorScheme),
       borderRadius: BorderRadius.circular(10),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
@@ -1165,9 +1175,14 @@ class _PickerTile extends StatelessWidget {
                   media.kind == MediaKind.video
                       ? Icons.play_arrow_rounded
                       : Icons.graphic_eq,
-                  color: Colors.white,
+                  // 音频没有封面，下面是 fill 占位块：白图标只在有画面时才用
+                  color: imageUrl == null
+                      ? theme.colorScheme.onSurfaceVariant
+                      : Colors.white,
                   size: 26,
-                  shadows: const [Shadow(blurRadius: 3, color: Colors.black87)],
+                  shadows: imageUrl == null
+                      ? null
+                      : const [Shadow(blurRadius: 3, color: Colors.black87)],
                 ),
               ),
             Positioned(
@@ -1178,11 +1193,16 @@ class _PickerTile extends StatelessWidget {
                 media.title.isEmpty ? media.originalName : media.title,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Colors.white,
+                style: TextStyle(
+                  // 同上：没有画面时压在 fill 占位块上，用主题前景色
+                  color: imageUrl == null
+                      ? theme.colorScheme.onSurface
+                      : Colors.white,
                   fontSize: 10.5,
                   fontWeight: FontWeight.w600,
-                  shadows: [Shadow(blurRadius: 3, color: Colors.black87)],
+                  shadows: imageUrl == null
+                      ? null
+                      : const [Shadow(blurRadius: 3, color: Colors.black87)],
                 ),
               ),
             ),
@@ -1198,7 +1218,13 @@ class _PickerTile extends StatelessWidget {
                   border: Border.all(color: Colors.white70, width: 1.2),
                 ),
                 child: selected
-                    ? const Icon(Icons.check, size: 13, color: Colors.white)
+                    // 勾画在主色块上：必须用 onPrimary。深色主题的 primary 是
+                    // 浅紫，白勾只有约 1.6:1，几乎看不见。
+                    ? Icon(
+                        Icons.check,
+                        size: 13,
+                        color: theme.colorScheme.onPrimary,
+                      )
                     : null,
               ),
             ),

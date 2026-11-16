@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../core/theme.dart';
 import '../models/ai_models.dart';
 
 /// 「手机排队提交」的回执卡。
@@ -173,7 +174,8 @@ class SubmitResultCard extends StatelessWidget {
                             headers: mediaHeaders,
                             fit: BoxFit.cover,
                             errorBuilder: (_, _, _) => Container(
-                              color: theme.colorScheme.surfaceContainerHighest,
+                              // 破图占位：fill 角色（与缩略图占位同一档）
+                              color: AppSurfaces.fill(theme.colorScheme),
                               child: Icon(
                                 Icons.image_not_supported_outlined,
                                 size: 18,

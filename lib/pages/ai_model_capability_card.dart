@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../core/theme.dart';
 import '../models/ai_models.dart';
 
 /// 「模型能力目录」卡片（挪进 Provider 详情中）。
@@ -116,7 +117,8 @@ class AiModelCapabilityCard extends StatelessWidget {
                     decoration: BoxDecoration(
                       color: remoteStale
                           ? theme.colorScheme.errorContainer
-                          : theme.colorScheme.surfaceContainerHighest,
+                          // 来源标签：与其它小格子同一档（fill）
+                          : AppSurfaces.fill(theme.colorScheme),
                       borderRadius: BorderRadius.circular(6),
                     ),
                     child: Text(
