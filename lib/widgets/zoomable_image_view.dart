@@ -691,6 +691,7 @@ Future<void> showImagePreview(
   BuildContext context, {
   required String url,
   Size? imageSize,
+  Map<String, String> headers = const {},
   void Function(BuildContext context, Offset globalPosition)?
   onSecondaryTapDown,
 }) {
@@ -720,7 +721,13 @@ Future<void> showImagePreview(
                   Positioned.fill(
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(12),
-                      child: ZoomableImageView(url: url, imageSize: imageSize),
+                      child: ZoomableImageView(
+                        url: url,
+                        imageSize: imageSize,
+                        // 手机从局域网读桌面附件时没有配对令牌会被 403（缩略图与
+                        // 大图必须带**同一组头**，否则点开就只剩破图）。
+                        imageProvider: NetworkImage(url, headers: headers),
+                      ),
                     ),
                   ),
                   Positioned(

@@ -415,6 +415,9 @@ CREATE TABLE _outbox (
 | 通知权限 | 第一次真正要跑 Run / 发消息时才问（不在冷启动弹），设置「偏好」里打开回复通知时也会问；拒绝不影响 Run | `MainActivity.requestNotificationPermissionIfNeeded()`、`ReplyNotificationBridge.kt` |
 | AI 回复通知 | 答完 / 失败各发一条系统通知（标题 = 对话名，摘要 = 回复第一句或失败原因）；设置「偏好 → 通知」可整体关闭；与前台服务的"正在生成"通知分开 | `AiWorkspaceStore`、`lib/core/system_notifications.dart`、`ReplyNotificationBridge.kt`、`windows/runner/notification_channel.cpp` |
 | 附件（本地 Run） | 图片**真的内联**进上游请求；当前用户消息尾部带 `name=id` 清单，模型能把 id 传给 `comfy_queue_submit` | `HarnessRunner.inlineAttachments()`、`RunRequest.attachments` |
+| 附件上传（手机 → 桌面） | multipart **带配对令牌**（`X-ComfyHub-Token`）；不带的请求在局域网上一律 403，选图会永远退成 `local-…`（2026-11-16 真机） | `AiApiClient._uploadHeaders`、`AiWorkspaceStore._promoteLocalAttachments` |
+| 提问（本机 Run） | 与桌面同一套写法：`questions[]`（最多 5 题、一张卡分页）/ 单问 `question`；选项可带图；一题一条**嵌套** `user.question`；没答 / 跳过按"他没回答"**成功放行**；点「跳过」走本机闸门（不是桌面 HTTP）；Run 停止 / 收尾会收掉还挂着的提问 | `AskUserQuestionTool`、`MobileAskGate`、`HarnessBridge.skipQuestion` |
+| 提问配图 | `image.attachmentId` + `region` 交给桌面的 `POST /api/ai/attachments/{id}/crop` 裁成一条真附件，界面按后端相对地址显示 | `BuiltinTools.resolveAskAttachment`、`server-rs/src/media/attachments.rs` |
 | 附件（桌面离线） | 选文件先试上传桌面；桌面不可达时收成 `local-` 本机附件（本机缩略图 + 本地路径），r2i 提示词设计照常做；队列提交前需连桌面重新上传 | `AiWorkspaceStore._addLocalFallback`、`_AttachmentTile` |
 | 附件（r2i） | 排队提交带 `attachmentIds`；桌面把 id 按顺序映射到工作流 `LoadImage` 节点，数量对不上就明确失败 | `submit_queue.rs`、`SubmitJobPayload.kt` |
 | 长期记忆 | `remember` 写**桌面** `memory.md`（与系统提示、界面同一份真源）；桌面不在线返回 `MEMORY_OFFLINE`，不再写本机第二份 | `BuiltinTools.RememberTool`、`docs/tool-scope-contract.md` |

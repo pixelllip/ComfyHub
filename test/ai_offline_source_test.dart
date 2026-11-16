@@ -259,6 +259,12 @@ class _FakeLocalSource implements RunEventSource, LocalSkillSource {
     calls.add('answerQuestion');
     return true;
   }
+
+  @override
+  Future<bool> skipQuestion(String questionId) async {
+    calls.add('skipQuestion');
+    return true;
+  }
 }
 
 AiProvider _provider() => const AiProvider(
@@ -318,6 +324,36 @@ void main() {
       eventChannel: const EventChannel('test/harness/events'),
     );
     expect(local.isLocal, isTrue);
+  });
+
+  test('手机跳过提问走本机闸门，不打桌面的 /questions/{id}/skip', () async {
+    // 手机上的 `ask_user_question` 活在本机 Kotlin 闸门里，桌面的 `ai_questions` 表
+    // 根本没有这条 id。直接打桌面 HTTP 的后果（2026-11-16 真机）：
+    // 「跳过失败，提问不存在或已过期」。
+    final remoteCalls = <String>[];
+    final api = AiApiClient(
+      'http://127.0.0.1:8080',
+      client: MockClient((request) async {
+        remoteCalls.add('${request.method} ${request.url.path}');
+        return http.Response(jsonEncode(<String, dynamic>{}), 404);
+      }),
+    );
+    final source = _FakeLocalSource();
+    final store = AiWorkspaceStore(api: api, source: source);
+
+    final result = await store.skipQuestion('local-question-1');
+
+    expect(result.ok, isTrue, reason: result.message);
+    expect(
+      source.calls,
+      contains('skipQuestion'),
+      reason: '必须交给本机 harness',
+    );
+    expect(
+      remoteCalls.where((c) => c.contains('/questions/')),
+      isEmpty,
+      reason: '桌面没有这条提问，打过去只会 404',
+    );
   });
 
   test('send() 全程走本地源：建会话 / 起 Run / 收事件 / 收尾对齐，且不打任何远端接口', () async {
@@ -399,11 +435,16 @@ void main() {
     final image = File('${temp.path}/ref.png')..writeAsBytesSync([1, 2, 3]);
 
     final uploaded = <String>[];
+    // 手机从**局域网**传附件时，桌面的配对闸门会挡掉不带令牌的请求（403）。
+    // 这里把令牌头记下来：没有它，真机上每次补传都会静默失败（2026-11-16）。
+    final uploadHeaders = <String, String>{};
     final api = AiApiClient(
       'http://127.0.0.1:8080',
+      tokenProvider: () => 'pair-token',
       client: MockClient((request) async {
         if (request.url.path == '/api/ai/attachments' && request.method == 'POST') {
           uploaded.add(request.url.path);
+          uploadHeaders.addAll(request.headers);
           return http.Response(
             jsonEncode({
               'items': [
@@ -443,6 +484,16 @@ void main() {
     await store.send('照着这张图写 r2i 提示词');
 
     expect(uploaded, ['/api/ai/attachments'], reason: '发送前要补传一次');
+    expect(
+      uploadHeaders['X-ComfyHub-Token'],
+      'pair-token',
+      reason: '手机传附件必须带配对令牌，否则桌面一律 403（真机上表现为永远退回 local- id）',
+    );
+    expect(
+      uploadHeaders['Content-Type'] ?? '',
+      isNot(contains('application/json')),
+      reason: '带令牌不能顺手把 multipart 的 boundary 覆盖成 application/json',
+    );
     expect(
       source.starts.single.attachmentIds,
       ['remote-1'],

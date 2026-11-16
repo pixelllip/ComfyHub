@@ -1069,6 +1069,12 @@ pub fn router() -> Router<AppState> {
             "/api/ai/attachments/{id}",
             axum::routing::get(get_one).delete(delete_one),
         )
+        // 提问卡配图的裁图出口（手机本地 Run 用）：手机不碰解码、也不自己拼路径，
+        // 裁出来必须是**一条真附件**（有 id、有缩略图、重开 App 还在）。
+        .route(
+            "/api/ai/attachments/{id}/crop",
+            axum::routing::post(crop_endpoint),
+        )
         .route(
             "/api/ai/attachments/{id}/file",
             axum::routing::get(get_file),
@@ -1381,6 +1387,44 @@ async fn get_one(
     let dto = get(&state, &id)?
         .ok_or_else(|| ApiError::ai("CONFIG_ERROR", format!("附件不存在: {id}")))?;
     Ok(Json(dto))
+}
+
+/// `POST /api/ai/attachments/{id}/crop` 的请求体（手机提问卡的配图裁图用）。
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CropRequest {
+    /// 归一化裁剪区 `x,y,w,h`（0~1，左上角原点）。
+    pub region: String,
+    /// 新附件的显示名；缺省用「裁图.png」。
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// `POST /api/ai/attachments/{id}/crop`：从一张图片附件上裁一块，存成**新附件**。
+///
+/// 为什么要有这条 HTTP 出口（2026-11-16）：手机上的 `ask_user_question` 跑在
+/// **本机 Kotlin harness** 里，拿不到 Rust 侧的 [`crop_image`]；而提问卡的配图必须是
+/// 一条真附件（界面按 `imageUrl` 显示、重开会话还在）。手机把 `image.attachmentId` +
+/// `region` 原样转给桌面这条端点，看到的与桌面自己提问时完全一样。
+async fn crop_endpoint(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<CropRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let name = body
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .unwrap_or("裁图.png");
+    let dto = crop_image(&state, &id, &body.region, name)?;
+    Ok(Json(serde_json::json!({
+        "id": dto.id,
+        "url": file_url(&dto.id),
+        "name": dto.name,
+        "width": dto.width,
+        "height": dto.height,
+    })))
 }
 
 /// `GET /api/ai/attachments/stats`：缓存有多少、按来源分。

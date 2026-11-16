@@ -113,6 +113,9 @@ class _FakeSource implements RunEventSource {
     String? answer, {
     int? optionIndex,
   }) async => true;
+
+  @override
+  Future<bool> skipQuestion(String questionId) async => true;
 }
 
 AiWorkspaceStore _store(_FakeSource source, List<AiReplyNotice> notices) {

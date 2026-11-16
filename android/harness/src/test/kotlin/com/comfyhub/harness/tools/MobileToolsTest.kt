@@ -11,6 +11,9 @@ import com.comfyhub.harness.store.OutboxKind
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -195,13 +198,22 @@ class MobileToolsTest {
     fun `R8：先 open 再发事件 —— 用户手快先答不会落空`() = runBlocking {
         val emitted = mutableListOf<Pair<String, JsonObject>>()
         val gate = MobileAskGate(timeoutMs = 2_000)
+        // 与 HarnessRunner 同一条接线：作答时立刻发 `user.question.answered`
+        gate.onAnswered = { id, _, answer ->
+            emitted += "user.question.answered" to buildJsonObject {
+                put("questionId", id)
+                put("answer", answer.text)
+            }
+        }
         val ctx = context(askGate = gate, emitted = emitted)
 
         val thread = kotlin.concurrent.thread {
             // 等事件发出来（说明 open 已经发生），再"手快"回答
             while (emitted.none { it.first == "user.question" }) Thread.sleep(5)
-            val questionId = emitted.first { it.first == "user.question" }.second["questionId"]!!.toString().trim('"')
-            gate.answer(questionId, "要赛博朋克风格")
+            val questionId = emitted.first { it.first == "user.question" }.second["question"]
+                ?.jsonObject?.get("questionId")?.jsonPrimitive?.content ?: error("事件里没有 questionId")
+            // 点选项：前端只给 optionIndex，text 为空 —— 工具必须把它翻成选项原文
+            gate.answer(questionId, "", optionIndex = 1)
         }
 
         val out = MobileToolRegistry(BuiltinTools.all()).invoke(
@@ -211,19 +223,172 @@ class MobileToolsTest {
         thread.join()
 
         assertTrue(out.ok)
-        assertEquals("要赛博朋克风格", out.content)
+        assertTrue(
+            "点按钮时 answer 文本是空的，工具要把选项原文翻出来：${out.content}",
+            out.content.contains("国风"),
+        )
         assertEquals("user.question", emitted[0].first)
         assertEquals("user.question.answered", emitted[1].first)
     }
 
     @Test
-    fun `R8：没人回答时如实报'没答'，不许假装答了`() = runBlocking {
+    fun `R8：没人回答时如实说没答并放行，不算工具失败`() = runBlocking {
+        // 与桌面同语义：没答 / 超时都按"他没回答"处理，模型据已有信息继续。
+        // 以前这里回 ASK_UNANSWERED，模型当成"参数写错了"又重开一张卡（2026-11-16 真机）。
         val out = MobileToolRegistry(BuiltinTools.all()).invoke(
             ToolCallRequest("c1", "ask_user_question", """{"question":"在吗"}"""),
             context(askGate = MobileAskGate(timeoutMs = 50)),
         )
-        assertFalse(out.ok)
-        assertEquals("ASK_UNANSWERED", out.errorCode)
+        assertTrue("没答不是工具失败：${out.content}", out.ok)
+        assertTrue(out.content.contains("【用户未回答】"))
+        val hint = out.jsonPayload!!["hint"]!!.jsonPrimitive.content
+        assertTrue("要明确告诉模型别原样再问：$hint", hint.contains("不要"))
+    }
+
+    @Test
+    fun `questions 数组：一张卡多题、一题一条嵌套事件、答案按题回填`() = runBlocking {
+        val emitted = mutableListOf<Pair<String, JsonObject>>()
+        val gate = MobileAskGate(timeoutMs = 2_000)
+        val ctx = context(askGate = gate, emitted = emitted)
+
+        val thread = kotlin.concurrent.thread {
+            while (emitted.count { it.first == "user.question" } < 2) Thread.sleep(5)
+            val questions = emitted.filter { it.first == "user.question" }
+                .map { it.second["question"]!!.jsonObject }
+            gate.answer(questions[0]["questionId"]!!.jsonPrimitive.content, "用第二张参考图")
+            gate.answer(questions[1]["questionId"]!!.jsonPrimitive.content, "")
+        }
+
+        val out = MobileToolRegistry(BuiltinTools.all()).invoke(
+            ToolCallRequest(
+                "c1",
+                "ask_user_question",
+                """{"questions":[
+                    {"question":"参考图用哪张？","options":["第一张","第二张"]},
+                    {"question":"输出尺寸？","options":["1024","1536"],"header":"尺寸","multiSelect":true}
+                ]}""",
+            ),
+            ctx,
+        )
+        thread.join()
+
+        assertTrue(out.content, out.ok)
+        // 一题一条事件，载荷是**嵌套**的 question 对象（平铺的话界面解不出提问）
+        val questions = emitted.filter { it.first == "user.question" }.map { it.second }
+        assertEquals(2, questions.size)
+        assertEquals("r1", questions[0]["runId"]!!.jsonPrimitive.content)
+        val first = questions[0]["question"]!!.jsonObject
+        val second = questions[1]["question"]!!.jsonObject
+        assertEquals(0, first["index"]!!.jsonPrimitive.int)
+        assertEquals(2, first["total"]!!.jsonPrimitive.int)
+        assertEquals(
+            "同一张卡要共享 groupId",
+            first["groupId"]!!.jsonPrimitive.content,
+            second["groupId"]!!.jsonPrimitive.content,
+        )
+        assertEquals("尺寸", second["header"]!!.jsonPrimitive.content)
+        assertEquals(true, second["multiSelect"]!!.jsonPrimitive.content.toBoolean())
+        assertEquals(
+            listOf("第一张", "第二张"),
+            (first["options"] as kotlinx.serialization.json.JsonArray).map { it.jsonPrimitive.content },
+        )
+
+        // 工具结果：整张卡 + 逐题答案（跳过的题如实写"未回答"）
+        val payload = out.jsonPayload!!
+        assertEquals(2, payload["askedCount"]!!.jsonPrimitive.int)
+        assertEquals(1, payload["answeredCount"]!!.jsonPrimitive.int)
+        assertEquals(2, (payload["askedAll"] as kotlinx.serialization.json.JsonArray).size)
+        assertTrue(out.content.contains("用第二张参考图"))
+        assertTrue("跳过的题必须如实说：${out.content}", out.content.contains("（用户跳过 / 未回答）"))
+        assertTrue(payload["hint"]!!.jsonPrimitive.content.contains("跳过的 1 题"))
+    }
+
+    @Test
+    fun `参数错要说清怎么写：缺问题、超过 5 题都明确失败`() = runBlocking {
+        val registry = MobileToolRegistry(BuiltinTools.all())
+        val empty = registry.invoke(ToolCallRequest("c1", "ask_user_question", "{}"), context())
+        assertFalse(empty.ok)
+        assertEquals("INVALID_ARGUMENT", empty.errorCode)
+        assertTrue("要提到 questions 与 question：${empty.content}", empty.content.contains("questions"))
+
+        val tooMany = registry.invoke(
+            ToolCallRequest(
+                "c1",
+                "ask_user_question",
+                """{"questions":[{"question":"1"},{"question":"2"},{"question":"3"},{"question":"4"},{"question":"5"},{"question":"6"}]}""",
+            ),
+            context(askGate = MobileAskGate(timeoutMs = 30)),
+        )
+        assertFalse(tooMany.ok)
+        assertEquals("INVALID_ARGUMENT", tooMany.errorCode)
+        assertTrue(tooMany.content.contains("5"))
+    }
+
+    @Test
+    fun `配图：attachmentId + region 交给桌面的裁图端点，回后端相对地址`() = runBlocking {
+        val posts = mutableListOf<Pair<String, String>>()
+        val transport = object : HttpTransport {
+            override fun get(url: String, headers: Map<String, String>): HttpReply =
+                HttpReply(200, """{"id":"att-1","kind":"image","name":"设定图.png"}""")
+
+            override fun postJson(url: String, body: String, headers: Map<String, String>): HttpReply {
+                posts += url to body
+                return HttpReply(200, """{"id":"crop-1","url":"/api/ai/attachments/crop-1/file"}""")
+            }
+
+            override fun postJsonStreaming(
+                url: String,
+                body: String,
+                headers: Map<String, String>,
+                onLine: (String) -> Unit,
+            ): Int = 404
+        }
+        val emitted = mutableListOf<Pair<String, JsonObject>>()
+        val ctx = context(
+            transport = transport,
+            askGate = MobileAskGate(timeoutMs = 50),
+            emitted = emitted,
+            desktopBaseUrl = "http://desk",
+            authToken = "token-1",
+        )
+
+        val out = MobileToolRegistry(BuiltinTools.all()).invoke(
+            ToolCallRequest(
+                "c1",
+                "ask_user_question",
+                """{"questions":[{"question":"头发是哪一种？","image":{"attachmentId":"att-1","region":"0.2,0.05,0.6,0.18"}}]}""",
+            ),
+            ctx,
+        )
+
+        assertTrue(out.content, out.ok)
+        val posted = posts.single()
+        assertEquals("http://desk/api/ai/attachments/att-1/crop", posted.first)
+        assertTrue("裁剪区要原样带过去：${posted.second}", posted.second.contains("0.2,0.05,0.6,0.18"))
+        val question = emitted.first { it.first == "user.question" }.second["question"]!!.jsonObject
+        assertEquals("/api/ai/attachments/crop-1/file", question["imageUrl"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `跳过：按没回答放行，并在结果里如实标出来`() = runBlocking {
+        val gate = MobileAskGate(timeoutMs = 2_000)
+        val emitted = mutableListOf<Pair<String, JsonObject>>()
+        val thread = kotlin.concurrent.thread {
+            while (emitted.isEmpty()) Thread.sleep(5)
+            val id = emitted.first().second["question"]!!.jsonObject["questionId"]!!.jsonPrimitive.content
+            gate.skip(id)
+        }
+        val out = MobileToolRegistry(BuiltinTools.all()).invoke(
+            ToolCallRequest("c1", "ask_user_question", """{"question":"要现在跑吗？"}"""),
+            context(askGate = gate, emitted = emitted),
+        )
+        thread.join()
+
+        assertTrue(out.ok)
+        assertTrue(out.content.contains("【用户未回答】"))
+        val asked = out.jsonPayload!!["asked"]!!.jsonObject
+        assertEquals(true, asked["answered"]!!.jsonPrimitive.content.toBoolean())
+        assertEquals("", asked["answer"]!!.jsonPrimitive.content)
     }
 
     // --- 长期记忆 -----------------------------------------------------------

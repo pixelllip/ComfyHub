@@ -321,6 +321,51 @@ async fn 上传只认签名_谎报类型一律拒收() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// `POST /api/ai/attachments/{id}/crop`：手机提问卡的配图裁图走这一条。
+///
+/// 手机上的 `ask_user_question` 在本机 Kotlin harness 里跑，拿不到 Rust 的 `crop_image`；
+/// 没有这条出口，带 `image.attachmentId + region` 的提问在手机上只能整条失败。
+#[tokio::test]
+async fn 附件裁图端点_回新附件且原图不动() {
+    let (state, _dir) = state("crop-endpoint");
+    let (status, uploaded) = upload(&state, &[("files", "sheet.png", png_bytes())]).await;
+    assert_eq!(status, StatusCode::CREATED, "{uploaded}");
+    let source = uploaded["items"][0]["id"].as_str().unwrap().to_string();
+
+    let (status, crop) = send_json(
+        &state,
+        "POST",
+        &format!("/api/ai/attachments/{source}/crop"),
+        json!({ "region": "0,0,0.5,1", "name": "问题「发型」.png" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{crop}");
+    let crop_id = crop["id"].as_str().unwrap().to_string();
+    assert_ne!(crop_id, source, "裁图必须是新附件（不许改原图）");
+    assert_eq!(
+        crop["url"],
+        json!(format!("/api/ai/attachments/{crop_id}/file")),
+        "地址必须是界面能直接补 baseUrl 的那种"
+    );
+    assert_eq!(crop["name"], json!("问题「发型」.png"));
+
+    // 新附件真的能取回来（界面按这个地址画配图）
+    let (status, got) = get_json(&state, &format!("/api/ai/attachments/{crop_id}")).await;
+    assert_eq!(status, StatusCode::OK, "{got}");
+    assert_eq!(got["kind"], json!("image"));
+
+    // 退化区域（宽高都为 0）是参数错，不许静默退回整张图
+    let (status, bad) = send_json(
+        &state,
+        "POST",
+        &format!("/api/ai/attachments/{source}/crop"),
+        json!({ "region": "0,0,0,0" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    assert_eq!(bad["error"], json!("INVALID_ARGUMENT"));
+}
+
 #[tokio::test]
 async fn 预检_逐个附件给结论且顺序与请求一致() {
     let (state, dir) = state("preflight");

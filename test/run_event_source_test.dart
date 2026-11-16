@@ -349,10 +349,11 @@ void main() {
     expect(events.last.isTerminal, isTrue);
   });
 
-  test('answerQuestion / cancelRun / recoverUnfinished 走对应的方法名', () async {
+  test('answerQuestion / skipQuestion / cancelRun 走对应的方法名', () async {
     mockMethods(
       (call) async => switch (call.method) {
         'answerQuestion' => true,
+        'skipQuestion' => true,
         'cancelRun' => true,
         'recoverUnfinished' => 2,
         'pendingOutbox' => 3,
@@ -362,12 +363,14 @@ void main() {
 
     final s = source();
     await s.answerQuestion('q1', '要赛博朋克', optionIndex: 1);
+    await s.skipQuestion('q2');
     await s.cancelRun('r1');
     expect(await s.recoverUnfinished(), 2);
     expect(await s.pendingOutbox(), 3);
 
     expect(methodCalls.map((c) => c.method).toList(), [
       'answerQuestion',
+      'skipQuestion',
       'cancelRun',
       'recoverUnfinished',
       'pendingOutbox',
@@ -378,6 +381,8 @@ void main() {
     expect(answerArgs['questionId'], 'q1');
     expect(answerArgs['answer'], '要赛博朋克');
     expect(answerArgs['optionIndex'], 1);
+    final skipArgs = Map<String, dynamic>.from(methodCalls[1].arguments as Map);
+    expect(skipArgs['questionId'], 'q2');
   });
 
   test('本地会话列表：Kotlin 给 JSON 字符串，这里解成会话对象列表', () async {

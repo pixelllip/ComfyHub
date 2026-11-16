@@ -96,25 +96,102 @@ class DefaultHarnessFiles(private val root: File) : HarnessFiles {
  *
  * 与桌面的顺序硬约束一致（红线 **R8**）：**先 [open] 再发 `user.question` 事件** ——
  * 反过来的话用户手快先答，答案会落空，只能等超时。
+ *
+ * 三条与桌面同语义的边角：
+ *  - **跳过**（[skip]）按"用户没回答"放行，但不能当成已作答；
+ *  - **一次 Run 收尾**（[cancelRun]）要把这条 Run 上还挂着的提问全部放掉 ——
+ *    否则用户点了「停止」之后那张卡还写着"等你回答"（点了跳过又回"提问不存在或已过期"）；
+ *  - 提问的**归属**（questionId → runId）记在这里，因为工具上下文是每轮新建的。
  */
-class MobileAskGate(private val timeoutMs: Long = 10 * 60 * 1000L) {
+class MobileAskGate(private val timeoutMs: Long = DEFAULT_TIMEOUT_MS) {
 
     private val pending = ConcurrentHashMap<String, CompletableDeferred<AskAnswer>>()
 
-    data class AskAnswer(val text: String, val optionIndex: Int? = null)
+    /** questionId → runId（取消 Run 时按它清理）。 */
+    private val runs = ConcurrentHashMap<String, String>()
+
+    /**
+     * 作答 / 跳过时的通知（HarnessRunner 用它立刻发 `user.question.answered`）。
+     *
+     * 由闸门统一发（而不是等工具轮询到再发）：同一张卡可能开在多个界面上，
+     * 晚一步就会出现"这边已经答了、那边还在等"。
+     */
+    var onAnswered: ((questionId: String, runId: String, answer: AskAnswer) -> Unit)? = null
+
+    /**
+     * 一次作答。
+     *
+     * [skipped] 与"回答了一个空串"必须分开：前者是"他明确不答"，
+     * 后者是"他答了但内容为空"；两者的界面文案与模型提示都不同。
+     */
+    data class AskAnswer(val text: String, val optionIndex: Int? = null, val skipped: Boolean = false)
 
     /** 登记一个等回答的提问（**必须在发事件之前**调用）。 */
-    fun open(questionId: String) {
+    fun open(questionId: String, runId: String = "") {
+        if (runId.isNotBlank()) runs[questionId] = runId
         pending[questionId] = CompletableDeferred()
     }
 
     /** 用户答了。 */
-    fun answer(questionId: String, text: String, optionIndex: Int? = null): Boolean =
-        pending[questionId]?.complete(AskAnswer(text, optionIndex)) ?: false
+    fun answer(questionId: String, text: String, optionIndex: Int? = null): Boolean {
+        val deferred = pending[questionId] ?: return false
+        val answer = AskAnswer(text, optionIndex)
+        if (!deferred.complete(answer)) return false
+        runs[questionId]?.takeIf { it.isNotBlank() }?.let { onAnswered?.invoke(questionId, it, answer) }
+        return true
+    }
+
+    /** 用户点了「跳过」：与"没答"同语义，但界面据此显示"已跳过"。 */
+    fun skip(questionId: String): Boolean {
+        val deferred = pending[questionId] ?: return false
+        val answer = AskAnswer("", skipped = true)
+        if (!deferred.complete(answer)) return false
+        runs[questionId]?.takeIf { it.isNotBlank() }?.let { onAnswered?.invoke(questionId, it, answer) }
+        return true
+    }
+
+    /**
+     * 非阻塞地取一条**已有结论**的提问（等答案的轮询用它，与桌面读库轮询同形）。
+     *
+     * 还没答 → `null`（条目留着，下次再取）；没有这条 id 也回 `null`。
+     */
+    fun takeDone(questionId: String): AskAnswer? {
+        val deferred = pending[questionId] ?: return null
+        if (!deferred.isCompleted) return null
+        pending.remove(questionId)
+        runs.remove(questionId)
+        return deferred.getCompleted()
+    }
 
     /** 超时 / Run 取消都算"没答"，一律按 [AskAnswer] 的空答案收尾（桌面同语义）。 */
     fun cancel(questionId: String) {
+        runs.remove(questionId)
         pending.remove(questionId)?.complete(AskAnswer(""))
+    }
+
+    /** 放弃一条还在等的提问（等答案那一侧自己收尾了，之后用户再点一律回 false）。 */
+    fun discard(questionId: String) {
+        runs.remove(questionId)
+        pending.remove(questionId)
+    }
+
+    /**
+     * 一次 Run 收尾：它上面还挂着的提问**全部按"没答"放行**，并清掉登记。
+     *
+     * 不做这一步的后果（2026-11-16 真机）：用户点「停止」后提问卡还在等，
+     * 过一会儿点「跳过」得到的却是"提问不存在或已过期"。
+     */
+    fun cancelRun(runId: String): Int {
+        val ids = runs.filterValues { it == runId }.keys.toList()
+        ids.forEach { cancel(it) }
+        return ids.size
+    }
+
+    /** 进程 / 引擎销毁：所有提问都不再可能被回答。 */
+    fun cancelAll(): Int {
+        val ids = pending.keys.toList()
+        ids.forEach { cancel(it) }
+        return ids.size
     }
 
     /**
@@ -123,7 +200,21 @@ class MobileAskGate(private val timeoutMs: Long = 10 * 60 * 1000L) {
     suspend fun await(questionId: String, timeoutMs: Long = this.timeoutMs): AskAnswer? {
         val deferred = pending[questionId] ?: return null
         return kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { deferred.await() }
-            .also { pending.remove(questionId) }
+            .also { pending.remove(questionId); runs.remove(questionId) }
+    }
+
+    /** 一次提问的等待上限（与桌面 `QUESTION_TIMEOUT_SECONDS` = 30 分钟同值）。 */
+    fun timeoutMs(): Long = timeoutMs
+
+    companion object {
+        /** 与桌面 `QUESTION_TIMEOUT_SECONDS` 同值（30 分钟）。 */
+        const val DEFAULT_TIMEOUT_MS = 30 * 60 * 1000L
+
+        /** 拿到任意一条结论后再给其余题多久（与桌面 `DEFAULT_GRACE_MS` 同值）。 */
+        const val GRACE_MS = 20_000L
+
+        /** 等答案的轮询间隔（桌面读库轮询是 150ms；这里读内存，同一个数量级足够）。 */
+        const val POLL_MS = 150L
     }
 }
 

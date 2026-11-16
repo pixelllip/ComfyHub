@@ -250,6 +250,25 @@ class HarnessRunner(
     /** 工具审批最多等人多久（5 分钟）；超时按拒绝，绝不让 Run 永远挂着。 */
     private val approvalTimeoutMs = 5 * 60 * 1000L
 
+    /** 用户点了「跳过」：与"没回答"同语义（Run 继续，模型据已有信息往下做）。 */
+    fun skipQuestion(questionId: String): Boolean = askGate.skip(questionId)
+
+    init {
+        // 作答 / 跳过**立刻**发 `user.question.answered`（与桌面那个 HTTP 端点同形）：
+        // 同一张卡可能开在多个界面上，等工具轮询到再发就会出现"这边已答、那边还在等"。
+        askGate.onAnswered = { questionId, runId, answer ->
+            bus.emit(
+                runId,
+                RunEventType.USER_QUESTION_ANSWERED,
+                buildJsonObject {
+                    put("questionId", questionId)
+                    put("answer", answer.text)
+                    if (answer.skipped) put("skipped", true)
+                },
+            )
+        }
+    }
+
     // -----------------------------------------------------------------------
     //  生命周期
     // -----------------------------------------------------------------------
@@ -298,6 +317,9 @@ class HarnessRunner(
 
     fun cancel(runId: String): Boolean {
         val job = jobs[runId] ?: return false
+        // 先把这条 Run 上还挂着的提问放掉：用户点了「停止」，那张卡不该继续"等你回答"
+        // （再点跳过就只剩"提问不存在或已过期"，2026-11-16 真机）。
+        askGate.cancelRun(runId)
         job.cancel()
         return true
     }
@@ -307,6 +329,8 @@ class HarnessRunner(
     fun shutdown() {
         scope.coroutineContext[Job]?.cancelChildren()
         jobs.clear()
+        // 进程里的闸门不会再有界面的作答进来了
+        askGate.cancelAll()
     }
 
     /** 待回答的提问（界面答完之后调 [MobileAskGate.answer]）。 */
@@ -967,6 +991,8 @@ class HarnessRunner(
             )
             emit(RunEventType.RUN_FAILED, EventPayloads.runFailed(runId, code, message))
         } finally {
+            // 这条 Run 已经结束：它上面还没答的提问一律不可再答（卡片不该继续"等你回答"）
+            askGate.cancelRun(runId)
             // P1 的纪律：事件批量落库，收尾（正常/失败/取消三条路都汇进这里）时 ①flush ②裁剪
             events.flush()
             runCatching { store.pruneEvents(runId, eventKeep) }

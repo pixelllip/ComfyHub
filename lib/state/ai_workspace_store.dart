@@ -1346,9 +1346,16 @@ class AiWorkspaceStore extends ChangeNotifier {
   }
 
   /// 跳过提问：后端按"未回答"放行，模型基于已有信息继续。
+  ///
+  /// 走**事件源**（不是直接调桌面 HTTP）：手机上的提问在本机闸门里，
+  /// 打桌面只会得到"提问不存在或已过期"（2026-11-16 真机）。
   Future<({bool ok, String message})> skipQuestion(String questionId) async {
     try {
-      await _api.skipQuestion(questionId);
+      final accepted = await _source.skipQuestion(questionId);
+      if (!accepted) {
+        // 已经结束的提问跳过也没意义：如实说，不假装生效
+        return (ok: false, message: '这条提问已经结束了（超时或本次回答已停止），这次跳过没有生效。');
+      }
       _patchToolCall(
         _callIdForQuestion(questionId) ?? _liveAskCallIdHere() ?? questionId,
         (call) => _applyLocalAnswer(call, questionId, answer: ''),
@@ -2663,14 +2670,17 @@ class AiWorkspaceStore extends ChangeNotifier {
   /// 截图，电脑端那条消息只剩一个夹子）。所以**发送前**只要桌面在线就把它们换成桌面 id；
   /// 换不成（还是离线）就保持本机 id：消息照常在手机上跑（内联给模型用的是本机路径），
   /// 只是桌面那份没有文件 —— 界面会如实标出来。
-  Future<void> _promoteLocalAttachments() async {
-    if (!_source.isLocal) return;
+  ///
+  /// 返回 `false` = 有附件**没能**换成桌面 id（调用方要如实提示，不能让它悄悄发生）。
+  Future<bool> _promoteLocalAttachments() async {
+    if (!_source.isLocal) return true;
     final pending = attachments
         .where(
-          (a) => isLocalOnlyAttachmentId(a.id) && (a.localPath ?? '').isNotEmpty,
+          (a) =>
+              isLocalOnlyAttachmentId(a.id) && (a.localPath ?? '').isNotEmpty,
         )
         .toList();
-    if (pending.isEmpty) return;
+    if (pending.isEmpty) return true;
     try {
       final result = await _api.uploadAttachments([
         for (final a in pending) (name: a.name, path: a.localPath!),
@@ -2701,9 +2711,12 @@ class AiWorkspaceStore extends ChangeNotifier {
         await _stashAttachments();
         notifyListeners();
       }
+      // 桌面回了别的条目 / 漏回这一条：没换成的仍然是本机 id，要如实说
+      return promoted == pending.length;
     } catch (e) {
       // 桌面还是连不上：保持本机 id，消息照常发（这条不是错误，但留一行可查的日志）
       debugPrint('[M4] 附件补传失败（继续保持本机 id）：$e');
+      return false;
     }
   }
 
@@ -2997,7 +3010,7 @@ class AiWorkspaceStore extends ChangeNotifier {
     final model = selectedModel!;
     // 手机：附件若还是"本机独有"的 id（选图时桌面不在线），发之前补传一次 ——
     // 否则这条消息推上去，桌面那条气泡里只有一个认不出的回形针（2026-11-15 真机）。
-    await _promoteLocalAttachments();
+    final attachmentsOnDesktop = await _promoteLocalAttachments();
     // 上传失败的附件没有 id：上面已经挡过了，这里拿到的都是能发的
     final ids = attachments.map((a) => a.id).whereType<String>().toList();
     // 手机本地 Run 的模型只认本机文件；远端（桌面）按 id 查库，不需要这些路径。
@@ -3018,7 +3031,11 @@ class AiWorkspaceStore extends ChangeNotifier {
 
     sending = true;
     error = null;
-    notice = null;
+    // 附件没换成桌面 id = 桌面拿不到那几个文件：必须说出来，不能只在日志里留一行
+    // （2026-11-16 真机：一边说"发出去了"，一边电脑端只有一个回形针）。
+    notice = attachmentsOnDesktop
+        ? null
+        : '有附件没能传到电脑上：这条消息里的图只发给了手机上的模型，电脑端看不到这几个文件。';
     // 新一轮开始：上一次的「停止」不能影响这一轮的通知判断
     _stopRequested = false;
 

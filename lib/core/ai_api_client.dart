@@ -51,6 +51,20 @@ class AiApiClient {
     };
   }
 
+  /// 附件上传（multipart）用的头：**只带令牌与 Accept**。
+  ///
+  /// 不能直接复用 [_headers]：那边写了 `Content-Type: application/json`，
+  /// 会把 multipart 的 boundary 覆盖掉。而漏掉令牌是**真机上才看得见**的那种错：
+  /// 桌面回环上不带令牌照样放行，手机从局域网打过去一律 403
+  /// （2026-11-16 真机：手机选的图永远退成 `local-…`，电脑端那条消息只剩一个回形针）。
+  Map<String, String> get _uploadHeaders {
+    final token = tokenProvider?.call();
+    return {
+      'Accept': 'application/json',
+      if (token != null && token.isNotEmpty) 'X-ComfyHub-Token': token,
+    };
+  }
+
   dynamic _decode(http.Response res) {
     final body = utf8.decode(res.bodyBytes);
     dynamic json;
@@ -634,7 +648,8 @@ class AiApiClient {
   Future<AiAttachmentUploadResult> uploadAttachments(
     List<({String name, String path})> files,
   ) async {
-    final req = http.MultipartRequest('POST', _uri('/api/ai/attachments'));
+    final req = http.MultipartRequest('POST', _uri('/api/ai/attachments'))
+      ..headers.addAll(_uploadHeaders);
     for (final f in files) {
       req.files.add(
         await http.MultipartFile.fromPath('files', f.path, filename: f.name),
@@ -659,7 +674,8 @@ class AiApiClient {
     required String name,
     required Uint8List bytes,
   }) async {
-    final req = http.MultipartRequest('POST', _uri('/api/ai/attachments'));
+    final req = http.MultipartRequest('POST', _uri('/api/ai/attachments'))
+      ..headers.addAll(_uploadHeaders);
     req.files.add(http.MultipartFile.fromBytes('files', bytes, filename: name));
     final streamed = await _client.send(req);
     final res = await http.Response.fromStream(streamed);

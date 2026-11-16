@@ -7,6 +7,8 @@
 
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -276,5 +278,31 @@ void main() {
       isTrue,
     );
     expect(find.text('跳过，先进入界面'), findsNothing);
+  });
+
+  testWidgets('SCRATCH：手机外壳横屏与键盘', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    try {
+      for (final size in [
+        const Size(817, 384),
+        const Size(817, 360),
+        const Size(817, 320),
+        const Size(817, 300),
+      ]) {
+        for (final inset in [0.0, 200.0]) {
+          tester.view.physicalSize = size;
+          tester.view.devicePixelRatio = 1.0;
+          tester.view.viewInsets = FakeViewPadding(bottom: inset);
+          await tester.pumpWidget(await _makeShell());
+          await tester.pumpAndSettle();
+          final e = tester.takeException();
+          // ignore: avoid_print
+          print('SCRATCH size=$size inset=$inset exception=$e');
+        }
+      }
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+      tester.view.reset();
+    }
   });
 }

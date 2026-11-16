@@ -265,6 +265,16 @@ abstract class RunEventSource {
     String? answer, {
     int? optionIndex,
   });
+
+  /// 跳过一条提问：按"未回答"放行，模型据此基于已有信息继续。
+  ///
+  /// 与 [answerQuestion] **不是同一件事**：那边给的是"用户答了什么"，
+  /// 这边是"他明确不答"。手机上的提问活在**本机闸门**里（不在桌面库里），
+  /// 所以必须走本机实现 —— 打桌面那条 HTTP 只会回"提问不存在或已过期"
+  /// （2026-11-16 真机：点「跳过」弹的正是这句）。
+  ///
+  /// 返回**是否真的生效**：`false` 表示这条提问已经结束了。
+  Future<bool> skipQuestion(String questionId);
 }
 
 /// 手机上**本机投放口**里的 skill（桌面连不上时的回落）。
@@ -358,6 +368,9 @@ class RemoteRunEventSource implements RunEventSource {
     int? optionIndex,
   }) =>
       _api.answerQuestion(questionId, answer: answer, optionIndex: optionIndex);
+
+  @override
+  Future<bool> skipQuestion(String questionId) => _api.skipQuestion(questionId);
 
   /// 桌面不需要本地规则工件：系统提示 / 工具清单本来就在后端手里
   /// （每一次 Run 由后端现拼），所以这里恒 true。
@@ -713,6 +726,13 @@ class LocalHarnessRunEventSource implements RunEventSource, LocalSkillSource {
         // Kotlin 侧 `argument<String>("answer").orEmpty()`：null 与空串等价，这里如实传
         'answer': ?answer,
         'optionIndex': ?optionIndex,
+      }) ??
+      false;
+
+  @override
+  Future<bool> skipQuestion(String questionId) async =>
+      await _method.invokeMethod<bool>('skipQuestion', {
+        'questionId': questionId,
       }) ??
       false;
 

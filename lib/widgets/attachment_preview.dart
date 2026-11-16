@@ -42,6 +42,7 @@ Future<void> showAttachmentPreview(
     await showImagePreview(
       context,
       url: url,
+      headers: headers ?? const {},
       onSecondaryTapDown: (dialogContext, position) =>
           showAttachmentContextMenu(
             dialogContext,

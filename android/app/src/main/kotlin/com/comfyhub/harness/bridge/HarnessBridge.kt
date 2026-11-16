@@ -240,6 +240,11 @@ class HarnessBridge(
                         optionIndex = call.argument<Int>("optionIndex"),
                     ) ?: false,
                 )
+                // 用户点了「跳过」：与"没回答"同语义，但不能混进 answerQuestion 的空串 ——
+                // 那会被当成"答了一个空答案"，模型与界面都分不清"他跳过了"。
+                "skipQuestion" -> result.success(
+                    runner?.skipQuestion(call.argument<String>("questionId").orEmpty()) ?: false,
+                )
                 "listConversations" -> result.success(listConversations())
                 "createConversation" -> {
                     val s = ensureInitialized()

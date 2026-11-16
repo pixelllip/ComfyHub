@@ -1140,7 +1140,11 @@ class _AskQuestionImage extends StatelessWidget {
       borderRadius: BorderRadius.circular(8),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: () => showImagePreview(context, url: url),
+        onTap: () => showImagePreview(
+          context,
+          url: url,
+          headers: attachmentPreviewHeaders(),
+        ),
         child: SizedBox(
           width: width,
           height: height,
@@ -1149,6 +1153,8 @@ class _AskQuestionImage extends StatelessWidget {
             children: [
               Image.network(
                 url,
+                // 手机读的是桌面上的附件：闸门开着时没有令牌一律 403（同聊天气泡）
+                headers: attachmentPreviewHeaders(),
                 fit: BoxFit.contain,
                 // 裁图是局部放大图：按 960 解码足够看清楚细节，又不至于把原图整张拉进内存
                 cacheWidth: 960,
@@ -1203,6 +1209,8 @@ class _AskOptionThumb extends StatelessWidget {
         height: 56,
         child: Image.network(
           url,
+          // 与题目配图同一条纪律：手机从局域网取桌面附件要带配对令牌
+          headers: attachmentPreviewHeaders(),
           fit: BoxFit.cover,
           cacheWidth: 168,
           filterQuality: FilterQuality.low,

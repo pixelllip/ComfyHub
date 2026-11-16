@@ -1,6 +1,9 @@
 package com.comfyhub.harness.tools
 
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -9,6 +12,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import com.comfyhub.harness.net.HttpReply
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -515,53 +519,559 @@ class LoadSkillTool : MobileTool {
 /**
  * `ask_user_question`：向用户提问并**等回答**（Run 不结束）。
  *
- * ⚠ 顺序硬约束（红线 **R8**）：**先 `askGate.open(id)` 再发 `user.question` 事件**。
+ * ## 参数形状与桌面**逐字对齐**（2026-11-16 修）
+ *
+ * run-kit 下发给模型的 schema 认两种写法：`questions[]`（最多 5 题、一张卡分页）
+ * 与单问的 `question` + `options`。这一版以前**只认后者**，模型照着提示写
+ * `questions` 就被判 `INVALID_ARGUMENT`（真机上连着三张「失败」工具卡，6ms 就返回）。
+ * 选项也以前只收字符串，带图的 `{text, imageUrl}` 对象会被静默丢掉。
+ *
+ * 事件形状同样是硬约束（🔒 `docs/run-event-contract.md` §2）：**一题一条**
+ * `user.question`，载荷是 `{runId, question: {…}}`（**嵌套**）。平铺的话界面那句
+ * `data['question']` 拿到的是字符串，提问卡根本不出现、工具卡一直"运行中"。
+ *
+ * ⚠ 顺序硬约束（红线 **R8**）：**先 `askGate.open(id, runId)` 再发 `user.question`**。
  * 反过来的话用户手快先答、`answer()` 找不到 pending → 这次 Run 只能等超时。
+ *
+ * ## 没答 / 跳过**不算工具失败**
+ *
+ * 与桌面一致：按"他没回答"放行，让模型基于已有信息继续并说明缺什么。
+ * 以前这里回 `ASK_UNANSWERED`，模型会当成"参数写错了"再问一遍 —— 真机上
+ * 那三张失败卡的另一半原因就在这里。
  */
 class AskUserQuestionTool(private val newId: () -> String = { com.comfyhub.harness.store.Timestamps.newId() }) :
     MobileTool {
     override val name = "ask_user_question"
 
     override suspend fun invoke(args: JsonObject, ctx: ToolContext): ToolOutcome {
-        val question = args.str("question")
-            ?: return ToolOutcome.failure("INVALID_ARGUMENT", "ask_user_question 需要 question 参数")
-        val options = args.strList("options")
-        val header = args.str("header")
-        val multiSelect = args.bool("multi_select") ?: false
-        val allowFreeText = args.bool("allow_free_text") ?: true
-        val questionId = newId()
-
-        // ① 先登记（R8）：用户手快先点按钮也不会落空
-        ctx.askGate.open(questionId)
-        // ② 再发事件：界面据此弹提问卡
-        ctx.emit(
-            com.comfyhub.harness.event.RunEventType.USER_QUESTION,
-            buildJsonObject {
-                put("runId", ctx.runId)
-                put("conversationId", ctx.conversationId)
-                put("questionId", questionId)
-                put("question", question)
-                header?.let { put("header", it) }
-                put("allowFreeText", allowFreeText)
-                put("multiSelect", multiSelect)
-                put("options", buildJsonArray { options.forEach { add(JsonPrimitive(it)) } })
-            },
-        )
-        // ③ 等回答：超时 / 取消都算"没答"，**不许假装答了**
-        val answer = ctx.askGate.await(questionId)
-        ctx.emit(
-            com.comfyhub.harness.event.RunEventType.USER_QUESTION_ANSWERED,
-            buildJsonObject {
-                put("questionId", questionId)
-                put("answer", answer?.text.orEmpty())
-            },
-        )
-        if (answer == null || answer.text.isBlank()) {
-            return ToolOutcome.failure("ASK_UNANSWERED", "用户没有回答这个问题（超时或取消了这次 Run）")
+        val specs = try {
+            askSpecsOf(args)
+        } catch (e: AskFailure) {
+            return ToolOutcome.failure(e.code, e.message)
         }
-        val chosen = answer.optionIndex?.let { idx -> options.getOrNull(idx) }
-        val text = if (chosen != null) "${answer.text}（选项 ${answer.optionIndex!! + 1}：$chosen）" else answer.text
-        return ToolOutcome.success(text)
+        if (specs.isEmpty()) {
+            return ToolOutcome.failure(
+                "INVALID_ARGUMENT",
+                "要问什么：给 questions（最多 ${MAX_QUESTIONS_PER_CARD} 个）或 question（单个）",
+            )
+        }
+        // 配图在开卡**之前**解析：裁不出来就当参数错，不许先给用户看一张半成品卡
+        val resolved = try {
+            specs.map { spec ->
+                ResolvedAsk(
+                    spec = spec,
+                    imageUrl = spec.image?.let { resolveAskImage(ctx, it, "问题「${spec.question}」") },
+                    optionImages = spec.optionImages.mapIndexed { index, image ->
+                        image?.let { resolveAskImage(ctx, it, "第 ${index + 1} 个选项") } ?: ""
+                    },
+                )
+            }
+        } catch (e: AskFailure) {
+            return ToolOutcome.failure(e.code, e.message)
+        }
+
+        val groupId = newId()
+        val total = resolved.size
+        val askedAt = System.currentTimeMillis()
+        val records = resolved.mapIndexed { index, item ->
+            AskedQuestion(
+                questionId = newId(),
+                runId = ctx.runId,
+                conversationId = ctx.conversationId,
+                groupId = groupId,
+                index = index,
+                total = total,
+                question = item.spec.question,
+                options = item.spec.options,
+                optionImages = item.optionImages,
+                imageUrl = item.imageUrl,
+                multiSelect = item.spec.multiSelect,
+                header = item.spec.header,
+                askedAt = askedAt,
+            )
+        }
+
+        // ① 全登记（R8）：用户手快先点任何一题都不会落空
+        records.forEach { ctx.askGate.open(it.questionId, ctx.runId) }
+        // ② 再一题一条事件（形状见 [questionPayload]）
+        records.forEach { record ->
+            ctx.emit(
+                com.comfyhub.harness.event.RunEventType.USER_QUESTION,
+                buildJsonObject {
+                    put("runId", ctx.runId)
+                    put("question", questionPayload(record))
+                },
+            )
+        }
+        // ③ 等回答：超时 / 取消 / 跳过都按"没答"处理，**不许假装答了**
+        val answers = collectAskAnswers(ctx.askGate, records.map { it.questionId })
+        return ToolOutcome.success(
+            askAnswerContent(records, answers),
+            askResultPayload(records, answers),
+        )
+    }
+
+    companion object {
+        /** 一张卡最多几题（与桌面 `MAX_QUESTIONS_PER_CARD` 同值）。 */
+        const val MAX_QUESTIONS_PER_CARD = 5
+    }
+}
+
+/** 一条提问的规格（`questions[]` 与单问都归一成它）。 */
+private data class AskSpec(
+    val question: String,
+    val options: List<String> = emptyList(),
+    val optionImages: List<AskImage?> = emptyList(),
+    val image: AskImage? = null,
+    val multiSelect: Boolean = false,
+    val header: String? = null,
+)
+
+/** 一张配图：公网直链，或桌面上的图片附件（可带归一化裁剪区）。 */
+private sealed interface AskImage {
+    data class Url(val url: String) : AskImage
+    data class Attachment(val id: String, val region: String?) : AskImage
+}
+
+/** 参数 / 配图错误：**这一次调用**失败，由 [AskUserQuestionTool] 原样回给模型。 */
+private class AskFailure(val code: String, override val message: String) : Exception(message)
+
+private data class ResolvedAsk(
+    val spec: AskSpec,
+    val imageUrl: String?,
+    val optionImages: List<String>,
+)
+
+private data class AskedQuestion(
+    val questionId: String,
+    val runId: String,
+    val conversationId: String,
+    val groupId: String,
+    val index: Int,
+    val total: Int,
+    val question: String,
+    val options: List<String>,
+    val optionImages: List<String>,
+    val imageUrl: String?,
+    val multiSelect: Boolean,
+    val header: String?,
+    val askedAt: Long,
+)
+
+/**
+ * 把参数解析成提问规格（与桌面 `question_specs` 同一套写法）。
+ *
+ * 两种写法都认：`questions[]`（多问）与 `question` + `options` + `header`（单问）。
+ * 空问题直接丢掉；一条都不剩时由调用方报参数错。
+ */
+private fun askSpecsOf(args: JsonObject): List<AskSpec> {
+    val many = (args["questions"] as? JsonArray).orEmpty().mapNotNull { item ->
+        val obj = item as? JsonObject ?: return@mapNotNull null
+        val question = obj.str("question")?.trim().orEmpty()
+        if (question.isEmpty()) return@mapNotNull null
+        val (options, optionImages) = askOptionsOf(obj["options"])
+        AskSpec(
+            question = question,
+            options = options,
+            optionImages = optionImages,
+            image = askImageOf(obj, "问题「$question」"),
+            multiSelect = obj.bool("multiSelect") ?: obj.bool("multi_select") ?: false,
+            header = obj.str("header")?.trim()?.takeIf { it.isNotEmpty() },
+        )
+    }
+    if (many.isNotEmpty()) {
+        if (many.size > AskUserQuestionTool.MAX_QUESTIONS_PER_CARD) {
+            throw AskFailure(
+                "INVALID_ARGUMENT",
+                "一张卡最多问 ${AskUserQuestionTool.MAX_QUESTIONS_PER_CARD} 个问题（收到 ${many.size} 个），" +
+                    "请合并或删掉几条再问",
+            )
+        }
+        return many
+    }
+    // 单问（向后兼容；schema 里也留着这条快捷写法）
+    val single = args.str("question")?.trim().orEmpty()
+    if (single.isEmpty()) return emptyList()
+    val (options, optionImages) = askOptionsOf(args["options"])
+    return listOf(
+        AskSpec(
+            question = single,
+            options = options,
+            optionImages = optionImages,
+            image = askImageOf(args, "问题"),
+            multiSelect = args.bool("multiSelect") ?: args.bool("multi_select") ?: false,
+            header = args.str("header")?.trim()?.takeIf { it.isNotEmpty() },
+        ),
+    )
+}
+
+/**
+ * 选项：字符串，或 `{text|label, imageUrl|attachmentId|image}` 对象。
+ *
+ * 与桌面 `option_of_spec` 同一条纪律：**没有文字的选项直接丢掉**（画不出来），
+ * 带图的项把图按同一顺序记下来（空串 = 这一项没有图）。
+ */
+private fun askOptionsOf(raw: JsonElement?): Pair<List<String>, List<AskImage?>> {
+    val array = raw as? JsonArray ?: return emptyList<String>() to emptyList()
+    val texts = mutableListOf<String>()
+    val images = mutableListOf<AskImage?>()
+    array.forEachIndexed { index, item ->
+        when (item) {
+            is JsonPrimitive -> {
+                val text = item.contentOrNull?.trim().orEmpty()
+                if (text.isEmpty()) return@forEachIndexed
+                texts += text
+                images += null
+            }
+            is JsonObject -> {
+                val text = (item.str("text") ?: item.str("label"))?.trim().orEmpty()
+                if (text.isEmpty()) return@forEachIndexed
+                texts += text
+                images += askImageOf(item, "第 ${index + 1} 个选项")
+            }
+            else -> Unit
+        }
+    }
+    return texts to images
+}
+
+/** 一张配图的三种写法（与桌面 `image_url_of_spec` 对齐）。 */
+private fun askImageOf(obj: JsonObject, label: String): AskImage? {
+    obj.str("imageUrl")?.let { return askUrlImage(it, label) }
+    when (val raw = obj["image"]) {
+        null -> Unit
+        is JsonPrimitive -> {
+            val text = raw.contentOrNull?.trim().orEmpty()
+            if (text.isEmpty()) Unit
+            else if (text.startsWith("http://") || text.startsWith("https://")) return AskImage.Url(text)
+            else return AskImage.Attachment(text, null)
+        }
+        is JsonObject -> {
+            raw.str("url")?.let { return askUrlImage(it, label) }
+            raw.str("attachmentId")?.let { return AskImage.Attachment(it, askRegionOf(raw, label)) }
+            throw AskFailure("INVALID_ARGUMENT", "$label 的 image 要带 url 或 attachmentId")
+        }
+        else -> throw AskFailure("INVALID_ARGUMENT", "$label 的 image 只认对象或 http(s) 直链")
+    }
+    obj.str("attachmentId")?.let { return AskImage.Attachment(it, askRegionOf(obj, label)) }
+    return null
+}
+
+private fun askUrlImage(raw: String, label: String): AskImage.Url {
+    val url = raw.trim()
+    if (url.isEmpty()) throw AskFailure("INVALID_ARGUMENT", "$label 的图片地址是空的")
+    if (!url.startsWith("http://") && !url.startsWith("https://")) {
+        throw AskFailure(
+            "INVALID_ARGUMENT",
+            "$label 的图片地址必须是 http(s) 直链（网页链接不行，要图片文件本身）：$url",
+        )
+    }
+    return AskImage.Url(url)
+}
+
+/**
+ * 归一化裁剪区：`"x,y,w,h"` 字符串，或 `{x, y, width|w, height|h}` 对象。
+ *
+ * 解析失败**不许退回整张图**（显示的裁剪区与要问的部位不一致，比直接报错更难排查）。
+ */
+private fun askRegionOf(obj: JsonObject, label: String): String? {
+    val raw = obj["region"] ?: return null
+    val region = when (raw) {
+        is JsonPrimitive -> raw.contentOrNull?.trim().orEmpty()
+        is JsonObject -> {
+            fun num(vararg keys: String): Double? = keys.firstNotNullOfOrNull { key ->
+                (raw[key] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+            }
+            val x = num("x") ?: throw AskFailure("INVALID_ARGUMENT", "$label 的 region 缺少 x")
+            val y = num("y") ?: throw AskFailure("INVALID_ARGUMENT", "$label 的 region 缺少 y")
+            val w = num("width", "w") ?: throw AskFailure("INVALID_ARGUMENT", "$label 的 region 缺少 width")
+            val h = num("height", "h") ?: throw AskFailure("INVALID_ARGUMENT", "$label 的 region 缺少 height")
+            "$x,$y,$w,$h"
+        }
+        else -> throw AskFailure("INVALID_ARGUMENT", "$label 的 region 要写成 \"x,y,w,h\" 四个 0~1 的数")
+    }
+    val parts = region.split(",").map { it.trim().toDoubleOrNull() }
+    if (parts.size != 4 || parts.any { it == null || !it.isFinite() }) {
+        throw AskFailure("INVALID_ARGUMENT", "$label 的 region 要写成 \"x,y,w,h\" 四个 0~1 的数")
+    }
+    return region
+}
+
+private fun resolveAskImage(ctx: ToolContext, image: AskImage, label: String): String = when (image) {
+    is AskImage.Url -> image.url
+    is AskImage.Attachment -> resolveAskAttachment(ctx, image.id, image.region, label)
+}
+
+/**
+ * 把"桌面图片附件"解析成界面能直接显示的后端相对地址。
+ *
+ * 手机**不自己裁图**（UI 读的是后端给的相对路径，本地文件路径在 Image.network 里没法用）：
+ * 裁剪交给桌面的附件端点（`POST /api/ai/attachments/{id}/crop`），
+ * 与骨架里「题目裁图仍用桌面的附件端点」一致。
+ */
+private fun resolveAskAttachment(
+    ctx: ToolContext,
+    attachmentId: String,
+    region: String?,
+    label: String,
+): String {
+    val id = attachmentId.trim()
+    if (id.isEmpty()) throw AskFailure("INVALID_ARGUMENT", "$label 的 attachmentId 是空的")
+    val base = ctx.desktopBaseUrl.trim().trimEnd('/')
+    val token = ctx.authToken
+    if (base.isEmpty() || token.isNullOrBlank()) {
+        throw AskFailure(
+            "DESKTOP_OFFLINE",
+            "$label 的配图要用电脑上的图片附件；这台手机现在没连上电脑（没有配对地址或令牌）。" +
+                "先连上电脑，或者不要带这张配图再问。",
+        )
+    }
+    val headers = buildMap {
+        put("Content-Type", "application/json")
+        put("X-ComfyHub-Token", token)
+    }
+    if (region != null) {
+        val body = buildJsonObject {
+            put("region", region)
+            put("name", "$label.png")
+        }.toString()
+        val reply = try {
+            ctx.transport.postJson("$base/api/ai/attachments/$id/crop", body, headers)
+        } catch (e: Exception) {
+            throw AskFailure(
+                "DESKTOP_OFFLINE",
+                "$label 的配图裁不出来：连不上电脑（${e.message ?: "网络不可达"}）。",
+            )
+        }
+        if (!reply.ok) throw askImageFailure(reply, "裁图")
+        val cropId = runCatching {
+            Json.parseToJsonElement(reply.body).jsonObject["id"]?.jsonPrimitive?.contentOrNull
+        }.getOrNull()
+        if (cropId.isNullOrBlank()) {
+            throw AskFailure("QUESTION_IMAGE_FAILED", "$label 的配图裁图成功，但电脑没有回图 id")
+        }
+        return "/api/ai/attachments/$cropId/file"
+    }
+    val reply = try {
+        ctx.transport.get("$base/api/ai/attachments/$id", headers)
+    } catch (e: Exception) {
+        throw AskFailure(
+            "DESKTOP_OFFLINE",
+            "$label 的配图读不到：连不上电脑（${e.message ?: "网络不可达"}）。",
+        )
+    }
+    if (!reply.ok) throw askImageFailure(reply, "读附件")
+    val dto = runCatching { Json.parseToJsonElement(reply.body).jsonObject }.getOrNull()
+        ?: throw AskFailure("QUESTION_IMAGE_FAILED", "$label 的配图读不懂电脑回的内容")
+    val kind = dto["kind"]?.jsonPrimitive?.contentOrNull.orEmpty()
+    if (kind != "image") {
+        val name = dto["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        throw AskFailure(
+            "INVALID_ARGUMENT",
+            "$label 只能引用图片附件（${name.ifEmpty { id }} 是 ${kind.ifEmpty { "未知类型" }}）",
+        )
+    }
+    return "/api/ai/attachments/$id/file"
+}
+
+/** 桌面错误信封 → 同码的人话（与 `remember` / `save_character_card` 同一套读法）。 */
+private fun askImageFailure(reply: HttpReply, action: String): AskFailure {
+    val envelope = runCatching { Json.parseToJsonElement(reply.body).jsonObject }.getOrNull()
+    val code = envelope?.get("error")?.jsonPrimitive?.contentOrNull
+        ?.takeIf { it.isNotBlank() } ?: "QUESTION_IMAGE_FAILED"
+    val detail = envelope?.get("detail")?.jsonPrimitive?.contentOrNull ?: reply.body.take(300)
+    return AskFailure(code, "${action}失败（HTTP ${reply.status}）：$detail")
+}
+
+/**
+ * 等整张卡的结论（与桌面 `wait_for_answers` 同语义）。
+ *
+ * 轮询**内存闸门**而不是挂 N 个 `await`：任意一题有结论（答了 / 跳过）就开始
+ * 20 秒宽限窗，剩下的题到点按"没答"收尾 —— 否则一张 5 题卡里只答 1 题、
+ * 其余的会把 Run 挂到 30 分钟超时。
+ */
+private suspend fun collectAskAnswers(
+    gate: MobileAskGate,
+    ids: List<String>,
+): List<MobileAskGate.AskAnswer?> {
+    val out = arrayOfNulls<MobileAskGate.AskAnswer>(ids.size)
+    val resolved = BooleanArray(ids.size)
+    val started = System.currentTimeMillis()
+    var graceDeadline: Long? = null
+    var anyResolved = false
+    while (true) {
+        for (i in ids.indices) {
+            if (resolved[i]) continue
+            val answer = gate.takeDone(ids[i])
+            if (answer != null) {
+                out[i] = answer
+                resolved[i] = true
+                anyResolved = true
+            }
+        }
+        if (resolved.all { it }) break
+        val now = System.currentTimeMillis()
+        if (anyResolved && graceDeadline == null) graceDeadline = now + MobileAskGate.GRACE_MS
+        val grace = graceDeadline
+        if (now - started >= gate.timeoutMs()) break
+        if (grace != null && now >= grace) break
+        delay(MobileAskGate.POLL_MS)
+    }
+    // 还没结论的从闸门里撤掉：之后用户再点，一律如实回"没采纳"
+    ids.forEachIndexed { i, id -> if (!resolved[i]) gate.discard(id) }
+    return out.toList()
+}
+
+/** 一题一条 `user.question` 的嵌套载荷（🔒 `docs/run-event-contract.md` §2）。 */
+private fun questionPayload(record: AskedQuestion): JsonObject = buildJsonObject {
+    put("questionId", record.questionId)
+    put("runId", record.runId)
+    put("conversationId", record.conversationId)
+    put("question", record.question)
+    put("allowFreeText", true)
+    put("answered", false)
+    put("options", buildJsonArray { record.options.forEach { add(JsonPrimitive(it)) } })
+    if (record.optionImages.any { it.isNotBlank() }) {
+        put("optionImages", buildJsonArray { record.optionImages.forEach { add(JsonPrimitive(it)) } })
+    }
+    record.imageUrl?.let { put("imageUrl", it) }
+    put("askedAt", record.askedAt)
+    put("index", record.index)
+    put("total", record.total)
+    put("groupId", record.groupId)
+    put("multiSelect", record.multiSelect)
+    record.header?.let { put("header", it) }
+}
+
+/** 工具结果里的 `asked` / `askedAll`：重开 App 后那张卡要连答案一起画出来。 */
+private fun askedJson(record: AskedQuestion, answer: MobileAskGate.AskAnswer?): JsonObject = buildJsonObject {
+    put("questionId", record.questionId)
+    put("runId", record.runId)
+    put("conversationId", record.conversationId)
+    put("question", record.question)
+    put("allowFreeText", true)
+    put("answered", answer != null)
+    put("options", buildJsonArray { record.options.forEach { add(JsonPrimitive(it)) } })
+    if (record.optionImages.any { it.isNotBlank() }) {
+        put("optionImages", buildJsonArray { record.optionImages.forEach { add(JsonPrimitive(it)) } })
+    }
+    record.imageUrl?.let { put("imageUrl", it) }
+    put("askedAt", record.askedAt)
+    put("index", record.index)
+    put("total", record.total)
+    put("groupId", record.groupId)
+    put("multiSelect", record.multiSelect)
+    record.header?.let { put("header", it) }
+    if (answer != null) {
+        // 点选项时 text 是空的 → 落选项原文（否则重开会话那张卡是"已回答但没内容"）
+        put("answer", askAnswerText(record, answer).orEmpty())
+        answer.optionIndex?.let { put("optionIndex", it) }
+    }
+}
+
+/**
+ * 一次作答对应的**有效文字**。
+ *
+ * 点选项时前端只给 `optionIndex`（`answer` 是空串）—— 直接拿 `text` 判空会把它
+ * 当成"用户没答"，模型永远收不到他选了什么（真机上"点了选项还是说我没回答"）。
+ * 跳过（[MobileAskGate.AskAnswer.skipped]）才是真的没答。
+ */
+private fun askAnswerText(record: AskedQuestion, answer: MobileAskGate.AskAnswer?): String? {
+    if (answer == null || answer.skipped) return null
+    val text = answer.text.trim()
+    if (text.isNotEmpty()) return text
+    val index = answer.optionIndex
+    if (index != null && index in record.options.indices) return record.options[index]
+    return null
+}
+
+/** 回给模型的正文（措辞与桌面 `ask_user_question` 逐字对齐）。 */
+private fun askAnswerContent(
+    records: List<AskedQuestion>,
+    answers: List<MobileAskGate.AskAnswer?>,
+): String {
+    if (records.size == 1) {
+        val text = askAnswerText(records[0], answers[0])
+        return if (text == null) {
+            "【用户未回答】问题：「${records[0].question}」\n" +
+                "（用户还没有回答 —— 基于已有信息继续，并如实说明缺哪一条信息。）"
+        } else {
+            "【用户回答】问题：「${records[0].question}」\n回答：$text"
+        }
+    }
+    val text = StringBuilder("【用户回答了这张卡（共 ${records.size} 题）】\n")
+    val skipped = mutableListOf<AskedQuestion>()
+    records.forEachIndexed { index, record ->
+        val answer = askAnswerText(record, answers[index])
+        text.append("\n${index + 1}. 「${record.question}」 → ")
+        if (answer == null) {
+            skipped += record
+            text.append("（用户跳过 / 未回答）")
+        } else {
+            text.append(answer)
+        }
+    }
+    if (skipped.isNotEmpty()) {
+        text.append(
+            "\n\n（标了\"跳过\"的那几题按**用户没回答**处理：" +
+                "基于已有信息做你能做的、并说明缺什么；不许假装他答了。）",
+        )
+    }
+    return text.toString()
+}
+
+/** 工具结果的结构化载荷（桌面 `ask_user_question` 的同一组键）。 */
+private fun askResultPayload(
+    records: List<AskedQuestion>,
+    answers: List<MobileAskGate.AskAnswer?>,
+): JsonObject {
+    val texts = records.mapIndexed { index, record -> askAnswerText(record, answers[index]) }
+    val anyAnswered = texts.any { it != null }
+    val skipped = records.filterIndexed { index, _ -> texts[index] == null }
+    val hint = if (!anyAnswered) {
+        "用户还没有回答（可能关了界面或超时）。基于已有信息给出你能做的那部分，" +
+            "并如实说明还缺什么；**不要**假装他答过了，也**不要**原样再问一遍。"
+    } else {
+        buildString {
+            append("按用户的回答接着做，不要重复提问。")
+            if (skipped.isNotEmpty()) {
+                append("**跳过的 ${skipped.size} 题按\"他没回答\"处理**：")
+                append(skipped.joinToString("、") { "「${it.question}」" })
+                append(" —— 做你能做的、说明缺什么；不许替他假设一个答案。")
+            }
+        }
+    }
+    return buildJsonObject {
+        put("groupId", records.first().groupId)
+        put("askedCount", records.size)
+        put("answeredCount", texts.count { it != null })
+        put(
+            "answers",
+            buildJsonArray {
+                records.forEachIndexed { index, record ->
+                    add(
+                        buildJsonObject {
+                            put("questionId", record.questionId)
+                            put("index", record.index)
+                            put("question", record.question)
+                            put("answered", texts[index] != null)
+                            texts[index]?.let { answer ->
+                                put("answer", answer)
+                                answers[index]?.optionIndex?.let { put("optionIndex", it) }
+                            }
+                        },
+                    )
+                }
+            },
+        )
+        put("hint", hint)
+        put("asked", askedJson(records.first(), answers.first()))
+        put(
+            "askedAll",
+            buildJsonArray {
+                records.forEachIndexed { index, record -> add(askedJson(record, answers[index])) }
+            },
+        )
     }
 }
 
