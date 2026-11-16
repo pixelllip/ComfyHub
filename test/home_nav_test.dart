@@ -280,29 +280,41 @@ void main() {
     expect(find.text('跳过，先进入界面'), findsNothing);
   });
 
-  testWidgets('SCRATCH：手机外壳横屏与键盘', (tester) async {
+  // 2026-11-16 真机：手机横屏 + 弹键盘时输入区 `BOTTOM OVERFLOWED BY 43 PIXELS`，
+  // 底行（附件 / 权限 / 模型 / 发送）被压到导航栏后面，点都点不到。
+  // 根因是输入区上限按"整页的 85%"算：横屏 / 键盘弹起时整页只剩两三百像素，
+  // 15% 留不出顶栏（状态栏 + 56）的高度。这里用手机横屏尺寸 + 键盘把它钉住。
+  testWidgets('手机横屏 + 键盘：输入区不溢出，底行完整落在键盘上方', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     try {
-      for (final size in [
-        const Size(817, 384),
-        const Size(817, 360),
-        const Size(817, 320),
-        const Size(817, 300),
-      ]) {
-        for (final inset in [0.0, 200.0]) {
-          tester.view.physicalSize = size;
-          tester.view.devicePixelRatio = 1.0;
-          tester.view.viewInsets = FakeViewPadding(bottom: inset);
-          await tester.pumpWidget(await _makeShell());
-          await tester.pumpAndSettle();
-          final e = tester.takeException();
-          // ignore: avoid_print
-          print('SCRATCH size=$size inset=$inset exception=$e');
-        }
-      }
+      tester.view.physicalSize = const Size(817, 384);
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.viewInsets = const FakeViewPadding(bottom: 150);
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(await _makeShell());
+      await tester.pumpAndSettle();
+
+      expect(
+        tester.takeException(),
+        isNull,
+        reason: '横屏 + 键盘不许 BOTTOM OVERFLOWED',
+      );
+      final send = tester.getRect(find.text('发送'));
+      expect(
+        send.bottom,
+        lessThanOrEqualTo(384 - 150),
+        reason: '发送按钮必须完整落在键盘上方（不许被压到键盘 / 导航栏后面）',
+      );
+      expect(send.top, greaterThanOrEqualTo(0));
+      // 附件入口也要在：底行整排都在可视区里
+      expect(find.byTooltip('添加附件 / 插入卡片或预设（@）'), findsOneWidget);
+
+      // 收掉页面（审批横幅 / 同步轮询会挂定时器），避免用例结束时报"Timer 还在"
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 1));
     } finally {
       debugDefaultTargetPlatformOverride = null;
-      tester.view.reset();
     }
   });
 }

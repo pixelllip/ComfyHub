@@ -433,6 +433,29 @@ void main() {
     );
   });
 
+  // 2026-11-16 真机：手机弹出键盘后提问卡的底行（跳过本题 / 提交）显示不全。
+  // 根因：`_AskComposer` 根 Column 没有滚动容器，键盘把 body 压矮后内容直接
+  // 溢出（底行被裁掉）。现在整块向上滚，底行永远先看得见。
+  testWidgets('手机 + 键盘：提问卡底行完整可见、不溢出', (tester) async {
+    tester.view.viewInsets = const FakeViewPadding(bottom: 150);
+    await _openAsk(tester, _Fake(), size: const Size(817, 384));
+
+    expect(tester.takeException(), isNull, reason: '提问卡 + 键盘不许 overflow');
+    const limit = 384.0 - 150.0;
+    for (final key in [
+      const Key('ask-skip-current'),
+      const Key('ask-answer-submit'),
+    ]) {
+      final rect = tester.getRect(find.byKey(key));
+      expect(
+        rect.bottom,
+        lessThanOrEqualTo(limit),
+        reason: '$key 必须完整落在键盘上方',
+      );
+      expect(rect.top, greaterThanOrEqualTo(0));
+    }
+  });
+
   // **根因回归**：`user.question` 事件中没有 `callId`，
   // 提问卡必须贴到 `tool.requested` 那条已经存在的调用上，不能按 `questionId` 另开一条。
   // 另开一条的后果：工具卡一直显示"运行中"，提问卡不出现、输入区不接管。

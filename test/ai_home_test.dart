@@ -2104,29 +2104,4 @@ void main() {
       debugDefaultTargetPlatformOverride = null;
     }
   });
-
-  testWidgets('SCRATCH：横屏与键盘下输入区', (tester) async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.android;
-    try {
-      for (final size in [
-        const Size(817, 360),
-        const Size(817, 320),
-        const Size(817, 300),
-        const Size(817, 260),
-        const Size(640, 300),
-      ]) {
-        tester.view.physicalSize = size;
-        tester.view.devicePixelRatio = 1.0;
-        tester.view.viewInsets = FakeViewPadding.zero;
-        await tester.pumpWidget(await buildAiHomePage());
-        await tester.pumpAndSettle();
-        final e = tester.takeException();
-        // ignore: avoid_print
-        print('SCRATCH size=$size exception=$e');
-      }
-    } finally {
-      debugDefaultTargetPlatformOverride = null;
-      tester.view.reset();
-    }
-  });
 }

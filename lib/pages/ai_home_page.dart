@@ -854,13 +854,23 @@ class _Thread extends StatelessWidget {
         //   状态栏内边距的高度。也不能再 `clamp(180.0, …)`：可用高度比 180 还小时
         //   lower > upper，`clamp` 直接抛 `Invalid argument(s): 180.0`。
         //   所以按"**顶栏 + 手机上那条连接横幅**实际占掉的高度"扣，剩下的才给输入区。
-        final topChrome =
-            MediaQuery.paddingOf(context).top +
-            kToolbarHeight +
-            (store.desktopUnreachable ? 64.0 : 0.0) +
-            8.0;
+        final view = View.of(context);
+        final keyboardOpen = view.viewInsets.bottom > 0;
+        // 横屏 + 键盘：整页只剩一百多像素，连顶栏都放不下。这时**收起顶栏与横幅**，
+        // 把整页让给输入区（与聊天软件横屏打字时的做法一致）—— 否则输入区只剩
+        // 十几像素，底行（附件 / 权限 / 模型 / 发送）被裁掉一半
+        //（2026-11-16 真机："弹出键盘后下方控件区显示不完全"）。
+        // 阈值按**逻辑像素**算：手机竖屏弹键盘后还有 500+，不会进这一档。
+        final tightTyping = keyboardOpen && constraints.maxHeight < 360;
+        final topPadding = MediaQuery.paddingOf(context).top;
+        final topChrome = tightTyping
+            ? topPadding + 8.0
+            : topPadding +
+                  kToolbarHeight +
+                  (store.desktopUnreachable ? 64.0 : 0.0) +
+                  8.0;
         final composerMax = math.max(0.0, constraints.maxHeight - topChrome);
-        return Column(
+        final body = Column(
           // `stretch` 不能省略（否则聊天主体与两侧边栏之间出现大片空白）。
           //
           // Column 的默认 `crossAxisAlignment` 是 **center**：子项拿到的是**松约束**，
@@ -872,19 +882,22 @@ class _Thread extends StatelessWidget {
           // 铺开之后：消息区 = 栏宽、滚动条贴右侧边栏、输入区也是整栏宽。
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _ConversationAppBar(
-              store: store,
-              onShowStatus: onShowStatus,
-              // 工作流库只在桌面后端有：手机上不给这个入口（给了也只会弹"读不到"）。
-              onPickWorkflow: store.isLocal
-                  ? null
-                  : () => _pickWorkflow(context),
-            ),
+            if (!tightTyping)
+              _ConversationAppBar(
+                store: store,
+                onShowStatus: onShowStatus,
+                // 工作流库只在桌面后端有：手机上不给这个入口（给了也只会弹"读不到"）。
+                onPickWorkflow: store.isLocal
+                    ? null
+                    : () => _pickWorkflow(context),
+              ),
             // 「有人等你点批准」的全局提示：钉在对话顶部，只有桌面画
             // （手机上审批归桌面）。没有待办时它自己返回空，不占位。
-            if (!store.isLocal) _PendingApprovalBanner(store: store),
+            if (!tightTyping && !store.isLocal)
+              _PendingApprovalBanner(store: store),
             // 手机：连续两次拉不到桌面时给一句状态，不拦发送，也不假装同步成功。
-            if (store.desktopUnreachable)
+            // ⚠ 键盘占满屏幕的紧凑态下不画：它会把仅剩的输入区再挤掉一行。
+            if (!tightTyping && store.desktopUnreachable)
               Container(
                 width: double.infinity,
                 color: Theme.of(context).colorScheme.errorContainer,
@@ -936,6 +949,9 @@ class _Thread extends StatelessWidget {
             ),
           ],
         );
+        // 紧凑打字态没有 AppBar，自己补状态栏的安全区
+        //（不然输入框会画到时间 / 电量那一行底下）。
+        return tightTyping ? SafeArea(bottom: false, child: body) : body;
       },
     );
   }
