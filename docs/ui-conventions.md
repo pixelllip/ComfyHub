@@ -132,10 +132,10 @@ App 文案本来就是中文，但文本框选择菜单、返回按钮 tooltip �
   - `content` —— 正文底；
   - `raised` —— 浮在页面上的面：卡片、对话框、菜单、底部面板、搜索条、横幅；
   - `fill` —— 嵌在面里的那一层底：输入框、分组容器、代码块、元信息小格、缩略图占位。
-- **相邻两块必须不同档**；隔了一层的两块可以回到同一档。
+- **相邻两块必须不同档**；隔了一层的两块可以回到同一档。唯一例外是 AI 工作台的输入区：那层底盘本身也取 `fill`，输入框在里面与底盘同色 —— 所以那一处的输入框自带一条 `dividerColor` 描边（与同一排 44 高的描边控件同色），否则未聚焦时整块平板、看不出输入框从哪开始。输入框默认不画线（主题的 `enabledBorder` 是 `BorderSide.none`，靠 `fill` 与 `raised` 的色差读出凹槽），换到同色底盘上就必须补线。
 - 浮层（菜单 / 下拉 / 右键菜单）另有 `floatingBorder`：它可能正好压在另一张同色卡片上，**两套主题都给描边**，不走"差够就不画线"。
 - 页面上画"浮起来的一块"用 `AppSurfaces.raisedBox(theme, borderRadius: …)`，一次把颜色和该有的描边给全；`BoxDecoration(color: …)` 手写十有八九会漏描边。
 - **桌面设置**（`SettingsDesktopShell`）：左侧 264 宽的分类栏只有大项主标题（图标 + 一行字，没有副标题），用 `sidebar` 档；右侧正文 `content` 档。分类项高 44，比右侧 56 的 AppBar 矮一档；左栏顶部的「设置」直接复用 `appBarTheme.titleTextStyle`，与右侧页标题同字号。点分类只换右边；**设置搜索页也 push 进当前分类的右侧 Navigator**，不盖住分类栏，搜索结果同样只替换右边。次级页由右侧自己的 `Navigator` 承接。右侧正文按**自己这一格的宽度**排版（`MediaQuery` 改成 pane 宽度），窗口 900 宽时正文按窄版排，不硬撑宽版。
 - **NSFW 与产物缓存归「偏好」**：概览只回答"库里有什么"（库统计、导出），内容策略不在概览里摊开。
 - **画廊 / 预设 / 标签**的搜索 + 筛选条是 `band` 档；列表与网格回到 `content` 档；卡片 / 集合面板用 `raised`。`PageBar` 本来就是 `band`，不要再改。
-- 回归：`test/theme_surfaces_test.dart`（角色 ↔ 步数、凹槽比面板更远、描边按对比度算、菜单 / 底部面板 / 输入框都走同一角色）、`test/settings_layout_test.dart`（分类栏与正文两档底色、900 宽逐项不溢出）、`test/settings_desktop_shell_test.dart`（次级页留在右侧、切分类保留各自路由栈）。
+- 回归：`test/theme_surfaces_test.dart`（角色 ↔ 步数、凹槽比面板更远、描边按对比度算、菜单 / 底部面板 / 输入框都走同一角色）、`test/ai_home_test.dart`（AI 工作台输入框在 `fill` 底盘上有可见边框）、`test/settings_layout_test.dart`（分类栏与正文两档底色、900 宽逐项不溢出）、`test/settings_desktop_shell_test.dart`（次级页留在右侧、切分类保留各自路由栈）。

@@ -721,6 +721,66 @@ void main() {
     expect(find.text('发送'), findsOneWidget);
   });
 
+  // 现象（2026-11-17 用户截图）：AI 工作台的输入框与它身下那层底盘同取
+  // `AppSurfaces.fill`，主题里的输入框又是**不画线**的 filled 变体（只靠底色
+  // 读"凹槽"）—— 两件事叠起来，未聚焦时整块平板，分不出输入框从哪开始。
+  //
+  // 判据放在 TextField 交给 `InputDecorator` 的**合并后装饰**上：`enabledBorder`
+  // 必须是一条实线，且线对输入框底色有足够对比度（这里靠色差的那套不成立）。
+  //
+  // ⚠ 一套主题一次 pump：两个页面共用同一个测试时，先挂上来的那个 store 里的
+  //   周期定时器在页面被换掉之后仍然 pending（用例末尾会报 "A Timer is still
+  //   pending"），所以深浅分开写。
+  Future<void> expectComposerBorder(
+    WidgetTester tester,
+    Brightness brightness,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      await buildAiHomePage(theme: AppTheme.build(brightness)),
+    );
+    await tester.pumpAndSettle();
+
+    final composerField = find.byType(TextField);
+    expect(composerField, findsOneWidget);
+    final decorator = tester.widget<InputDecorator>(
+      find.descendant(of: composerField, matching: find.byType(InputDecorator)),
+    );
+    final border = decorator.decoration.enabledBorder;
+    expect(
+      border,
+      isA<OutlineInputBorder>(),
+      reason: '[${brightness.name}] 输入框要有描边',
+    );
+    final side = (border! as OutlineInputBorder).borderSide;
+    expect(
+      side.style,
+      isNot(BorderStyle.none),
+      reason: '[${brightness.name}] 未聚焦时也要有线，否则与底盘同色、整块一片',
+    );
+    expect(side.width, greaterThan(0));
+    final gap = AppSurfaces.contrastRatio(
+      side.color,
+      decorator.decoration.fillColor!,
+    );
+    expect(
+      gap,
+      greaterThan(1.5),
+      reason: '[${brightness.name}] 线对输入框底色要明显（当前 $gap）',
+    );
+  }
+
+  testWidgets('输入框在输入区底盘上有可见的边框（深色）', (tester) async {
+    await expectComposerBorder(tester, Brightness.dark);
+  });
+
+  testWidgets('输入框在输入区底盘上有可见的边框（浅色）', (tester) async {
+    await expectComposerBorder(tester, Brightness.light);
+  });
+
   // 现象："宽度低于一定值时控件显示不全；进一步降低宽度，
   // 当仅有聊天详情本身时，本来该出现在 appbar 里的 comfy UI 状态变成了盖住发送按钮的
   // 独立按钮，同时底下控件也显示不全。"

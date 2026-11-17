@@ -4281,10 +4281,18 @@ class _ComposerState extends State<_Composer> {
     // 这样键盘高度怎么变，输入区都不会顶到 AppBar 上；超出这个行数时
     // 文本在**输入框内部**滚动。
     final inputMax = _inputMaxLines;
+    // 输入框的描边：输入框与下面这层底盘同取 [AppSurfaces.fill]，色差为零 ——
+    // 主题里的输入框是不画线的 filled 变体（只靠底色读出"凹槽"），在这里就
+    // 只剩一块平板，看不出输入框从哪开始。线色取 `dividerColor`，与同一排
+    // 44 高的描边控件同一个色号，不新开一种线色。
+    final inputBorder = OutlineInputBorder(
+      borderRadius: AppShapes.of(context).extraSmallRadius,
+      borderSide: BorderSide(color: theme.dividerColor),
+    );
 
     return Container(
       // 输入区是嵌在页面里的"底盘"（不是浮起来的卡片），走 fill 角色：
-      // 浅色比页面深一档、深色比页面亮一档，和输入框、分组容器同一档。
+      // 浅色比页面深一档、深色比页面亮一档。
       // 不再直接写 `surfaceContainer`（那样浅色/深色各说各话）。
       color: AppSurfaces.fill(theme.colorScheme),
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
@@ -4463,7 +4471,10 @@ class _ComposerState extends State<_Composer> {
                           '描述你的生图需求。/ 可以调用 Skill，@ 可以插入角色卡（可多张）、画风卡或常规预设。',
                         _ => '描述你的生图需求。/ 可以调用 Skill，@ 可以插入角色卡（可多张）、画风卡或常规预设。Enter 发送，Shift+Enter 换行。',
                       },
-                      border: const OutlineInputBorder(),
+                      border: inputBorder,
+                      // 未聚焦时的边界：主题里的 `enabledBorder` 是 `BorderSide.none`
+                      // （filled 变体靠底色分边界），在这个底盘上等于没有边界。
+                      enabledBorder: inputBorder,
                       isDense: true,
                     ),
                   ),
