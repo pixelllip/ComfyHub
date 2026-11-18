@@ -18,12 +18,25 @@
 // 没注册 AUMID 时 `Show()` 会静默失败。`NIF_INFO` 气泡在 Windows 10/11 上同样
 // 进通知中心，且对免安装应用一条都不缺。
 //
+// # 图标
+//
+// 托盘图标与气泡里的大图都用 exe 自己的 `IDI_APP_ICON`（见 `notification_channel.cpp`
+// 的 `LoadAppIcon`）。别退回 `IDI_INFORMATION` / `NIIF_INFO` —— 那画的是系统的
+// 蓝圆圈「i」，看起来不像本应用发的通知。
+//
+// # 点通知回到前台
+//
+// 后台进程默认没有切前台的权限：`SetForegroundWindow` 会被静默拒绝，窗口只在
+// 任务栏闪一下。点击的那一刻前台还是 Shell 的通知宿主窗口，更切不动。所以点击后
+// 按 200ms 重试、最多 5 秒，从轻到重换招（直接切 → 挂输入队列 → 最小化再还原 →
+// 闪任务栏），等通知宿主窗口收起，见 `StartActivation`。
+//
 // 方法（全部同步返回 bool）：
 //   * `requestPermission` → Windows 没有运行时通知权限，恒 true；
 //   * `showReply`         → 参数 `{title, body, failed}`，是否交给了系统。
 //
-// [window] 是主窗口句柄：气泡挂在它上面（点气泡能把窗口叫到前台），
-// 15 秒后由 `HandleNotificationMessage` 里的定时器把托盘图标收掉。
+// [window] 是主窗口句柄：气泡挂在它上面，点气泡时把窗口叫到前台；
+// 托盘图标 5 分钟后由 `HandleNotificationMessage` 里的定时器收掉（点击时立刻收）。
 void RegisterNotificationChannel(flutter::BinaryMessenger* messenger,
                                  HWND window);
 
