@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 
 import 'app.dart';
+import 'core/app_presence.dart';
 import 'core/backend_launcher.dart';
 import 'core/inbound_auth_api.dart';
 import 'core/portable_paths.dart';
@@ -13,6 +14,8 @@ import 'core/system_accent.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // 前台 / 后台的唯一判据：界面正被看着时不发系统通知（见 core/system_notifications.dart）。
+  AppPresence.install();
   // ⚠ **只在有 libmpv 的平台上初始化**（Windows）。
   //
   // 安卓 / iOS 的内嵌播放走官方 `video_player`（见 `widgets/video_view.dart` 的

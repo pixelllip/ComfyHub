@@ -600,8 +600,8 @@ class _AiReplyNotificationCard extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
               child: Text(
-                'AI 答完或没答成功时发一条系统通知。主标题是这条对话的名字，'
-                '摘要取回复的第一句（失败时是原因）。',
+                'AI 答完或没答成功时发一条系统通知，只在 ComfyHub 不在前台时发。'
+                '主标题是这条对话的名字，摘要取回复的第一句，失败时是原因。',
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
                 ),

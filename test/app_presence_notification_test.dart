@@ -1,0 +1,122 @@
+// 「系统通知只在软件不在前台时发」的回归。
+//
+// 判据在 `SystemNotifications.showReply`（唯一的系统出口）里：
+//   · 前台（resumed）→ 一次通道都不打；
+//   · 切到别的程序（inactive）/ 最小化（hidden）/ 手机切后台（paused）→ 照样发；
+//   · 回到前台之后又不再发。
+//
+// 生命周期用 `flutter/lifecycle` 的入站消息模拟，与原生一侧走同一条解析路径
+// （`ServicesBinding._generateStateTransitions`），不直接改 binding 的私有状态。
+
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:viewer/core/app_presence.dart';
+import 'package:viewer/core/system_notifications.dart';
+
+const _channel = MethodChannel('comfyhub/notifications');
+
+/// 拦下发往系统通知通道的方法调用，返回收到的调用。
+List<MethodCall> _mockNotificationsChannel() {
+  final calls = <MethodCall>[];
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(_channel, (call) async {
+    calls.add(call);
+    return true;
+  });
+  addTearDown(() => messenger.setMockMethodCallHandler(_channel, null));
+  return calls;
+}
+
+/// 从"平台"推一条生命周期消息（与原生侧同一条通道）。
+Future<void> _lifecycle(AppLifecycleState state, WidgetTester tester) async {
+  await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+    SystemChannels.lifecycle.name,
+    SystemChannels.lifecycle.codec.encodeMessage(
+      'AppLifecycleState.${state.name}',
+    ),
+    (_) {},
+  );
+}
+
+Future<bool> _showReply() => SystemNotifications.showReply(
+  title: '设计角色卡',
+  body: '已答完：第一句结论',
+  failed: false,
+);
+
+/// 这台设备有没有接系统通知（非 Windows / Android 的宿主上用例直接跳过）。
+final bool _supported = SystemNotifications.supported;
+
+void main() {
+  tearDown(AppPresence.debugReset);
+
+  testWidgets('窗口在前台：一条系统通知都不发', (tester) async {
+    AppPresence.install();
+    await _lifecycle(AppLifecycleState.resumed, tester);
+    expect(AppPresence.isForeground, isTrue);
+
+    final calls = _mockNotificationsChannel();
+    expect(await _showReply(), isFalse, reason: '前台时不算"真的交给了系统"');
+    expect(calls, isEmpty, reason: '回复就在界面上，不该再弹系统通知');
+  }, skip: !_supported);
+
+  testWidgets('切到别的程序（inactive）才发，回到前台后又不再发', (tester) async {
+    AppPresence.install();
+    await _lifecycle(AppLifecycleState.resumed, tester);
+    final calls = _mockNotificationsChannel();
+
+    await _lifecycle(AppLifecycleState.inactive, tester);
+    expect(AppPresence.isForeground, isFalse);
+    expect(await _showReply(), isTrue);
+    expect(calls, hasLength(1));
+    expect(calls.single.method, 'showReply');
+    expect(calls.single.arguments['title'], '设计角色卡');
+
+    await _lifecycle(AppLifecycleState.resumed, tester);
+    expect(AppPresence.isForeground, isTrue);
+    expect(await _showReply(), isFalse);
+    expect(calls, hasLength(1), reason: '回到窗口之后不再追加通知');
+  }, skip: !_supported);
+
+  testWidgets('最小化（hidden）也算不在前台', (tester) async {
+    AppPresence.install();
+    await _lifecycle(AppLifecycleState.resumed, tester);
+    final calls = _mockNotificationsChannel();
+
+    await _lifecycle(AppLifecycleState.inactive, tester);
+    await _lifecycle(AppLifecycleState.hidden, tester);
+    expect(AppPresence.isForeground, isFalse);
+    expect(await _showReply(), isTrue);
+    expect(calls, hasLength(1));
+
+    // 收尾回到前台，别把后面的用例留在后台状态
+    await _lifecycle(AppLifecycleState.inactive, tester);
+    await _lifecycle(AppLifecycleState.resumed, tester);
+  }, skip: !_supported);
+
+  testWidgets('手机切后台（paused）也算不在前台', (tester) async {
+    AppPresence.install();
+    await _lifecycle(AppLifecycleState.resumed, tester);
+    final calls = _mockNotificationsChannel();
+
+    await _lifecycle(AppLifecycleState.inactive, tester);
+    await _lifecycle(AppLifecycleState.hidden, tester);
+    await _lifecycle(AppLifecycleState.paused, tester);
+    expect(AppPresence.isForeground, isFalse);
+    expect(await _showReply(), isTrue);
+    expect(calls, hasLength(1));
+
+    // 收尾：paused → hidden → inactive → resumed
+    for (final state in const [
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      await _lifecycle(state, tester);
+    }
+    expect(AppPresence.isForeground, isTrue);
+  }, skip: !_supported);
+}

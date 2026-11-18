@@ -58,7 +58,8 @@ class ComfyHubApp extends StatelessWidget {
           create: (ctx) => AiWorkspaceStore(
             baseUrlProvider: () => ctx.read<SettingsStore>().baseUrl,
             backendReady: () => ctx.read<BackendLauncher>().settled(),
-            // 「AI 回复通知」：偏好只管开关，具体发到哪个平台由 SystemNotifications 决定。
+            // 「AI 回复通知」：偏好只管开关，发到哪个平台、什么时机由 SystemNotifications
+            // 决定（软件在前台时不弹，见 core/app_presence.dart）。
             // 发不出去（系统权限被拒 / 通知被系统关掉）不影响聊天本身。
             notifyReply: (notice) {
               if (!settings.aiReplyNotifications) return;
