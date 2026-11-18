@@ -236,7 +236,8 @@ class _FakeLocalSource implements RunEventSource, LocalSkillSource {
   }
 
   @override
-  Future<void> cancelRun(String runId) async => calls.add('cancelRun');
+  Future<void> cancelRun(String runId, {bool afterAction = false}) async =>
+      calls.add(afterAction ? 'cancelRun:after_action' : 'cancelRun');
 
   @override
   Future<bool> answerToolApproval(String callId, bool approved) async {

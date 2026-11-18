@@ -89,14 +89,31 @@ class BlueprintWidget {
   final String? name;
   final Object? value;
 
-  const BlueprintWidget({required this.index, this.name, this.value});
+  /// 候选值（下拉框 / 选项参数）。空 = 不是选项，界面按文本处理。
+  ///
+  /// 只来自后端的 `/object_info`：拿不到时为空（不猜），界面照着文本框改。
+  final List<String> options;
+
+  const BlueprintWidget({
+    required this.index,
+    this.name,
+    this.value,
+    this.options = const [],
+  });
 
   factory BlueprintWidget.fromJson(Map<String, dynamic> json) =>
       BlueprintWidget(
         index: (json['index'] as num?)?.toInt() ?? 0,
         name: json['name']?.toString(),
         value: json['value'],
+        options: [
+          for (final option in (json['options'] as List?) ?? const [])
+            option.toString(),
+        ],
       );
+
+  /// 这个参数是不是"从一组候选值里挑一个"（ComfyUI 的下拉框）。
+  bool get isChoice => options.isNotEmpty;
 
   /// 界面上给这一项起的标题：有名字用名字，没有就如实说"参数 #n"。
   String get label => (name == null || name!.isEmpty) ? '参数 #$index' : name!;

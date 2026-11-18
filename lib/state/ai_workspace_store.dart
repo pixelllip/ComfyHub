@@ -38,6 +38,37 @@ class AiReplyNotice {
   final bool failed;
 }
 
+/// 排队中的一条提问。
+///
+/// 生成过程中提交的新问题**不再被拒绝**：正文与附件在提交那一刻定下来
+/// （附件已经上传完），排进 [AiWorkspaceStore.queuedMessages]，等当前这一轮结束后
+/// 按提交顺序发出。「立即推送」把它挪到队首，并让当前这一轮在动作边界收尾。
+class AiQueuedMessage {
+  AiQueuedMessage({
+    required this.id,
+    required this.message,
+    required this.attachments,
+    this.conversationId,
+  });
+
+  final String id;
+  final OutgoingMessage message;
+
+  /// 提交时那条会话的 id：排队之后用户可能切走，回答必须落回提问的那一条。
+  final String? conversationId;
+
+  /// 提交时已经挂好的附件快照。排队期间用户再选文件不会改到这一条。
+  final List<AiAttachment> attachments;
+
+  /// 列表里给人看的一行摘要。
+  String get preview {
+    final text = message.displayText.trim().replaceAll(RegExp(r'\s+'), ' ');
+    if (text.isNotEmpty) return text;
+    if (attachments.isNotEmpty) return '（${attachments.length} 个附件）';
+    return '（空消息）';
+  }
+}
+
 /// AI 工作台状态。
 ///
 /// 单独一个 Store，**不塞进 LibraryStore**：画廊 / 提示词的刷新不应该让聊天页整体 rebuild。
@@ -506,6 +537,19 @@ class AiWorkspaceStore extends ChangeNotifier {
   bool loading = false;
   String? error;
 
+  /// 排队等待发送的提问，**按提交顺序**。
+  ///
+  /// 生成中再提交不会再被拒绝（以前 `sendBlockReason` 直接挡掉），而是排到这里；
+  /// 当前这一轮结束后自动按顺序发出。「立即推送」把某一条挪到队首，
+  /// 并让当前这一轮在**动作边界**收尾（见 [pushQueuedNow]）。
+  final List<AiQueuedMessage> queuedMessages = [];
+
+  /// 队列表里每条的唯一 id（防重复点、给界面做 key）。
+  int _queuedSeq = 0;
+
+  /// 队列正在被泵出（防重入：收尾处与 `sendMessage` 两处都会触发下一次发送）。
+  bool _pumping = false;
+
   /// 当前会话的 token 汇总（AIH-057），由消息里的 usage 聚合而来。
   AiUsageSummary get usageSummary => AiUsageSummary.of(messages);
 
@@ -688,6 +732,8 @@ class AiWorkspaceStore extends ChangeNotifier {
   bool get hasProvider => selectedProvider != null;
 
   /// 发送按钮是否可用（只看"状态"，不看正文）。
+  ///
+  /// 生成中同样可用：按下去会把这条提问排进队列（见 [queuedMessages]）。
   bool get canSend => sendBlockReason() == null;
 
   /// 这一次发送会不会被拒：可以发返回 `null`，否则返回**为什么不能发**。
@@ -696,8 +742,9 @@ class AiWorkspaceStore extends ChangeNotifier {
   /// 页面得在"清空输入框"之前就知道能不能发 —— 以前是"先清空、再由 send() 拒绝"，
   /// 因此"生成中再次按回车"会把刚输入的文本**静默丢弃**
   /// （只能手动复制上一条重发）。被拒时输入内容不得改动。
+  ///
+  /// ⚠ **生成中不算被拒**：那时 [sendMessage] 会把提问排进队列，页面照常清空输入框。
   String? sendBlockReason() {
-    if (sending) return '正在生成中。先点「停止」，或等这一轮结束再发。你打的字还在输入框里。';
     if (uploadingAttachments) return '附件还在上传，等它传完再发（免得只发出去一半）。';
     // 手机：规则工件（系统提示 / 工具描述 / 安全横幅）只有桌面能产出（R13）。
     // 一份都没有时**不许开跑** —— 否则模型会拿着一套瞎编的规则回答（R13 的另一面）。
@@ -1068,6 +1115,32 @@ class AiWorkspaceStore extends ChangeNotifier {
   Timer? _jobsTimer;
   bool _jobsInFlight = false;
 
+  /// 正在请求 ComfyUI 停止当前任务：按钮据此显示转圈并防重复点。
+  bool comfyInterrupting = false;
+
+  /// 停掉 ComfyUI 里**正在执行**的那个任务（界面进度卡上的「停止」）。
+  ///
+  /// 只管当前执行，队列里排着的照旧。返回一句人话给界面弹提示 ——
+  /// 失败**不许**静默：用户点了停止却没停，与"什么都没发生"看起来一模一样。
+  Future<({bool ok, String message})> interruptComfyJob() async {
+    if (comfyInterrupting) {
+      return (ok: false, message: '正在停止，请稍等。');
+    }
+    comfyInterrupting = true;
+    notifyListeners();
+    try {
+      await _api.interruptComfy();
+      // 停完立刻刷一次：卡片上的"正在生成 / 当前没有任务"要当场对上。
+      await refreshComfyJobs();
+      return (ok: true, message: '已让 ComfyUI 停止当前任务。');
+    } catch (e) {
+      return (ok: false, message: '停止失败，$e');
+    } finally {
+      comfyInterrupting = false;
+      notifyListeners();
+    }
+  }
+
   /// 开始轮询实时进度（页面开始显示时调）。
   ///
   /// 节奏是"有活动时 1.5 秒一次、闲着时 6 秒一次"：闲着还勤问 ComfyUI，
@@ -1134,6 +1207,18 @@ class AiWorkspaceStore extends ChangeNotifier {
   Timer? _pendingTimer;
   bool _pendingInFlight = false;
 
+  /// 本机刚点过、后端也给过 `accepted=true` 的那几条审批号。
+  ///
+  /// 为什么不能只靠"拉回来的是新清单"：5 秒轮询里随时可能有一次
+  /// `GET /api/ai/pending` **在途**（它的快照是点批准之前拍的），或者后端落库
+  /// 比界面慢半拍 —— 那一份回来时若原样覆盖 [pendingOverview]，刚消失的那一行
+  /// 就会**复活**，且要等下一轮（最多 5 秒）才收回去。用户看到的就是
+  /// "已经批准了，这一条还赖在待审批里"（2026-11-18 报的）。
+  ///
+  /// 遮蔽**不是永久**的：拉回来的清单里一旦没有它，这个号当场丢掉
+  /// （见 [refreshPending]），别的设备之后真再排上同号也不会被吞。
+  final Set<String> _resolvedPending = {};
+
   /// 这台设备是不是"手机那一端"（本机 harness + 本机密钥库）。
   ///
   /// 审批一律归桌面，界面据此决定
@@ -1177,7 +1262,18 @@ class AiWorkspaceStore extends ChangeNotifier {
     if (_pendingInFlight) return;
     _pendingInFlight = true;
     try {
-      pendingOverview = await _api.pending();
+      final fresh = await _api.pending();
+      // 后端已经不再列它 → 遮蔽到期，把这个号丢掉（别让它永久挡住同名 callId）
+      _resolvedPending.removeWhere(
+        (id) => !fresh.approvals.any((a) => a.callId == id),
+      );
+      pendingOverview = AiPendingOverview(
+        asks: fresh.asks,
+        // 刚点过的那几条，即使这一份快照还带着也不画：它们已经有人处理了
+        approvals: fresh.approvals
+            .where((a) => !_resolvedPending.contains(a.callId))
+            .toList(),
+      );
       pendingError = null;
     } catch (e) {
       pendingError = '$e';
@@ -1209,6 +1305,7 @@ class AiWorkspaceStore extends ChangeNotifier {
         );
       }
       // 被接受了：后端那一刻确实把它移出了待办，就地摘掉（不靠下一次轮询刚好拉回来）。
+      _resolvedPending.add(callId);
       pendingOverview = pendingOverview.withoutApproval(callId);
       notifyListeners();
       // 再拉一次与后端对齐：成功也要拉 —— 别的设备可能同时又排了新的。
@@ -1531,6 +1628,12 @@ class AiWorkspaceStore extends ChangeNotifier {
             approval: approve ? 'approved' : 'denied',
           ),
         );
+        // 顶部「待审批」横幅与右侧栏那张卡读的是**另一个接口**（`GET /api/ai/pending`）：
+        // 不在这里顺手摘掉并刷一次，点完聊天里的卡之后横幅还要挂到下一轮轮询
+        // （最多 5 秒）—— 用户看到的就是"批了，上面还写着有一项待审批"。
+        _resolvedPending.add(callId);
+        pendingOverview = pendingOverview.withoutApproval(callId);
+        if (_pendingWatchers > 0) unawaited(refreshPending());
         notice = approve ? '已批准这次工具调用，模型会继续执行。' : '已拒绝这次工具调用。';
       }
     } catch (e) {
@@ -2425,7 +2528,9 @@ class AiWorkspaceStore extends ChangeNotifier {
       if (!_sessionShells.contains(c.id)) continue;
       if (c.archived || c.messageCount != 0) continue;
       final draft = await loadDraft(c.id);
-      if (draft.text.trim().isNotEmpty || draft.attachments.isNotEmpty) continue;
+      if (draft.text.trim().isNotEmpty || draft.attachments.isNotEmpty) {
+        continue;
+      }
       return c;
     }
     return null;
@@ -2990,12 +3095,12 @@ class AiWorkspaceStore extends ChangeNotifier {
   /// 因为 `send()` 也可能被别处直接调用 —— 被拒时**只**写 [notice]，绝不动调用方的输入框。
   /// 通过之后：先把这条会话的草稿作废（顺序见下面那段注释），再创建 Run，
   /// 并一直 await 到整轮结束（流式收完 → 落库 → 与服务端对齐）。
+  ///
+  /// **正在生成时**：这条提问排进 [queuedMessages]，当前这一轮结束后按顺序发出。
   Future<void> send(String text) => sendMessage(OutgoingMessage.plain(text));
 
   Future<void> sendMessage(OutgoingMessage message) async {
-    final text = message.text;
-    final body = text.trim();
-    final visible = message.displayText.trim();
+    final body = message.text.trim();
     // 没什么可发的（空正文 + 没附件）：静默返回，不弹任何提示
     if (body.isEmpty && attachments.isEmpty) return;
     // 准入判断与页面共用同一份（[sendBlockReason]）：不通过就**只**写提示，
@@ -3006,6 +3111,137 @@ class AiWorkspaceStore extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    if (sending) {
+      _enqueue(message);
+      return;
+    }
+    await _sendNow(message);
+    // 这一轮结束后，把排队里的下一条接上（若这是队列泵出来的调用，循环在 `_pumpQueue` 里）。
+    await _pumpQueue();
+  }
+
+  /// 把一条提问放进队列：**附件跟着快照一起排队**，输入区当场清空。
+  void _enqueue(OutgoingMessage message) {
+    queuedMessages.add(
+      AiQueuedMessage(
+        id: 'q${++_queuedSeq}',
+        message: message,
+        attachments: List<AiAttachment>.of(attachments),
+        conversationId: conversation?.id,
+      ),
+    );
+    attachments.clear();
+    preflight = null;
+    notice = '已加入排队（第 ${queuedMessages.length} 条），当前回答结束后按顺序发送。';
+    notifyListeners();
+  }
+
+  /// 按顺序把队列里的提问发出去（自动接续 / 立即推送都走这里）。
+  ///
+  /// 判据是"当前不在发送中"：一条跑完（[sending] 落回 false）才发下一条。
+  Future<void> _pumpQueue() async {
+    if (_pumping) return;
+    _pumping = true;
+    try {
+      while (!sending && queuedMessages.isNotEmpty) {
+        final next = queuedMessages.removeAt(0);
+        await _sendQueued(next);
+      }
+    } finally {
+      _pumping = false;
+    }
+  }
+
+  /// 发一条排队的提问：把提交时那份附件放回输入区，走与普通发送同一条路。
+  Future<void> _sendQueued(AiQueuedMessage item) async {
+    // 这条提问属于哪条会话，回答就落在哪条：用户排队后切走了也不许发错地方。
+    final target = item.conversationId;
+    if (target != null && conversation?.id != target) {
+      await openConversation(target);
+      if (conversation?.id != target) {
+        // 会话打不开（被删 / 库里没有）：如实说并跳过，别把问题发到别的会话里。
+        notice = '排队的问题发不出去，已跳过：${item.preview}（打开原来的会话失败）';
+        notifyListeners();
+        return;
+      }
+    }
+    attachments
+      ..clear()
+      ..addAll(item.attachments);
+    // 准入结论必须按这一条自己的附件重算（排队期间文件可能被删、模型可能被停用）。
+    preflight = null;
+    try {
+      await refreshPreflight();
+    } catch (_) {
+      // 准入拉不到不在这里拦：`sendBlockReason` 会用默认值放行，后端还会再验一次。
+    }
+    final blocked = sendBlockReason();
+    if (blocked != null) {
+      // 排队的这条**发不出去**：如实说并跳过，不能悄悄消失。
+      attachments.clear();
+      notice = '排队的问题发不出去，已跳过：${item.preview}（$blocked）';
+      notifyListeners();
+      return;
+    }
+    notice = '正在回答排队的问题：${item.preview}';
+    await _sendNow(item.message);
+  }
+
+  /// 立刻推送排队里的一条：挪到队首；当前正在回答时让这一轮**在动作边界**收尾。
+  ///
+  /// "动作边界"由后端执行器的软取消实现（`?mode=after_action`）：已经生成的正文
+  /// 说完、当前工具调用跑完才收尾，不会把半句话截断。手机本机 harness 还不认这个
+  /// 语义，那边会立即取消。
+  Future<void> pushQueuedNow(String id) async {
+    final index = queuedMessages.indexWhere((item) => item.id == id);
+    if (index < 0) return;
+    final item = queuedMessages.removeAt(index);
+    queuedMessages.insert(0, item);
+    if (sending) {
+      await stop(atActionEnd: true);
+      notice = '当前这一轮结束就回答：${item.preview}';
+      notifyListeners();
+      return;
+    }
+    notice = '正在回答：${item.preview}';
+    notifyListeners();
+    unawaited(_pumpQueue());
+  }
+
+  /// 从队列里删掉一条（还没发出去的）。
+  void removeQueued(String id) {
+    final before = queuedMessages.length;
+    queuedMessages.removeWhere((item) => item.id == id);
+    if (queuedMessages.length != before) notifyListeners();
+  }
+
+  /// 改一条排队中的提问：正文换掉，附件与它所属的会话不变。
+  void editQueuedMessage(String id, OutgoingMessage message) {
+    final index = queuedMessages.indexWhere((item) => item.id == id);
+    if (index < 0) return;
+    final old = queuedMessages[index];
+    queuedMessages[index] = AiQueuedMessage(
+      id: old.id,
+      message: message,
+      attachments: old.attachments,
+      conversationId: old.conversationId,
+    );
+    notifyListeners();
+  }
+
+  /// 清空队列（用户主动放弃所有排队的问题）。
+  void clearQueue() {
+    if (queuedMessages.isEmpty) return;
+    queuedMessages.clear();
+    notice = '已清空排队的提问。';
+    notifyListeners();
+  }
+
+  /// 真正的发送动作（准入已通过、队列已让路）。
+  Future<void> _sendNow(OutgoingMessage message) async {
+    final text = message.text;
+    final body = text.trim();
+    final visible = message.displayText.trim();
     final provider = selectedProvider!;
     final model = selectedModel!;
     // 手机：附件若还是"本机独有"的 id（选图时桌面不在线），发之前补传一次 ——
@@ -3563,14 +3799,17 @@ class AiWorkspaceStore extends ChangeNotifier {
   }
 
   /// 停止：取消上游请求（AIH-022）。
-  Future<void> stop() async {
+  ///
+  /// [atActionEnd] = true 时是**软取消**：当前这一轮（含正在执行的动作）跑完再收尾，
+  /// 已经说出去的话一个字都不丢。界面用它实现"立即推送排队的提问"。
+  Future<void> stop({bool atActionEnd = false}) async {
     final runId = _activeRunId;
     if (runId == null) return;
     // 取消不是失败：收尾时据此跳过失败通知（见 `_consumeRun`）。
     _stopRequested = true;
     try {
-      await _source.cancelRun(runId);
-      notice = '已请求停止…';
+      await _source.cancelRun(runId, afterAction: atActionEnd);
+      notice = atActionEnd ? '当前动作结束后停止这一轮，然后回答排队的问题…' : '已请求停止…';
     } catch (e) {
       error = '停止失败，$e';
     }
@@ -3689,6 +3928,8 @@ class AiWorkspaceStore extends ChangeNotifier {
       notifyListeners();
       _notifyReplyFailure(conv.id, error!);
     }
+    // 重试这一轮结束后，排队里的下一条照常接上（与 sendMessage 同一条纪律）。
+    await _pumpQueue();
   }
 
   /// 这次 Run 的 id（由 `run.started` 事件记下），重试时作为 `retryOfRunId` 带回去。

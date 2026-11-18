@@ -1124,6 +1124,92 @@ async fn startup_repair_fixes_messages_left_streaming_by_an_older_build() {
     assert_eq!(message.parts[0].r#type, "text");
 }
 
+/// 失败原因挂在**那条失败的助手消息**上，界面才能把它画进气泡、与「重试」同一行。
+///
+/// 真源是 `ai_runs.error_code` / `error_message`；少了这段挂回，界面只剩一句
+/// "生成失败"，原因要到输入框上方那条关不掉的横幅里找（用户 2026-11-18 报的）。
+#[tokio::test]
+async fn failed_reply_carries_its_run_error_on_the_message() {
+    use comfyhub_server_rs::ai::{conversations, runs};
+    let state = state();
+    seed_provider_and_model(&state);
+
+    let assistant_id = runs::insert_assistant_placeholder(&state, "conv-0", "goat", "m1").unwrap();
+    let run = runs::create(
+        &state,
+        runs::NewRun {
+            conversation_id: "conv-0".into(),
+            provider_id: "goat".into(),
+            model_id: "m1".into(),
+            provider_snapshot: serde_json::json!({}),
+            model_snapshot: serde_json::json!({}),
+            prompt_version: "v13".into(),
+            user_message_id: None,
+            assistant_message_id: assistant_id.clone(),
+            retry_of_run_id: None,
+            reasoning_effort: None,
+            skill_snapshot: None,
+        },
+    )
+    .unwrap();
+    runs::update_message(&state, &assistant_id, "说到一半", "failed", None, None).unwrap();
+    runs::finish(
+        &state,
+        &run.id,
+        "failed",
+        Some("UPSTREAM_ERROR"),
+        Some("上游限流了"),
+        None,
+    )
+    .unwrap();
+
+    let messages = conversations::list_messages(&state, "conv-0").unwrap();
+    let message = messages
+        .iter()
+        .find(|m| m.id == assistant_id)
+        .expect("助手消息在");
+    assert_eq!(message.status, "failed");
+    let failure = message.failure.as_ref().expect("失败原因必须挂在消息上");
+    assert_eq!(failure.code.as_deref(), Some("UPSTREAM_ERROR"));
+    assert_eq!(failure.message.as_deref(), Some("上游限流了"));
+    assert!(
+        messages
+            .iter()
+            .filter(|m| m.id != assistant_id)
+            .all(|m| m.failure.is_none()),
+        "没失败的消息不许凭空多出一个 failure"
+    );
+
+    // 走一遍 HTTP：键名与嵌套形状（`failure: {code, message}`）也得对上，
+    // 否则前端解不到、气泡里又只剩"生成失败"。
+    let (status, list) = get_json(
+        router_for(state.clone()),
+        "/api/ai/conversations/conv-0/messages",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body={list}");
+    let wire = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == assistant_id.as_str())
+        .expect("HTTP 里也有这条消息");
+    assert_eq!(wire["failure"]["code"], "UPSTREAM_ERROR");
+    assert_eq!(wire["failure"]["message"], "上游限流了");
+
+    // 后来重试成功 → 消息不再是 failed，这条原因也不该再跟着它
+    runs::update_message(&state, &assistant_id, "这次答完了", "complete", None, None).unwrap();
+    let messages = conversations::list_messages(&state, "conv-0").unwrap();
+    let message = messages
+        .iter()
+        .find(|m| m.id == assistant_id)
+        .expect("助手消息在");
+    assert!(
+        message.failure.is_none(),
+        "已经答成的消息不该还挂着上一次的失败原因"
+    );
+}
+
 /// SSE：`?after=` 续传、帧形状、以及"收尾之后把库里的都发完再结束"。
 #[tokio::test]
 async fn run_events_stream_replays_and_resumes() {

@@ -114,6 +114,12 @@ pub struct Widget {
     /// `None` = 只有位置、没有名字（旧存档且 ComfyUI 不在线时会出现）
     pub name: Option<String>,
     pub value: Value,
+    /// 候选值（下拉框 / 枚举）。空 = 不是下拉框，界面按文本处理。
+    ///
+    /// 判据来自 `/object_info` 的输入声明：老格式 `[["a","b"], {...}]` 的第一个元素，
+    /// 或新格式 `["COMBO", {"options": [...]}]`。拿不到 `/object_info` 时为空 ——
+    /// 那时**不猜**，界面照旧给文本框（见 `docs/workflow-blueprint-design.md` §5.5）。
+    pub options: Vec<String>,
 }
 
 /// 一个节点。
@@ -249,6 +255,7 @@ impl Blueprint {
                         "index": widget.index,
                         "name": widget.name,
                         "value": widget.value,
+                        "options": widget.options,
                     })).collect::<Vec<Value>>(),
                 })
             })
@@ -656,6 +663,7 @@ fn ui_widgets(
                 index,
                 name: Some(name.clone()),
                 value: value.clone(),
+                options: Vec::new(),
             })
             .collect();
     }
@@ -709,6 +717,7 @@ fn ui_widgets(
     };
 
     let named_values = raw.get("widgets_values_named").and_then(Value::as_object);
+    let choices = widget_choices(object_info, class);
     list.iter()
         .enumerate()
         .map(|(index, value)| {
@@ -718,9 +727,69 @@ fn ui_widgets(
                 .and_then(|name| named_values.and_then(|map| map.get(name)))
                 .cloned()
                 .unwrap_or_else(|| value.clone());
-            Widget { index, name, value }
+            let options = name
+                .as_ref()
+                .and_then(|name| choices.get(name))
+                .cloned()
+                .unwrap_or_default();
+            Widget {
+                index,
+                name,
+                value,
+                options,
+            }
         })
         .collect()
+}
+
+/// 一个类的"控件名 → 候选值"表（来自 `/object_info`）。
+///
+/// 两种声明写法都认：老格式 `[["euler", "ddim"], {...}]` 的第一个元素就是候选数组，
+/// 新格式 `["COMBO", {"options": ["on", "off"]}]` 的候选在 `options` 里。
+/// 不是下拉框的（INT / FLOAT / STRING / BOOLEAN / 动态下拉框）不进表 —— 界面按原样处理。
+fn widget_choices(
+    object_info: Option<&Map<String, Value>>,
+    class: &str,
+) -> HashMap<String, Vec<String>> {
+    let mut out: HashMap<String, Vec<String>> = HashMap::new();
+    let Some(input) = object_info
+        .and_then(|info| info.get(class))
+        .and_then(Value::as_object)
+        .and_then(|entry| entry.get("input"))
+        .and_then(Value::as_object)
+    else {
+        return out;
+    };
+    for group in ["required", "optional"] {
+        let Some(map) = input.get(group).and_then(Value::as_object) else {
+            continue;
+        };
+        for (name, raw) in map {
+            let choices = choices_of_decl(raw);
+            if !choices.is_empty() {
+                out.insert(name.clone(), choices);
+            }
+        }
+    }
+    out
+}
+
+/// 一份输入声明里的候选值（不是下拉框就回空）。
+fn choices_of_decl(raw: &Value) -> Vec<String> {
+    let Some(items) = raw.as_array() else {
+        return Vec::new();
+    };
+    match items.first() {
+        Some(Value::Array(choices)) => choices.iter().filter_map(primitive_text).collect(),
+        Some(Value::String(text)) if text.eq_ignore_ascii_case("COMBO") => items
+            .get(1)
+            .and_then(Value::as_object)
+            .and_then(|options| options.get("options"))
+            .and_then(Value::as_array)
+            .map(|list| list.iter().filter_map(primitive_text).collect())
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
 }
 
 /// 界面格式的接线体检。
@@ -1477,6 +1546,7 @@ fn api_ports(
                         index: widget_index,
                         name: Some(name.clone()),
                         value: value.cloned().unwrap_or(Value::Null),
+                        options: choices_of_decl(decl),
                     });
                     widget_index += 1;
                 }

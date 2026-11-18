@@ -475,6 +475,18 @@ pub async fn status_json(state: &AppState) -> Result<Value, ApiError> {
     Ok(Value::Object(out))
 }
 
+/// `POST /api/capture/interrupt`：让 ComfyUI 停掉**正在执行**的那个任务。
+///
+/// 只打断当前执行，队列里排着的照旧；ComfyUI 没在跑时同样回 200。
+/// 界面上点一次就重新拉一次进度（[`jobs_json`]），不在这里猜"停没停"。
+pub async fn interrupt(state: &AppState) -> Result<Value, ApiError> {
+    let config = capture_config(state)?;
+    crate::comfy::comfy_client::interrupt(&config.comfy_url)
+        .await
+        .map_err(|error| ApiError::bad_request(format!("停止生成失败，{error}")))?;
+    Ok(json!({ "ok": true }))
+}
+
 /// 提交记录 + 它们各自的**实时进度**（P4 第 72 步）。
 ///
 /// 进度**嵌在每条 submission 里**（`progress` 子对象）而不是另起一个数组：

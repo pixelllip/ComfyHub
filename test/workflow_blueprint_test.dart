@@ -12,6 +12,7 @@ import 'dart:convert';
 import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:viewer/core/workflow_blueprint.dart';
@@ -49,6 +50,61 @@ const _uiRaw = '''
   "groups": [{"title": "主链", "bounding": [-100, -60, 1300, 400], "color": "#3f789e"}]
 }
 ''';
+
+/// 一份带布尔 / 多行文本 / 选项参数的工作流原文：就地编辑必须按值的类型分派控件。
+const _typedRaw = r'''
+{
+  "version": 0.4,
+  "nodes": [
+    {"id": 7, "type": "TestNode", "pos": [0, 0], "size": [320, 300], "mode": 0,
+     "inputs": [], "outputs": [],
+     "widgets_values": [true, "第一行\n第二行\n第三行\n第四行", "euler"]}
+  ],
+  "links": []
+}
+''';
+
+/// 上面那份原文对应的蓝图（名字与值都给出，和 `/object_info` 在线时一致）。
+Map<String, dynamic> _typedJson() => {
+  'format': 'ui',
+  'objectInfo': true,
+  'counts': {
+    'nodes': 1,
+    'edges': 0,
+    'groups': 0,
+    'errors': 0,
+    'warnings': 0,
+    'infos': 0,
+  },
+  'nodes': [
+    {
+      'id': '7',
+      'class': 'TestNode',
+      'title': 'TestNode',
+      'pos': [0, 0],
+      'size': [320, 300],
+      'mode': 0,
+      'kind': 'normal',
+      'frontendOnly': false,
+      'inputs': [],
+      'outputs': [],
+      'widgets': [
+        {'index': 0, 'name': 'enabled', 'value': true},
+        {'index': 1, 'name': 'text', 'value': '第一行\n第二行\n第三行\n第四行'},
+        {
+          'index': 2,
+          'name': 'sampler',
+          'value': 'euler',
+          'options': ['euler', 'dpmpp_2m', 'ddim'],
+        },
+      ],
+    },
+  ],
+  'edges': [],
+  'groups': [],
+  'issues': [],
+  'warnings': [],
+};
 
 /// 后端会回的那份蓝图（这里手写：模型层只认这个形状，与后端 `to_json` 逐字对应）。
 Map<String, dynamic> _blueprintJson({bool api = false}) => api
@@ -353,6 +409,72 @@ String _renderedText(WidgetTester tester) {
   }
   return buffer.toString();
 }
+
+/// 打开一份只有"一个布尔 + 一段多行文本"的蓝图（就地/面板编辑的判据靠它）。
+Future<void> _pumpTypedBlueprint(WidgetTester tester, List<String> seen) async {
+  tester.view.physicalSize = const Size(1200, 900);
+  tester.view.devicePixelRatio = 1.0;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(
+    MaterialApp(
+      home: WorkflowBlueprintPage(
+        title: '测试',
+        raw: _typedRaw,
+        diagnose: (raw, {bool diagnose = true}) async {
+          seen.add(raw);
+          return _typedJson();
+        },
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+/// 蓝图上一处位置（图坐标）→ 屏幕坐标。与页面里的 origin / matrix 同一套算法。
+Offset _screenPointOf(
+  WidgetTester tester,
+  Offset graphPoint, {
+  Map<String, dynamic>? json,
+}) {
+  final blueprint = WorkflowBlueprint.fromJson(json ?? _typedJson());
+  final layout = BlueprintLayout.of(blueprint);
+  final viewer = tester.widget<InteractiveViewer>(
+    find.byType(InteractiveViewer),
+  );
+  final matrix = viewer.transformationController!.value;
+  final canvasTopLeft = tester.getTopLeft(find.byType(InteractiveViewer));
+  const padding = 40.0;
+  final origin = Offset(
+    padding - layout.bounds.left,
+    padding - layout.bounds.top,
+  );
+  return canvasTopLeft +
+      MatrixUtils.transformPoint(matrix, graphPoint + origin);
+}
+
+/// 点节点的标题条（只选中，不落到某个参数行上）。
+Offset _nodeHeaderPoint(WidgetTester tester) {
+  final blueprint = WorkflowBlueprint.fromJson(_typedJson());
+  final layout = BlueprintLayout.of(blueprint);
+  final box = layout.boxOf('7')!;
+  return _screenPointOf(tester, box.topLeft + const Offset(16, 12));
+}
+
+/// 点某个参数行的**值那一格**（与生产判据同一个几何函数）。
+Offset _widgetRowPoint(WidgetTester tester, int index) {
+  final blueprint = WorkflowBlueprint.fromJson(_typedJson());
+  final layout = BlueprintLayout.of(blueprint);
+  final box = layout.boxOf('7')!;
+  final node = blueprint.nodeById('7')!;
+  final row = blueprintWidgetValueRect(node, box, index);
+  return _screenPointOf(tester, row.center);
+}
+
+Map<String, dynamic> _decoded(String raw) =>
+    jsonDecode(raw) as Map<String, dynamic>;
+
+List<dynamic> _widgetValuesOf(String raw, int nodeIndex) =>
+    (_decoded(raw)['nodes'] as List)[nodeIndex]['widgets_values'] as List;
 
 void main() {
   group('模型', () {
@@ -737,13 +859,15 @@ void main() {
       // 从结论跳到节点
       await tester.tap(find.widgetWithText(ActionChip, '#2'));
       await tester.pumpAndSettle();
-      expect(find.text('KSampler · 节点 #2 · 旁路'), findsOneWidget);
+      expect(find.text('KSampler · 节点 #2'), findsOneWidget);
+      expect(find.text('旁路'), findsWidgets, reason: '旁路状态要能直接看出来');
 
-      // 编辑：改 seed（第一个参数）—— 面板里每个参数是"名字 | 值"两列，
-      // 值那一格是 `_PanelWidgetField` 里的 TextField，用它的稳定 key 定位。
-      await tester.tap(find.byIcon(Icons.edit_outlined));
+      // 编辑：改 seed（第一个参数）—— 面板里参数是"名字 | 值"两列，
+      // 点那一行才展开输入框（不再是把所有参数同时变成输入框）。
+      await tester.tap(find.text('seed').first);
       await tester.pumpAndSettle();
       final field = find.byKey(const Key('blueprint-panel-widget-field')).first;
+      expect(field, findsOneWidget, reason: '点一行参数就该在这一行展开输入框');
       await tester.enterText(field, '777');
       await tester.testTextInput.receiveAction(TextInputAction.done);
       await tester.pump(const Duration(milliseconds: 500));
@@ -850,8 +974,8 @@ void main() {
       expect(tester.getSize(find.byType(InteractiveViewer)).width, openWidth);
     });
 
-    testWidgets('编辑模式下点画布上的参数行 = 就地改，不用去右侧面板', (tester) async {
-      // 编辑时可在蓝图上直接操作，不需要在右侧侧边栏选择。
+    testWidgets('点画布上的参数就直接改：没有"编辑模式"，也不另起输入框', (tester) async {
+      // 用户原话："蓝图节点自带标准输入框，而不是点击编辑后出现一个新的输入框。"
       tester.view.physicalSize = const Size(1400, 1000);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -870,8 +994,11 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byIcon(Icons.edit_outlined));
-      await tester.pumpAndSettle();
+      expect(
+        find.byIcon(Icons.edit_outlined),
+        findsNothing,
+        reason: '节点本身就能改，顶栏不该再有一个"进入编辑"的开关',
+      );
 
       final blueprint = WorkflowBlueprint.fromJson(_blueprintJson());
       final layout = BlueprintLayout.of(blueprint);
@@ -934,6 +1061,269 @@ void main() {
       );
       expect(seen.length, greaterThanOrEqualTo(2), reason: '改完要就地复检');
       expect(seen.last, contains(probe), reason: '复检用的是**改过之后**的原文');
+    });
+
+    testWidgets('就地输入框与参数格子重合：不是另起一个浮层', (tester) async {
+      // 现象：点击参数行后弹出一个比节点还大的编辑卡片，"节点本身"没法操作。
+      final seen = <String>[];
+      await _pumpTypedBlueprint(tester, seen);
+
+      await tester.tapAt(_widgetRowPoint(tester, 1));
+      await tester.pumpAndSettle();
+      final field = find.byKey(const Key('blueprint-inline-widget-field'));
+      expect(field, findsOneWidget);
+
+      final blueprint = WorkflowBlueprint.fromJson(_typedJson());
+      final layout = BlueprintLayout.of(blueprint);
+      final box = layout.boxOf('7')!;
+      final node = blueprint.nodeById('7')!;
+      final viewer = tester.widget<InteractiveViewer>(
+        find.byType(InteractiveViewer),
+      );
+      final matrix = viewer.transformationController!.value;
+      const padding = 40.0;
+      final origin = Offset(
+        padding - layout.bounds.left,
+        padding - layout.bounds.top,
+      );
+      final cell = blueprintWidgetValueRect(node, box, 1);
+      final canvasTopLeft = tester.getTopLeft(find.byType(InteractiveViewer));
+      final expected = Rect.fromPoints(
+        canvasTopLeft +
+            MatrixUtils.transformPoint(matrix, cell.topLeft + origin),
+        canvasTopLeft +
+            MatrixUtils.transformPoint(matrix, cell.bottomRight + origin),
+      );
+      final actual = tester.getRect(field);
+      expect(
+        (actual.left - expected.left).abs(),
+        lessThan(2.5),
+        reason: '左边要贴着参数格子：$actual vs $expected',
+      );
+      expect(
+        (actual.top - expected.top).abs(),
+        lessThan(2.5),
+        reason: '上边要贴着参数格子：$actual vs $expected',
+      );
+      expect(
+        (actual.width - expected.width).abs(),
+        lessThan(2.5),
+        reason: '宽度要与格子一致，不许为了好打字把输入框撑大',
+      );
+    });
+
+    testWidgets('面板里改布尔 = 真的写回布尔，不是字符串', (tester) async {
+      // 现象：开关显示的是布尔，点开编辑却是文本框，改完写回 `"true"`。
+      final seen = <String>[];
+      await _pumpTypedBlueprint(tester, seen);
+      await tester.tapAt(_nodeHeaderPoint(tester));
+      await tester.pumpAndSettle();
+
+      // 布尔行不许退化成文本框（那条路就是"把布尔改成字符串"的源头）。
+      expect(
+        find.byKey(const Key('blueprint-panel-widget-field')),
+        findsNothing,
+      );
+      expect(find.byType(Switch), findsOneWidget);
+      await tester.tap(find.byType(Switch));
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+
+      final values = _widgetValuesOf(seen.last, 0);
+      expect(values[0], isFalse, reason: '写回去的必须是布尔 false，不是字符串');
+      expect(values[1], contains('第一行'), reason: '别的参数一个都不许动');
+    });
+
+    testWidgets('面板里改多行文本 = 真的在多层文本框里改', (tester) async {
+      final seen = <String>[];
+      await _pumpTypedBlueprint(tester, seen);
+      await tester.tapAt(_nodeHeaderPoint(tester));
+      await tester.pumpAndSettle();
+
+      // 点参数行才展开输入框（不是所有参数一起变成框）
+      await tester.tap(find.text('text'));
+      await tester.pumpAndSettle();
+      final field = find.byKey(const Key('blueprint-panel-widget-field'));
+      expect(field, findsOneWidget);
+      final textField = tester.widget<TextField>(field);
+      expect(
+        textField.maxLines,
+        greaterThan(1),
+        reason: '带换行的值必须给多行输入框，不能塞进单行',
+      );
+
+      await tester.enterText(field, '甲\n乙\n丙');
+      await tester.tap(find.widgetWithText(FilledButton, '保存'));
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+      expect(_widgetValuesOf(seen.last, 0)[1], '甲\n乙\n丙');
+    });
+
+    testWidgets('画布上点布尔参数 = 当场切换，不弹任何输入框', (tester) async {
+      final seen = <String>[];
+      await _pumpTypedBlueprint(tester, seen);
+
+      await tester.tapAt(_widgetRowPoint(tester, 0));
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('blueprint-inline-widget-field')),
+        findsNothing,
+        reason: '布尔不许弹文本框',
+      );
+      expect(
+        find.byKey(const Key('blueprint-inline-bool-switch')),
+        findsNothing,
+        reason: '布尔也不许弹一个只放开关的浮层：点一下就切换',
+      );
+      expect(_widgetValuesOf(seen.last, 0)[0], isFalse);
+    });
+
+    testWidgets('画布上点长文本 = 在那一格里多行编辑，能输入换行', (tester) async {
+      final seen = <String>[];
+      await _pumpTypedBlueprint(tester, seen);
+      await tester.tapAt(_widgetRowPoint(tester, 1));
+      await tester.pumpAndSettle();
+
+      final field = find.byKey(const Key('blueprint-inline-widget-field'));
+      expect(field, findsOneWidget);
+      final textField = tester.widget<TextField>(field);
+      expect(textField.expands, isTrue, reason: '多行值要按那一格的高度撑开');
+      expect(textField.maxLines, isNull);
+      expect(textField.keyboardType, TextInputType.multiline);
+
+      await tester.enterText(field, '甲\n乙\n丙');
+      // 这里的提交规则：点到别处（失焦）= 提交，Esc = 取消。
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+      expect(_widgetValuesOf(seen.last, 0)[1], '甲\n乙\n丙');
+    });
+
+    testWidgets('画布上点选项参数 = 直接弹候选列表，选一个就写回', (tester) async {
+      // 有些参数不是字符串而是选项（ComfyUI 的下拉框）：不许当文本框让人手打。
+      final seen = <String>[];
+      await _pumpTypedBlueprint(tester, seen);
+      await tester.tapAt(_widgetRowPoint(tester, 2));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('blueprint-inline-widget-field')),
+        findsNothing,
+        reason: '选项参数不许给文本框',
+      );
+      expect(find.text('ddim'), findsOneWidget, reason: '点一下参数就要把候选值列出来');
+
+      await tester.tap(find.text('ddim'));
+      // 菜单项的点击在**下一帧**才派发：防抖复检的定时器从那之后才开始计时。
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+
+      expect(
+        _widgetValuesOf(seen.last, 0)[2],
+        'ddim',
+        reason: '选中的候选值要写回原文（类型仍是字符串，不是字符串化的对象）',
+      );
+    });
+
+    testWidgets('面板里点选项参数 = 下拉列表，选一个就写回', (tester) async {
+      final seen = <String>[];
+      await _pumpTypedBlueprint(tester, seen);
+      await tester.tapAt(_nodeHeaderPoint(tester));
+      await tester.pumpAndSettle();
+
+      // 选项参数在面板里也是一个控件（不展开第二次编辑框）
+      expect(
+        find.byKey(const Key('blueprint-panel-widget-field')),
+        findsNothing,
+      );
+      await tester.tap(find.text('euler'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('ddim'));
+      // 菜单项的点击在下一帧才派发（防抖复检的定时器从那之后才开始计时）。
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+
+      expect(_widgetValuesOf(seen.last, 0)[2], 'ddim');
+    });
+
+    testWidgets('多行就地编辑按 Ctrl+Enter 提交（回车本身是换行）', (tester) async {
+      final seen = <String>[];
+      await _pumpTypedBlueprint(tester, seen);
+      await tester.tapAt(_widgetRowPoint(tester, 1));
+      await tester.pumpAndSettle();
+      final field = find.byKey(const Key('blueprint-inline-widget-field'));
+      expect(field, findsOneWidget);
+
+      await tester.enterText(field, '甲\n乙\n丙');
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+
+      expect(field, findsNothing, reason: 'Ctrl+Enter 要提交并收起输入框');
+      expect(_widgetValuesOf(seen.last, 0)[1], '甲\n乙\n丙');
+    });
+
+    testWidgets('就地编辑按 Esc = 取消，原文一个字都不改', (tester) async {
+      final seen = <String>[];
+      await _pumpTypedBlueprint(tester, seen);
+      final before = seen.last;
+      await tester.tapAt(_widgetRowPoint(tester, 1));
+      await tester.pumpAndSettle();
+      final field = find.byKey(const Key('blueprint-inline-widget-field'));
+      expect(field, findsOneWidget);
+
+      await tester.enterText(field, '这段不该写回去');
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+
+      expect(field, findsNothing, reason: 'Esc 要收起就地编辑器');
+      expect(seen.last, before, reason: '取消不是"先提交再关掉"：原文不许变');
+    });
+
+    testWidgets('说明不再常驻压着画布：从顶栏按钮或体检页看', (tester) async {
+      // 现象："警告信息常驻 appbar 下方，给蓝图主题的显示范围小了。"
+      tester.view.physicalSize = const Size(1400, 1000);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: WorkflowBlueprintPage(
+            title: '测试',
+            raw: _uiRaw,
+            diagnose: (raw, {bool diagnose = true}) async =>
+                _blueprintJson(api: true),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        _renderedText(tester),
+        isNot(contains('没有保存画布坐标')),
+        reason: '说明不该再常驻在画布上方',
+      );
+
+      await tester.tap(find.byKey(const Key('blueprint-notes')));
+      await tester.pumpAndSettle();
+      expect(_renderedText(tester), contains('没有保存画布坐标'));
+      await tester.tap(find.text('知道了'));
+      await tester.pumpAndSettle();
+
+      // 体检页里也留一份（关掉弹窗之后仍然查得到）
+      await tester.tap(find.textContaining('体检 0'));
+      await tester.pumpAndSettle();
+      expect(_renderedText(tester), contains('没有保存画布坐标'));
     });
 
     testWidgets('体检里的 markdown 真的被渲染（不许露出反引号与井号）', (tester) async {

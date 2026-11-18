@@ -753,6 +753,29 @@ pub fn cancel(state: &AppState, run_id: &str) -> Result<CancelResult, ApiError> 
     })
 }
 
+/// `POST /api/ai/runs/{id}/cancel?mode=after_action`。
+///
+/// **软取消**：当前这一轮（含正在执行的工具调用）说完就收尾，不截断已经生成的正文。
+/// 界面上的「立即推送排队的问题」走这一条；没有这个参数时仍是原来的立即取消。
+pub fn cancel_after_step(state: &AppState, run_id: &str) -> Result<CancelResult, ApiError> {
+    let run = runs::get(state, run_id)?;
+    if run.status != runs::RUNNING {
+        return Ok(CancelResult {
+            cancelled: false,
+            status: run.status,
+        });
+    }
+    let cancelled = crate::ai::executor::cancel_after_step(state, run_id);
+    Ok(CancelResult {
+        cancelled,
+        status: if cancelled {
+            "cancelling".to_string()
+        } else {
+            run.status
+        },
+    })
+}
+
 /// `GET /api/ai/runs/{id}/events?after=N` 的 SSE 响应体。
 ///
 /// # 为什么是"轮询 + 从库里拉"

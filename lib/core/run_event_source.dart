@@ -133,7 +133,11 @@ abstract class RunEventSource {
 
   Future<RunHandles> startRun(RunStartRequest request);
 
-  Future<void> cancelRun(String runId);
+  /// 取消一次 Run。
+  ///
+  /// [afterAction] = true 是**软取消**（当前这一轮跑完再收尾，不截断正文）。
+  /// 远端后端认这个语义；本机 harness 目前会退化成立即取消。
+  Future<void> cancelRun(String runId, {bool afterAction = false});
 
   /// 批准 / 拒绝一次等待中的工具调用。
   ///
@@ -351,7 +355,8 @@ class RemoteRunEventSource implements RunEventSource {
   Future<List<AiConversation>> listConversations() => _api.listConversations();
 
   @override
-  Future<void> cancelRun(String runId) => _api.cancelRun(runId);
+  Future<void> cancelRun(String runId, {bool afterAction = false}) =>
+      _api.cancelRun(runId, afterAction: afterAction);
 
   @override
   Future<bool> answerToolApproval(String callId, bool approved) =>
@@ -704,8 +709,13 @@ class LocalHarnessRunEventSource implements RunEventSource, LocalSkillSource {
   }
 
   @override
-  Future<void> cancelRun(String runId) =>
-      _method.invokeMethod<bool>('cancelRun', {'runId': runId});
+  Future<void> cancelRun(String runId, {bool afterAction = false}) =>
+      _method.invokeMethod<bool>('cancelRun', {
+        'runId': runId,
+        // 本机 harness 目前忽略这个键（退回立即取消）；带上它，等 Kotlin 那边
+        // 支持时不需要再改前端。
+        'afterAction': afterAction,
+      });
 
   @override
   Future<bool> answerToolApproval(String callId, bool approved) async =>

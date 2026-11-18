@@ -37,6 +37,7 @@ import 'package:viewer/core/ai_api_client.dart';
 import 'package:viewer/core/credential_store.dart';
 import 'package:viewer/core/run_event_source.dart';
 import 'package:viewer/core/settings_store.dart';
+import 'package:viewer/models/ai_models.dart';
 import 'package:viewer/pages/ai_home_page.dart';
 import 'package:viewer/state/ai_workspace_store.dart';
 
@@ -54,6 +55,13 @@ class _Rec {
 
   /// 后端要不要"收下"这次批准 / 拒绝（对应响应里的 `accepted`）。
   bool acceptanceOk = true;
+
+  /// 收下之后**清单里还留着它**（模拟后端落库慢半拍、或那份快照是点之前拍的）。
+  ///
+  /// 真后端接受之后会当场移出待办，但界面上那份 `GET /api/ai/pending` 可能在
+  /// 点批准之前就已发出 —— 于是"已经批过的那一行复活"是一个真实存在的时序，
+  /// 这里专门把它摆出来。
+  bool keepAfterAccept = false;
 
   /// `GET /api/ai/pending` 直接失败（模拟后端不可达 / 接口挂了）。
   bool pendingFails = false;
@@ -77,6 +85,20 @@ Map<String, dynamic> _queuedSubmit(String queueId, {int promptId = 310}) => {
   'askedAt': '2026-09-27T05:30:00Z',
 };
 
+/// 一条**桌面 Run 的工具调用**在 `/api/ai/pending` 里的样子（`callId` 不是 `submit:`）。
+///
+/// 与手机排队那一类的差别只在来源：这张卡同样由本列表画出来，而聊天里还有一张
+/// 跟着 SSE 长的审批卡 —— 两条路都必须让顶部横幅与这张卡**立刻**收掉
+/// （用户 2026-11-18 报的正是"批完了它还挂在那儿"）。
+Map<String, dynamic> _runToolCall(String callId, {String name = 'comfy_submit'}) => {
+  'callId': callId,
+  'runId': 'r1',
+  'conversationId': 'c1',
+  'name': name,
+  'argumentsJson': jsonEncode({'promptId': 311}),
+  'askedAt': '2026-09-27T05:31:00Z',
+};
+
 MockClient _backend(_Rec rec) => MockClient((request) async {
   final path = Uri.decodeComponent(request.url.path);
   rec.calls.add('${request.method} $path');
@@ -97,9 +119,11 @@ MockClient _backend(_Rec rec) => MockClient((request) async {
     // 真后端接受之后这一条**当场离开待办**（`submit_jobs.approval` 置位），
     // 所以假后端也要跟着改 —— 否则刷新一拉，刚批过的那行又回来了。
     if (rec.acceptanceOk) {
-      rec.approvals = rec.approvals
-          .where((a) => a['callId'] != callId)
-          .toList();
+      if (!rec.keepAfterAccept) {
+        rec.approvals = rec.approvals
+            .where((a) => a['callId'] != callId)
+            .toList();
+      }
     }
     body = {
       'callId': callId,
@@ -376,5 +400,101 @@ void main() {
       find.byKey(const Key('ai-pending-approve-submit:q1')),
       findsOneWidget,
     );
+  });
+
+  testWidgets('(i) 批过的那一条**当场**消失：旧快照回来也不许复活', (tester) async {
+    _desktop(tester);
+    // 两条桌面工具调用；后端"慢半拍"（接受之后清单里还留着 call_1），
+    // 而 5 秒轮询的快照完全可能是点批准之前拍的。
+    final rec = _Rec()
+      ..approvals = [_runToolCall('call_1'), _runToolCall('call_2')]
+      ..keepAfterAccept = true;
+
+    await tester.pumpWidget(await _homePage(rec));
+    await tester.pumpAndSettle();
+    expect(find.text('2 项待批'), findsOneWidget);
+    expect(find.byKey(const Key('ai-pending-approve-call_1')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('ai-pending-approve-call_1')));
+    await tester.pumpAndSettle();
+
+    // 点完当场只剩另一条；回执写明已批准
+    expect(find.byKey(const Key('ai-pending-approve-call_1')), findsNothing);
+    expect(find.text('1 项待批'), findsOneWidget);
+    expect(find.textContaining('已批准这次工具调用'), findsOneWidget);
+
+    // 下一轮轮询（5 秒）拉回来的旧快照里还有 call_1 —— 它不许复活
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const Key('ai-pending-approve-call_1')),
+      findsNothing,
+      reason: '已经批过的那一条不能再从旧快照里回来',
+    );
+    expect(find.text('1 项待批'), findsOneWidget);
+  });
+
+  testWidgets('(j) 已批准的回执 2~3 秒自己走；失败原因留着让人看清', (tester) async {
+    _desktop(tester);
+    final rec = _Rec()..approvals = [_runToolCall('call_1'), _runToolCall('call_2')];
+
+    await tester.pumpWidget(await _homePage(rec));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('ai-pending-approve-call_1')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('已批准这次工具调用'), findsOneWidget);
+
+    // 3 秒内（还没到 5 秒轮询）：回执已经自己收掉，卡片只剩另一条待办
+    await tester.pump(const Duration(milliseconds: 2600));
+    await tester.pump();
+    expect(find.textContaining('已批准这次工具调用'), findsNothing);
+    expect(find.text('1 项待批'), findsOneWidget);
+  });
+
+  testWidgets('(k) 拒绝失败的原因不自动消失（否则等于没说）', (tester) async {
+    _desktop(tester);
+    final rec = _Rec()
+      ..approvals = [_runToolCall('call_1')]
+      ..acceptanceOk = false;
+
+    await tester.pumpWidget(await _homePage(rec));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('ai-pending-deny-call_1')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('桌面没有接受这一条'), findsOneWidget);
+
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pump();
+    expect(find.textContaining('桌面没有接受这一条'), findsOneWidget);
+    expect(find.byKey(const Key('ai-pending-deny-call_1')), findsOneWidget);
+  });
+
+  testWidgets('(l) 在聊天里点批准，顶部横幅那份清单也当场摘掉', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final settings = SettingsStore();
+    await settings.load();
+    final rec = _Rec();
+    final store = AiWorkspaceStore(
+      api: AiApiClient(settings.baseUrl, client: _backend(rec)),
+    );
+    addTearDown(store.dispose);
+    // 横幅 / 右侧栏读的都是这一份；聊天里那张审批卡点完之后，它必须同步收掉，
+    // 而不是等下一轮 5 秒轮询（否则用户看到"批了，上面还说有一项待审批"）。
+    store.pendingOverview = const AiPendingOverview(
+      approvals: [
+        AiPendingApproval(
+          callId: 'call_1',
+          conversationId: 'c1',
+          name: 'comfy_submit',
+        ),
+      ],
+    );
+
+    await store.approveToolCall('call_1');
+
+    expect(store.pendingOverview.approvals, isEmpty);
+    expect(store.notice, contains('已批准'));
   });
 }

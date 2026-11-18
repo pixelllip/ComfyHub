@@ -827,6 +827,52 @@ async fn capture_status_and_jobs_ask_the_real_queue() {
 }
 
 #[tokio::test]
+async fn interrupting_asks_comfy_and_reports_a_readable_error() {
+    let state = state();
+    // ① ComfyUI 不在：400 + 人话（不许 500，也不许假装停成功）
+    let config = comfyhub_server_rs::comfy::capture::CaptureConfig {
+        comfy_url: "http://127.0.0.1:1".to_string(),
+        ..Default::default()
+    };
+    comfyhub_server_rs::comfy::capture::save_capture_config(&state, config).unwrap();
+    let (code, body) = send_json(
+        router_for(state.clone()),
+        "POST",
+        "/api/capture/interrupt",
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("停止生成失败"),
+        "错误要是人话：{body}"
+    );
+
+    // ② ComfyUI 在：POST /interrupt 走通，回 {ok: true}
+    let (url, handle) = fake_comfy_queue(queue_body()).await;
+    let config = comfyhub_server_rs::comfy::capture::CaptureConfig {
+        comfy_url: url.clone(),
+        ..Default::default()
+    };
+    comfyhub_server_rs::comfy::capture::save_capture_config(&state, config).unwrap();
+    let (code, body) = send_json(
+        router_for(state.clone()),
+        "POST",
+        "/api/capture/interrupt",
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], true);
+
+    handle.abort();
+    std::fs::remove_dir_all(state.project_root()).ok();
+}
+
+#[tokio::test]
 async fn capture_jobs_and_status_carry_real_progress_and_current_step() {
     let state = state();
     // ⚠ 把 ComfyUI 地址钉死在一个**没人听**的端口上：不钉的话这台机器上真跑着的

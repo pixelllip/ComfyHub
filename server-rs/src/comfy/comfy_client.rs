@@ -163,6 +163,47 @@ pub async fn upload_image(
     })
 }
 
+/// `POST {comfy_url}/interrupt`：让 ComfyUI 停掉**正在执行**的那一个任务。
+///
+/// 只打断当前执行，队列里排着的照旧（那是 ComfyUI 队列的事，这里刻意不碰）。
+/// ComfyUI 在"没有正在执行"时同样回 200 —— 所以"本来就没跑"不算错误：
+/// 界面刷新一次进度就能看出真实现场，不需要在这里编一个失败。
+pub async fn interrupt(comfy_url: &str) -> Result<(), String> {
+    let base = comfy_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Err("ComfyUI 地址没配置".to_string());
+    }
+    post_action(&format!("{base}/interrupt")).await
+}
+
+/// 一次"只关心成功与否"的 POST（`/interrupt` 这类**回空响应体**的动作）。
+///
+/// 不复用 [`post_json`]：那个要把响应体解析成 JSON，而 ComfyUI 的 `/interrupt`
+/// 正常返回是空体 —— 用它会稳定报"响应不是 JSON"，把成功当成失败。
+async fn post_action(url: &str) -> Result<(), String> {
+    let host = host_of(url);
+    let client = crate::provider::upstream::client_for(&host)
+        .map_err(|e| format!("HTTP 客户端创建失败：{}", e.human()))?;
+    let response = client
+        .post(url)
+        .header("Accept", "application/json")
+        .timeout(std::time::Duration::from_secs(15))
+        .body("{}")
+        .send()
+        .await
+        .map_err(|e| friendly_error(&e, url))?;
+    let status = response.status();
+    if !status.is_success() {
+        let text = response.text().await.unwrap_or_default();
+        return Err(format!(
+            "HTTP {}：{}",
+            status.as_u16(),
+            take_chars(&text, 300)
+        ));
+    }
+    Ok(())
+}
+
 /// 往 multipart 体里追加一个普通字段（`upload_image` 用；抽成函数是为了能同时借用 `body`）。
 fn push_form_field(body: &mut Vec<u8>, boundary: &str, name: &str, value: &str) {
     body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());

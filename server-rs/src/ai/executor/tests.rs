@@ -16,6 +16,7 @@ fn message(role: &str, parts: Vec<AiMessagePartDto>) -> AiMessageDto {
         model_id: None,
         provider_response_id: None,
         usage: None,
+        failure: None,
         parts,
         created_at: None,
         updated_at: None,
@@ -229,6 +230,32 @@ fn cancel_flag_lifecycle() {
         "收尾之后旗标必须清掉（否则下一次 Run 一开就取消）"
     );
     assert!(!executor.request_cancel("r1"));
+}
+
+/// 软取消：与硬取消**两条旗标**，它只让主循环在安全点收尾，不参与逐字中断。
+#[test]
+fn soft_cancel_is_a_separate_flag_from_hard_cancel() {
+    let executor = Executor::new();
+    assert!(
+        !executor.request_cancel_after_step("r1"),
+        "不在跑的 Run 没什么可取消的"
+    );
+    executor.mark_running("r1");
+    assert!(executor.request_cancel_after_step("r1"));
+    assert!(executor.is_cancelled_after_step("r1"));
+    assert!(
+        !executor.is_cancelled("r1"),
+        "软取消不许让 stream_chat 的逐字中断判断为真（否则正文会被截断）"
+    );
+    // 硬取消已经立过时，软旗标不再重复加
+    executor.mark_running("r2");
+    assert!(executor.request_cancel("r2"));
+    assert!(!executor.request_cancel_after_step("r2"));
+    // 收尾之后两条旗标都要清掉，否则下一次 Run 一开就取消
+    executor.mark_done("r1");
+    executor.mark_done("r2");
+    assert!(!executor.is_cancelled_after_step("r1"));
+    assert!(!executor.is_cancelled("r2"));
 }
 
 /// `reason` 只给界面看：**必须摘掉**，不能漏进工具参数。

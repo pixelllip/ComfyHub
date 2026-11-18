@@ -75,6 +75,23 @@ pub struct AiMessagePartDto {
     pub json_payload: Option<Value>,
 }
 
+/// 一轮失败的原因，挂在**那条失败的助手消息**上。
+///
+/// 为什么放在消息里而不是另开一条接口：界面要把"为什么失败"和「重试」画在**同一个气泡里**
+/// （用户 2026-11-18 的要求 —— 失败原因不能作为一条关不掉的横幅挂在输入框上方）。
+/// 真源仍是 `ai_runs.error_code` / `error_message`，这里只是按 `assistant_message_id`
+/// 挂回消息的只读视图，**不新增存储**。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiMessageFailureDto {
+    /// 稳定错误码（与 `run.failed` 事件的 `code` 同一个值）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// 人话原因（与 `run.failed` 事件的 `message` 同一个值）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
 /// 一条消息（带它的有序块）。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -96,6 +113,10 @@ pub struct AiMessageDto {
     /// token 用量（`usage_json` 列），原样 JSON 对象
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Value>,
+    /// 失败原因：**只有 `status = 'failed'` 且有对应 Run 时才出现**
+    /// （由 [`list_messages`] 从 `ai_runs` 挂回来，`message_from_row` 里恒为 `None`）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<AiMessageFailureDto>,
     /// **一定是数组**：没有块就是 `[]`（前端按它渲染工具卡与思考段）
     pub parts: Vec<AiMessagePartDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -198,6 +219,36 @@ pub fn list_messages(
             for message in messages.iter_mut() {
                 message.parts = parts.remove(&message.id).unwrap_or_default();
             }
+
+            // 失败原因：**挂回那条失败的助手消息**（否则界面只能写一句"生成失败"，
+            // 真正的原因得去输入框上方那条关不掉的横幅里找）。
+            // 同一个 assistant_message_id 可能对应多次尝试（重试复用空壳），
+            // 按时间升序覆盖 → 最后一次尝试的原因留下。
+            let mut stmt = conn.prepare(
+                "SELECT r.assistant_message_id, r.error_code, r.error_message
+                   FROM ai_runs r
+                   JOIN ai_messages m ON m.id = r.assistant_message_id
+                  WHERE m.conversation_id = ?1 AND r.status = 'failed'
+                  ORDER BY r.created_at, r.id",
+            )?;
+            let mut rows = stmt.query(rusqlite::params![conversation_id])?;
+            while let Some(row) = rows.next()? {
+                let message_id: Option<String> = row.get("assistant_message_id")?;
+                let Some(message_id) = message_id.filter(|id| !id.is_empty()) else {
+                    continue;
+                };
+                let failure = AiMessageFailureDto {
+                    code: row.get("error_code")?,
+                    message: row.get("error_message")?,
+                };
+                // 只挂在"确实处于 failed"的那条上：取消 / 后来重试成功的气泡不背这条原因
+                if let Some(message) = messages
+                    .iter_mut()
+                    .find(|m| m.id == message_id && m.status == "failed")
+                {
+                    message.failure = Some(failure);
+                }
+            }
             Ok(Some(messages))
         })?
         .ok_or_else(|| conversation_missing(conversation_id))
@@ -240,6 +291,8 @@ pub fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AiMessageDt
         model_id: row.get("model_id")?,
         provider_response_id: row.get("provider_response_id")?,
         usage: parse_json_object(row.get::<_, Option<String>>("usage_json")?.as_deref()),
+        // 失败原因不在消息表里（在 `ai_runs`）：由 `list_messages` 统一挂回来
+        failure: None,
         parts: Vec::new(),
         created_at: iso_time(row.get::<_, Option<String>>("created_at")?.as_deref()),
         updated_at: iso_time(row.get::<_, Option<String>>("updated_at")?.as_deref()),

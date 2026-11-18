@@ -442,6 +442,74 @@ async fn cancel_interrupts_a_stalled_upstream_and_records_cancelled() {
     gateway.abort();
 }
 
+/// 软取消（`?mode=after_action`）：**不截断已经生成的正文**，这一轮自己收尾。
+///
+/// 界面用它做"立即推送排队的问题"：用户要的是这一轮到此为止，不是半句话被砍掉。
+#[tokio::test]
+async fn cancel_after_action_lets_the_current_round_finish() {
+    let (base_url, gateway) = fake_slow_gateway().await;
+    let state = state();
+    seed_provider_and_model(&state);
+    point_at_gateway(&state, &base_url);
+
+    let (_, body) = send_json(
+        router_for(state.clone()),
+        "POST",
+        "/api/ai/conversations/conv-0/runs",
+        serde_json::json!({ "text": "慢慢说", "providerId": "goat", "modelId": "m1" }),
+    )
+    .await;
+    let run_id = body["runId"].as_str().unwrap().to_string();
+    let assistant_id = body["assistantMessageId"].as_str().unwrap().to_string();
+
+    // 让开头几段真的流出去，再点"立即推送"（软取消）
+    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    let (status, cancel) = send_json(
+        router_for(state.clone()),
+        "POST",
+        &format!("/api/ai/runs/{run_id}/cancel?mode=after_action"),
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cancel}");
+    assert_eq!(cancel["cancelled"], true, "{cancel}");
+    assert_eq!(cancel["status"], "cancelling", "{cancel}");
+
+    // 旗标不是"立刻中断"：这一轮照样跑完（假网关 ~3 秒），终态是 completed。
+    let run = tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        wait_for_run(&state, &run_id),
+    )
+    .await
+    .expect("软取消不该把这一轮卡住");
+    assert_eq!(run["status"], "completed", "{run}");
+    assert!(
+        !event_types(&state, &run_id)
+            .iter()
+            .any(|t| t == "run.cancelled"),
+        "软取消不是立即取消：这一轮要说完整，不该发 run.cancelled"
+    );
+
+    let (_, messages) = get_json(
+        router_for(state.clone()),
+        "/api/ai/conversations/conv-0/messages",
+    )
+    .await;
+    let assistant = messages
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == assistant_id.as_str())
+        .unwrap();
+    let text = assistant["text"].as_str().unwrap_or_default();
+    assert!(
+        text.contains("段11。"),
+        "最后一段必须还在（软取消不许截断正文）：{text}"
+    );
+
+    gateway.abort();
+}
+
 /// 流式检查点：**收尾之前**，已经生成的那部分就该在库里了。
 ///
 /// 2026-11-14 用户报"生成中的回答被打断，切回来只剩空气泡"：正文原先只在收尾时落库，

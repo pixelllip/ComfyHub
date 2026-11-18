@@ -2,11 +2,13 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../core/layout_constants.dart';
 import '../core/theme.dart';
 import '../core/workflow_blueprint.dart';
+import 'app_menu.dart';
 import 'markdown_view.dart';
 import 'workflow_blueprint_painter.dart';
 
@@ -95,13 +97,19 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
   static const Duration _cacheTtl = Duration(minutes: 5);
 
   String? _selectedId;
-  bool _editing = false;
   bool _showIssues = false;
 
   /// 正在**就地编辑**哪一行参数（`widgets_values` 的下标）。null = 未编辑。
   ///
-  /// 编辑应在蓝图上直接操作，不在右侧边栏逐项选择。
+  /// 编辑就在蓝图节点自己的参数格子里做：点一下格子，光标直接落在格子里，
+  /// 不再需要先开"编辑模式"、也不再弹出另一个输入框。
   int? _editingWidget;
+
+  /// 正在右侧面板里编辑哪一行参数。null = 这一栏不是在编辑状态。
+  ///
+  /// 与 [\_editingWidget] 分开：画布上的就地编辑层与面板里的编辑互不影响，
+  /// 两处可以同时各改各的（不会出现"改面板却把画布上的浮层顶掉"）。
+  int? _panelWidget;
 
   /// 侧/下方面板是否展开。
   ///
@@ -357,7 +365,7 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
                 Positioned.fill(child: _canvas(size, matrix, palette)),
                 // 就地编辑层：**屏幕坐标**，盖在 `InteractiveViewer` 之上。
                 // 放进 `InteractiveViewer` 里面的话控件会跟着缩放糊掉、还会跟拖动抢手势。
-                ..._inlineEditor(matrix, size),
+                ..._inlineEditor(matrix, size, palette),
               ],
             );
           },
@@ -413,41 +421,72 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
     );
   }
 
-  /// 画布上的一次点击：先命中节点，**编辑模式下再往下一层命中"参数行"**。
+  /// 画布上的一次点击：先命中节点，再往下一层命中"参数行"。
+  ///
+  /// 参数行**点一下就进入编辑**（布尔是当场切换）：不用先点"编辑"按钮，
+  /// 也不会在别处弹出另一个输入框 —— 蓝图的节点就是可操作对象本身。
   void _onCanvasTap(Offset local, Offset origin, BlueprintLayout layout) {
     final graph = local - origin;
     final hit = hitTestNode(layout, graph);
     final blueprint = _blueprint;
-    var row = _editingWidget;
-    if (hit == null || !_editing || blueprint == null) {
-      row = null;
-    } else {
-      final node = blueprint.nodeById(hit);
+    final editor = _editor;
+
+    BlueprintNode? node;
+    int? row;
+    if (hit != null && blueprint != null && editor?.editable == true) {
+      node = blueprint.nodeById(hit);
       final box = layout.boxOf(hit);
       row = (node == null || box == null)
           ? null
           : hitTestWidgetRow(node, box, graph);
     }
+
+    // 布尔：点一下就是切换 —— 不再弹一个"只放一个开关"的浮层。
+    final target = node;
+    final boolRow =
+        (target != null &&
+            row != null &&
+            row < target.widgets.length &&
+            target.widgets[row].value is bool)
+        ? row
+        : null;
+
+    final changedNode = hit != _selectedId;
     setState(() {
       _selectedId = hit;
-      _editingWidget = row;
+      _editingWidget = boolRow == null ? row : null;
+      // 换节点时把面板里展开的编辑行收掉：那一行属于上一个节点。
+      if (changedNode) _panelWidget = null;
       if (hit != null) _showIssues = false;
     });
+    if (boolRow != null) {
+      final next = !(target!.widgets[boolRow].value as bool);
+      if (editor?.setWidgetValue(target.id, boolRow, next) == true) {
+        _afterEdit();
+      }
+    }
   }
 
-  /// 就地编辑层：把选中的那一行参数投影到屏幕，放一个真控件在那儿。
+  /// 就地编辑层：把正在编辑的那一行参数投影到屏幕，**盖在它自己那一格上**。
   ///
   /// 投影用当前 `Matrix4`（画布坐标 → 屏幕），加 `origin` 就是"图坐标 → 画布坐标"。
-  List<Widget> _inlineEditor(Matrix4 matrix, Size viewport) {
+  /// 格子在屏幕上够大时，输入框与格子**完全重合**（底色、字号、对齐都沿用画布上的观感）；
+  /// 缩得很小时格子只有几像素高，那时才退回一个不小于 160×34 的浮层 ——
+  /// 再贴着一个 4px 高的格子放输入框就没有人能打字了。
+  List<Widget> _inlineEditor(
+    Matrix4 matrix,
+    Size viewport,
+    BlueprintPalette palette,
+  ) {
     final index = _editingWidget;
     final id = _selectedId;
     final layout = _layout;
     final blueprint = _blueprint;
-    if (!_editing ||
-        index == null ||
+    if (index == null ||
         id == null ||
         layout == null ||
-        blueprint == null) {
+        blueprint == null ||
+        _editor?.editable != true) {
       return const [];
     }
     final node = blueprint.nodeById(id);
@@ -460,45 +499,119 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
       _canvasPadding - layout.bounds.left,
       _canvasPadding - layout.bounds.top,
     );
-    // 编辑器落在**值那一格**上（点击后右侧出现可编辑 textfield），
-    // 而不是盖住整个节点。
-    final cell = blueprintWidgetValueRect(node, box, index);
+    // 与画笔、命中同一份几何：多行行高、可见性都从这里读，三处不会错位。
+    BlueprintWidgetRow? row;
+    for (final candidate in blueprintWidgetRows(node, box)) {
+      if (candidate.index == index) {
+        row = candidate;
+        break;
+      }
+    }
+    if (row == null) return const [];
+    final cell = row.value;
     final target = Rect.fromPoints(
       MatrixUtils.transformPoint(matrix, cell.topLeft + origin),
       MatrixUtils.transformPoint(matrix, cell.bottomRight + origin),
     );
-    // 只要求"这一格在屏幕上有一定宽度"：编辑器是**固定尺寸的浮层**，
-    // 不需要源格有多高 —— 缩小看全局时那一行只有几像素高，那是正常的，
-    // 因为浮层是给人打字的。
-    if (target.width < 32) return const [];
 
     final widget = node.widgets[index];
-    // 多行文本行的源矩形可能比视口还宽（一段提示词占满整个节点）：
-    // 浮层是给人打字的，**不许超出屏幕**，也不小于 150。
-    final width = math.min(
-      math.max(target.width + 4, 150.0),
-      math.max(150.0, viewport.width - 8),
-    );
-    final maxLeft = viewport.width - width - 4;
-    final left = (target.left - 2).clamp(4.0, maxLeft < 4 ? 4.0 : maxLeft);
+    // 选项参数（ComfyUI 的下拉框）：不给文本框，给一个"点开挑一个"的控件。
+    final choice = widget.isChoice;
+    final multiline =
+        !choice &&
+        (row.multiline ||
+            (widget.value is String &&
+                (widget.value as String).contains('\n')));
+    final scale = blueprintScaleOf(matrix);
+    void commit(Object? next) {
+      if (_editor?.setWidgetValue(node.id, index, next) == true) {
+        setState(() => _editingWidget = null);
+        _afterEdit();
+      }
+    }
+
+    void cancel() => setState(() => _editingWidget = null);
+
+    // ① 格子够大：控件就贴在格子里，位置与画布上那一格**完全重合**。
+    final exact =
+        target.width >= 44 && target.height >= (multiline ? 28.0 : 14.0);
+    final double width;
+    final double height;
+    final double left;
+    final double top;
+    final double fontSize;
+    if (exact) {
+      width = math.min(target.width, math.max(44.0, viewport.width - 8));
+      height = math.min(
+        target.height,
+        math.max(multiline ? 28.0 : 14.0, viewport.height - 8),
+      );
+      left = target.left
+          .clamp(4.0, math.max(4.0, viewport.width - width - 4))
+          .toDouble();
+      top = target.top
+          .clamp(4.0, math.max(4.0, viewport.height - height - 4))
+          .toDouble();
+      fontSize = (kBlueprintWidgetTextSize * scale).clamp(9.0, 14.0);
+    } else {
+      // ② 缩得太小：退回浮层。它仍然**贴在这一格旁边**，只是尺寸按能打字 / 能点的
+      //    下限兜底，并且不许超出屏幕。
+      width = math.min(
+        math.max(target.width + 4, choice ? 180.0 : 160.0),
+        math.max(choice ? 180.0 : 160.0, viewport.width - 8),
+      );
+      final maxLeft = viewport.width - width - 4;
+      left = (target.left - 2)
+          .clamp(4.0, maxLeft < 4 ? 4.0 : maxLeft)
+          .toDouble();
+      height = multiline
+          ? math
+                .min(
+                  math.max(row.lines.clamp(3, 12) * 18.0 + 32, 96.0),
+                  math.max(96.0, viewport.height - 8),
+                )
+                .toDouble()
+          : 34.0;
+      top = (target.top - 2)
+          .clamp(4.0, math.max(4.0, viewport.height - height - 4))
+          .toDouble();
+      fontSize = 12;
+    }
+
     return [
       Positioned(
         left: left,
-        top: target.top - 2,
+        top: top,
         width: width,
-        height: 34,
-        child: _InlineWidgetEditor(
-          key: ValueKey('inline-widget-${node.id}-$index-${widget.value}'),
-          label: widget.label,
-          value: widget.value,
-          onCommit: (next) {
-            if (_editor?.setWidgetValue(node.id, index, next) == true) {
-              setState(() => _editingWidget = null);
-              _afterEdit();
-            }
-          },
-          onCancel: () => setState(() => _editingWidget = null),
-        ),
+        height: height,
+        child: choice
+            ? _ChoiceField(
+                key: ValueKey(
+                  'inline-choice-${node.id}-$index-${widget.value}',
+                ),
+                value: widget.value,
+                options: widget.options,
+                inline: true,
+                // 画布上点参数 = 直接把候选列表弹出来（一次点击就能选）
+                autoOpen: true,
+                fontSize: fontSize,
+                background: palette.widgetBar,
+                textColor: palette.widgetText,
+                onCommit: (next) => commit(next),
+              )
+            : _InlineWidgetEditor(
+                key: ValueKey(
+                  'inline-widget-${node.id}-$index-${widget.value}',
+                ),
+                value: widget.value,
+                multiline: multiline,
+                inline: exact,
+                fontSize: fontSize,
+                background: palette.widgetBar,
+                textColor: palette.widgetText,
+                onCommit: commit,
+                onCancel: cancel,
+              ),
       ),
     ];
   }
@@ -519,6 +632,7 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
         ),
         actions: [
           if (blueprint != null && blueprint.known) ...[
+            _notesButton(theme, blueprint),
             if (blueprint.issues.isNotEmpty)
               TextButton.icon(
                 onPressed: () => setState(() => _showIssues = true),
@@ -551,18 +665,6 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
               },
               icon: const Icon(Icons.fit_screen_outlined),
             ),
-            if (_editor?.editable == true)
-              IconButton(
-                tooltip: _editing ? '退出编辑' : '编辑参数与节点状态',
-                onPressed: () => setState(() {
-                  _editing = !_editing;
-                  // 退出编辑就把就地编辑那一行收掉，免得留一个孤儿输入框
-                  if (!_editing) _editingWidget = null;
-                }),
-                icon: Icon(
-                  _editing ? Icons.edit_off_outlined : Icons.edit_outlined,
-                ),
-              ),
             IconButton(
               tooltip: '复制工作流 JSON',
               onPressed: _copy,
@@ -663,28 +765,19 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
         final wide = constraints.maxWidth >= kWideLayoutMinWidth;
         final canvas = _canvasArea();
         final panel = _panel(theme, blueprint);
-        final banner = _banner(theme, blueprint);
         if (wide) {
-          return Column(
+          return Row(
             children: [
-              banner,
-              Expanded(
-                child: Row(
-                  children: [
-                    Expanded(child: canvas),
-                    if (_panelOpen) ...[
-                      const VerticalDivider(width: 1),
-                      SizedBox(width: 380, child: panel),
-                    ],
-                  ],
-                ),
-              ),
+              Expanded(child: canvas),
+              if (_panelOpen) ...[
+                const VerticalDivider(width: 1),
+                SizedBox(width: 380, child: panel),
+              ],
             ],
           );
         }
         return Column(
           children: [
-            banner,
             Expanded(child: canvas),
             if (_panelOpen) ...[
               const Divider(height: 1),
@@ -699,36 +792,63 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
     );
   }
 
-  Widget _banner(ThemeData theme, WorkflowBlueprint blueprint) {
-    final notes = <String>[
+  /// 这份蓝图"该怎么看"的说明：API 格式没有坐标、这次没连上 ComfyUI、
+  /// 改过还没带走，以及后端给的原话。
+  ///
+  /// 这些内容以前是一条**常驻横幅**压在 AppBar 下方 —— 它天天在，画布却因此
+  /// 少掉一截高度。现在只在需要时展开：AppBar 上一个信息按钮，加体检页顶部
+  /// 的一张说明卡。
+  List<String> _environmentNotes(WorkflowBlueprint blueprint) {
+    return [
       if (blueprint.autoLayout)
         '这是 API 格式节点图，它没有保存画布坐标，位置是自动排出来的，'
-            '与你在 ComfyUI 里看到的那张图不是同一张（它只含真正被执行的节点）',
+            '与你在 ComfyUI 里看到的那张图不是同一张（它只含真正被执行的节点）。',
       if (!blueprint.objectInfo)
-        '这次没连上 ComfyUI（拿不到节点定义），只做了结构检查，'
-            '判不出"哪个插口是必填""这两根线的类型对不对"',
-      if (_editing && _dirty) '改完会自动复检（不落库、不动原文件）。要带走请用「复制」或「保存」',
-      if (blueprint.warnings.isNotEmpty) blueprint.warnings.join('\n'),
+        '这次没连上 ComfyUI，拿不到节点定义，只做了结构检查。'
+            '因此判不出"哪个插口是必填"和"这两根线的类型对不对"。',
+      if (_dirty) '改完的参数会自动复检，不写回原文件。要带走请用「复制」或「保存」。',
+      ...blueprint.warnings,
     ];
+  }
+
+  Widget _notesButton(ThemeData theme, WorkflowBlueprint blueprint) {
+    final notes = _environmentNotes(blueprint);
     if (notes.isEmpty) return const SizedBox.shrink();
-    return Container(
-      width: double.infinity,
-      // 顶部提示条：贴在页面上的条带，走 fill 角色（不再叠 55% alpha）
-      color: AppSurfaces.fill(theme.colorScheme),
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(Icons.info_outline, size: 15, color: theme.colorScheme.outline),
-          const SizedBox(width: 8),
-          Expanded(
+    return IconButton(
+      key: const Key('blueprint-notes'),
+      tooltip: '这份蓝图的说明',
+      onPressed: () => _showNotes(theme, blueprint),
+      icon: Icon(
+        Icons.info_outline,
+        // 说明里含"判不了类型 / 拿不到节点定义"这类会影响结论的话时，
+        // 用主色提示一下；纯排版说明保持中性色。
+        color: !blueprint.objectInfo || blueprint.warnings.isNotEmpty
+            ? theme.colorScheme.primary
+            : null,
+      ),
+    );
+  }
+
+  Future<void> _showNotes(ThemeData theme, WorkflowBlueprint blueprint) {
+    final notes = _environmentNotes(blueprint);
+    return showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('这份蓝图的说明'),
+        content: SizedBox(
+          width: 520,
+          child: SingleChildScrollView(
             child: MarkdownText(
-              notes.join('\n'),
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: theme.colorScheme.outline,
-              ),
-              selectable: false,
+              notes.map((note) => '- $note').join('\n'),
+              style: Theme.of(ctx).textTheme.bodyMedium,
+              selectable: true,
             ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('知道了'),
           ),
         ],
       ),
@@ -740,10 +860,11 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
   // -------------------------------------------------------------------------
   Widget _panel(ThemeData theme, WorkflowBlueprint blueprint) {
     final node = _selectedId == null ? null : blueprint.nodeById(_selectedId!);
+    final notes = _environmentNotes(blueprint);
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
           child: Row(
             children: [
               Expanded(
@@ -766,7 +887,7 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
+          padding: const EdgeInsets.fromLTRB(8, 8, 8, 6),
           child: SegmentedButton<bool>(
             segments: [
               const ButtonSegment(
@@ -786,9 +907,10 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
             showSelectedIcon: false,
           ),
         ),
+        const Divider(height: 1),
         Expanded(
           child: _showIssues
-              ? _issuesList(theme, blueprint)
+              ? _issuesList(theme, blueprint, notes)
               : (node == null
                     ? _emptySelection(theme)
                     : _nodeDetails(theme, blueprint, node)),
@@ -828,116 +950,164 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
     ),
   );
 
-  Widget _issuesList(ThemeData theme, WorkflowBlueprint blueprint) {
-    if (blueprint.issues.isEmpty) {
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.check_circle_outline,
-              size: 40,
-              color: theme.colorScheme.primary,
-            ),
-            const SizedBox(height: 10),
-            Text('接线体检没发现问题', style: theme.textTheme.bodyMedium),
-          ],
-        ),
-      );
-    }
+  Widget _issuesList(
+    ThemeData theme,
+    WorkflowBlueprint blueprint,
+    List<String> notes,
+  ) {
+    // 说明卡占第 0 项：它只在真的有事要说时出现（正常情况下一条都不占）。
+    final header = notes.isEmpty ? 0 : 1;
+    final count =
+        header + (blueprint.issues.isEmpty ? 1 : blueprint.issues.length);
     return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(10, 4, 10, 16),
-      itemCount: blueprint.issues.length,
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 16),
+      itemCount: count,
       itemBuilder: (context, index) {
-        final issue = blueprint.issues[index];
-        final colour = issue.isError
-            ? theme.colorScheme.error
-            // 警告走语义色（浅色白卡上，固定琥珀只有约 2:1）
-            : issue.isWarn
-            ? AppColors.ofTheme(theme).warning
-            : theme.colorScheme.primary;
-        return Card(
-          margin: const EdgeInsets.only(bottom: 8),
-          child: InkWell(
-            onTap: issue.nodes.isEmpty
-                ? null
-                : () => setState(() {
-                    _selectedId = issue.nodes.first;
-                    _showIssues = false;
-                  }),
-            child: Padding(
-              padding: const EdgeInsets.all(10),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+        if (header == 1 && index == 0) return _notesCard(theme, notes);
+        if (blueprint.issues.isEmpty) {
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 48),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.check_circle_outline,
+                  size: 40,
+                  color: theme.colorScheme.primary,
+                ),
+                const SizedBox(height: 10),
+                Text('接线体检没发现问题', style: theme.textTheme.bodyMedium),
+              ],
+            ),
+          );
+        }
+        return _issueCard(theme, blueprint.issues[index - header]);
+      },
+    );
+  }
+
+  /// 体检页顶部的说明卡：那些"这份图怎么看"的话都在这里，不再常驻压着画布。
+  Widget _notesCard(ThemeData theme, List<String> notes) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+      decoration: BoxDecoration(
+        color: AppSurfaces.fill(theme.colorScheme),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.info_outline,
+                size: 15,
+                color: theme.colorScheme.outline,
+              ),
+              const SizedBox(width: 6),
+              Text('这份蓝图的说明', style: theme.textTheme.labelSmall),
+            ],
+          ),
+          const SizedBox(height: 4),
+          MarkdownText(
+            notes.map((note) => '- $note').join('\n'),
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+            selectable: false,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _issueCard(ThemeData theme, BlueprintIssue issue) {
+    final colour = issue.isError
+        ? theme.colorScheme.error
+        // 警告走语义色（浅色白卡上，固定琥珀只有约 2:1）
+        : issue.isWarn
+        ? AppColors.ofTheme(theme).warning
+        : theme.colorScheme.primary;
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      child: InkWell(
+        onTap: issue.nodes.isEmpty
+            ? null
+            : () => setState(() {
+                _selectedId = issue.nodes.first;
+                _panelWidget = null;
+                _showIssues = false;
+              }),
+        child: Padding(
+          padding: const EdgeInsets.all(10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
                 children: [
-                  Row(
-                    children: [
-                      Icon(
-                        issue.isError
-                            ? Icons.error_outline
-                            : issue.isWarn
-                            ? Icons.warning_amber_outlined
-                            : Icons.info_outline,
-                        size: 15,
+                  Icon(
+                    issue.isError
+                        ? Icons.error_outline
+                        : issue.isWarn
+                        ? Icons.warning_amber_outlined
+                        : Icons.info_outline,
+                    size: 15,
+                    color: colour,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      issue.title,
+                      style: theme.textTheme.labelLarge?.copyWith(
                         color: colour,
                       ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          issue.title,
-                          style: theme.textTheme.labelLarge?.copyWith(
-                            color: colour,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  // ⚠ 后端这几段文案包含 markdown（`` `comfy_load_workflow` ``、`**加粗**`、
-                  // 以及本仓库约定的 `##强调##`）。用 `Text` 直接显示会呈现**字面的反引号和井号**
-                  // —— 表现为"到处都是 markdown 格式文案，但没有渲染"。
-                  MarkdownText(
-                    issue.detail,
-                    style: theme.textTheme.bodySmall,
-                    selectable: false,
-                  ),
-                  if (issue.fix != null) ...[
-                    const SizedBox(height: 6),
-                    MarkdownText(
-                      '修法是 ${issue.fix}',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.primary,
-                      ),
-                      selectable: false,
                     ),
-                  ],
-                  if (issue.nodes.isNotEmpty) ...[
-                    const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 4,
-                      children: [
-                        for (final id in issue.nodes.take(12))
-                          ActionChip(
-                            label: Text(
-                              '#$id',
-                              style: theme.textTheme.labelSmall,
-                            ),
-                            visualDensity: VisualDensity.compact,
-                            onPressed: () => setState(() {
-                              _selectedId = id;
-                              _showIssues = false;
-                            }),
-                          ),
-                      ],
-                    ),
-                  ],
+                  ),
                 ],
               ),
-            ),
+              const SizedBox(height: 4),
+              // ⚠ 后端这几段文案包含 markdown（`` `comfy_load_workflow` ``、`**加粗**`、
+              // 以及本仓库约定的 `##强调##`）。用 `Text` 直接显示会呈现**字面的反引号和井号**
+              // —— 表现为"到处都是 markdown 格式文案，但没有渲染"。
+              MarkdownText(
+                issue.detail,
+                style: theme.textTheme.bodySmall,
+                selectable: false,
+              ),
+              if (issue.fix != null) ...[
+                const SizedBox(height: 6),
+                MarkdownText(
+                  '修法是 ${issue.fix}',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.primary,
+                  ),
+                  selectable: false,
+                ),
+              ],
+              if (issue.nodes.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    for (final id in issue.nodes.take(12))
+                      ActionChip(
+                        label: Text('#$id', style: theme.textTheme.labelSmall),
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => setState(() {
+                          _selectedId = id;
+                          _panelWidget = null;
+                          _showIssues = false;
+                        }),
+                      ),
+                  ],
+                ),
+              ],
+            ],
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 
@@ -947,62 +1117,176 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
     BlueprintNode node,
   ) {
     final issues = blueprint.issuesForNode(node.id);
+    final note = isBlueprintNote(node);
     return ListView(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 20),
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(node.displayTitle, style: theme.textTheme.titleSmall),
-            ),
-            _kindChip(theme, node),
-          ],
+        Text(
+          node.displayTitle,
+          maxLines: 3,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.titleMedium?.copyWith(
+            fontWeight: FontWeight.w600,
+          ),
         ),
-        const SizedBox(height: 2),
+        const SizedBox(height: 3),
         SelectableText(
-          '${node.className} · 节点 #${node.id}'
-          '${node.mode == kNodeModeNormal
-              ? ''
-              : node.muted
-              ? ' · 静音'
-              : ' · 旁路'}',
+          '${node.className} · 节点 #${node.id}',
           style: theme.textTheme.labelSmall?.copyWith(
             color: theme.colorScheme.outline,
           ),
         ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            _chip(theme, _kindLabel(node)),
+            if (node.frontendOnly) _chip(theme, '只在界面里'),
+            if (node.bypassed)
+              _chip(theme, '旁路', color: AppColors.ofTheme(theme).warning)
+            else if (node.muted)
+              _chip(theme, '静音', color: AppColors.ofTheme(theme).warning),
+          ],
+        ),
         if (issues.isNotEmpty) ...[
           const SizedBox(height: 10),
-          for (final issue in issues)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              // 同上：这几行也带 markdown，别让反引号与井号原样露出来
-              child: MarkdownText(
-                '${issue.isError
-                    ? '错误'
-                    : issue.isWarn
-                    ? '警告'
-                    : '提示'}，${issue.title}',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  // 错误 / 警告 / 提示三档各自取语义色；
-                  // 以前非错误一律用琥珀，连"提示"也被画成警告。
-                  color: issue.isError
-                      ? theme.colorScheme.error
-                      : issue.isWarn
-                      ? AppColors.ofTheme(theme).warning
-                      : AppColors.ofTheme(theme).info,
-                ),
-                selectable: false,
-              ),
+          Container(
+            padding: const EdgeInsets.fromLTRB(10, 8, 10, 9),
+            decoration: BoxDecoration(
+              color: AppSurfaces.fill(theme.colorScheme),
+              borderRadius: BorderRadius.circular(10),
             ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (var i = 0; i < issues.length; i++) ...[
+                  if (i > 0) const SizedBox(height: 6),
+                  // 这几行也带 markdown，别让反引号与井号原样露出来
+                  MarkdownText(
+                    '${issues[i].isError
+                        ? '错误'
+                        : issues[i].isWarn
+                        ? '警告'
+                        : '提示'}，${issues[i].title}',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      // 错误 / 警告 / 提示三档各自取语义色
+                      color: issues[i].isError
+                          ? theme.colorScheme.error
+                          : issues[i].isWarn
+                          ? AppColors.ofTheme(theme).warning
+                          : AppColors.ofTheme(theme).info,
+                    ),
+                    selectable: false,
+                  ),
+                ],
+              ],
+            ),
+          ),
         ],
-        if (_editing) ...[
-          const SizedBox(height: 12),
+        const SizedBox(height: 14),
+        _sectionHeader(theme, '节点设置'),
+        const SizedBox(height: 6),
+        _editCard(theme, node),
+        const SizedBox(height: 16),
+        if (note) ...[
+          _sectionHeader(theme, '内容'),
+          const SizedBox(height: 6),
+          _noteCard(theme, node),
+        ] else ...[
+          _sectionHeader(theme, '参数', count: node.widgets.length),
+          const SizedBox(height: 6),
+          _paramCard(theme, node),
+        ],
+        const SizedBox(height: 16),
+        _sectionHeader(theme, '输入插口', count: node.inputs.length),
+        const SizedBox(height: 6),
+        _portCard(theme, blueprint, node, node.inputs),
+        const SizedBox(height: 16),
+        _sectionHeader(theme, '输出', count: node.outputs.length),
+        const SizedBox(height: 6),
+        _portCard(theme, blueprint, node, node.outputs),
+      ],
+    );
+  }
+
+  /// 分区标题（右侧可以带条数）。
+  Widget _sectionHeader(ThemeData theme, String title, {int? count}) {
+    return Row(
+      children: [
+        Text(
+          title,
+          style: theme.textTheme.labelLarge?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+        if (count != null) ...[
+          const SizedBox(width: 6),
+          Text(
+            '$count',
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: theme.colorScheme.outline,
+            ),
+          ),
+        ],
+        if (title == '参数' && count != 0) ...[
+          const Spacer(),
+          Text(
+            '点参数值就能改',
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: theme.colorScheme.outline,
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _chip(ThemeData theme, String text, {Color? color}) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        // 节点类型胶囊：与 MetaChip 同一角色（fill）
+        color: AppSurfaces.fill(theme.colorScheme),
+        borderRadius: BorderRadius.circular(5),
+      ),
+      child: Text(
+        text,
+        style: theme.textTheme.labelSmall?.copyWith(color: color),
+      ),
+    );
+  }
+
+  String _kindLabel(BlueprintNode node) => switch (node.kind) {
+    'note' => '注释',
+    'reroute' => '转发',
+    'variable' => '变量',
+    'broadcast' => '广播',
+    'display' => '显示',
+    'bypasser' => '开关',
+    'subgraph' => '组节点',
+    'unknown' => '本机没有',
+    _ => '节点',
+  };
+
+  /// 编辑区：标题 + 节点状态。**只在编辑模式出现**。
+  Widget _editCard(ThemeData theme, BlueprintNode node) {
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: AppSurfaces.fill(theme.colorScheme),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
           TextFormField(
             // 换节点要重建（`initialValue` 只在首帧生效）
             key: ValueKey('title-${node.id}-${node.title}'),
             initialValue: node.title,
             decoration: const InputDecoration(
               labelText: '标题',
+              hintText: '留空就显示类名',
               isDense: true,
               border: OutlineInputBorder(),
             ),
@@ -1010,22 +1294,27 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
               if (_editor?.setNodeTitle(node.id, value) == true) _afterEdit();
             },
           ),
-          const SizedBox(height: 10),
-          SegmentedButton<int>(
-            segments: const [
-              ButtonSegment(value: kNodeModeNormal, label: Text('正常')),
-              ButtonSegment(value: kNodeModeBypassed, label: Text('旁路')),
-              ButtonSegment(value: kNodeModeMuted, label: Text('静音')),
-            ],
-            selected: {node.mode},
-            onSelectionChanged: (value) {
-              if (_editor?.setNodeMode(node.id, value.first) == true) {
-                _afterEdit();
-              }
-            },
-            showSelectedIcon: false,
-          ),
+          const SizedBox(height: 12),
+          Text('节点状态', style: theme.textTheme.labelSmall),
           const SizedBox(height: 6),
+          SizedBox(
+            width: double.infinity,
+            child: SegmentedButton<int>(
+              segments: const [
+                ButtonSegment(value: kNodeModeNormal, label: Text('正常')),
+                ButtonSegment(value: kNodeModeBypassed, label: Text('旁路')),
+                ButtonSegment(value: kNodeModeMuted, label: Text('静音')),
+              ],
+              selected: {node.mode},
+              onSelectionChanged: (value) {
+                if (_editor?.setNodeMode(node.id, value.first) == true) {
+                  _afterEdit();
+                }
+              },
+              showSelectedIcon: false,
+            ),
+          ),
+          const SizedBox(height: 8),
           Text(
             '旁路是数据穿过去但不执行这个节点，静音是它和它的下游都拿不到东西',
             style: theme.textTheme.labelSmall?.copyWith(
@@ -1033,157 +1322,277 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
             ),
           ),
         ],
-        const SizedBox(height: 14),
-        Text('参数（${node.widgets.length}）', style: theme.textTheme.labelMedium),
-        const SizedBox(height: 6),
-        if (node.widgets.isEmpty)
-          Text(
-            '这个节点没有参数',
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.outline,
-            ),
-          )
-        else
-          for (final widget in node.widgets) _widgetRow(theme, node, widget),
-        const SizedBox(height: 14),
-        Text('输入插口（${node.inputs.length}）', style: theme.textTheme.labelMedium),
-        const SizedBox(height: 6),
-        for (var i = 0; i < node.inputs.length; i++)
-          _portRow(theme, blueprint, node, i, node.inputs[i]),
-        const SizedBox(height: 14),
-        Text('输出（${node.outputs.length}）', style: theme.textTheme.labelMedium),
-        const SizedBox(height: 6),
-        for (var i = 0; i < node.outputs.length; i++)
-          _portRow(theme, blueprint, node, i, node.outputs[i]),
-      ],
+      ),
     );
   }
 
-  Widget _kindChip(ThemeData theme, BlueprintNode node) {
-    final label = switch (node.kind) {
-      'note' => '注释',
-      'reroute' => '转发',
-      'variable' => '变量',
-      'broadcast' => '广播',
-      'display' => '显示',
-      'bypasser' => '开关',
-      'subgraph' => '组节点',
-      'unknown' => '本机没有',
-      _ => '节点',
-    };
+  /// 注释类节点的正文（`Note` / `MarkdownNote` 只有一个整段字符串）。
+  Widget _noteCard(ThemeData theme, BlueprintNode node) {
+    final text = node.widgets.isEmpty
+        ? ''
+        : blueprintWidgetText(node.widgets.first.value);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        // 节点类型胶囊：与 MetaChip 同一角色（fill）
         color: AppSurfaces.fill(theme.colorScheme),
-        borderRadius: BorderRadius.circular(4),
+        borderRadius: BorderRadius.circular(10),
       ),
-      child: Text(label, style: theme.textTheme.labelSmall),
+      child: text.trim().isEmpty
+          ? Text(
+              '这张注释是空的',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.outline,
+              ),
+            )
+          // 注释正文本身就是给人读的：可选中复制，长文由外面的列表滚动承接。
+          : SelectableText(text, style: theme.textTheme.bodySmall),
+    );
+  }
+
+  Widget _paramCard(ThemeData theme, BlueprintNode node) {
+    if (node.widgets.isEmpty) {
+      return Text(
+        '这个节点没有参数',
+        style: theme.textTheme.bodySmall?.copyWith(
+          color: theme.colorScheme.outline,
+        ),
+      );
+    }
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      decoration: BoxDecoration(
+        color: AppSurfaces.fill(theme.colorScheme),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final widget in node.widgets) _widgetRow(theme, node, widget),
+        ],
+      ),
     );
   }
 
   /// 一个参数一行，**左侧名称（不变）、右侧值（可变）**。
   ///
-  /// 显示形式为：text（不变） | xxx...（可变）；点击后右侧出现可编辑 textfield。
-  ///
-  /// 不采用 `名称 = 值` 单行布局：长值（一段提示词）会把名称挤掉，
-  /// 而"这是什么参数"恰恰是最不该丢的信息。
+  /// 平时是完整展示（长文本露多行、布尔是"开 / 关"胶囊），点一下才在**这一行下面**
+  /// 展开编辑框；右侧面板是检查器，主编辑入口在画布上的参数格子里。
   ///
   /// ⚠ 类型是从**当前值**推的，不是从 `/object_info` 推的 —— 蓝图里没有控件声明，
-  /// 所以这里只保证"改得动"，不假装知道取值范围。
+  /// 所以这里只保证"改得动、改得准"，不假装知道取值范围。
   Widget _widgetRow(
     ThemeData theme,
     BlueprintNode node,
     BlueprintWidget widget,
   ) {
     final value = widget.value;
-    final label = Padding(
-      padding: const EdgeInsets.only(top: 9, right: 8),
-      child: SizedBox(
-        width: kBlueprintParamLabelWidth,
-        child: Text(
-          widget.label,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: theme.textTheme.labelSmall?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
-          ),
-        ),
-      ),
-    );
+    final boolValue = value is bool ? value : null;
+    // 选项参数（下拉框）与布尔一样：控件本身就是"改值"，不需要再展开一个输入框。
+    final choice = widget.isChoice;
+    final canEdit = _editor?.editable == true;
+    final editingThis = canEdit && _panelWidget == widget.index;
+    final canExpand = boolValue == null && !choice;
 
-    if (!_editing) {
-      return Padding(
-        padding: const EdgeInsets.only(bottom: 4),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            label,
-            Expanded(
-              child: SelectableText(
-                value?.toString() ?? '—',
-                // 一段提示词在面板里只露三行等于看不到内容；多行文本给到 8 行，
-                // 再长的仍然靠滚动看（列表本身就能滚）。
-                maxLines:
-                    value is String &&
-                        (value.contains('\n') || value.length > 48)
-                    ? 8
-                    : 3,
-                style: theme.textTheme.bodySmall,
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
-    if (value is bool) {
-      return Padding(
-        padding: const EdgeInsets.only(bottom: 2),
-        child: Row(
-          children: [
-            label,
-            Expanded(
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Switch(
-                  value: value,
-                  onChanged: (next) {
-                    if (_editor?.setWidgetValue(node.id, widget.index, next) ==
-                        true) {
-                      _afterEdit();
-                    }
-                  },
-                ),
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
-    final numeric = value is num;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 4),
+    final row = Padding(
+      padding: const EdgeInsets.fromLTRB(10, 7, 8, 7),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          label,
-          Expanded(
-            child: _PanelWidgetField(
-              // 换节点 / 换值要重建（`initialValue` 只在首帧生效）
-              key: ValueKey('panel-widget-${node.id}-${widget.index}-$value'),
-              initial: value?.toString() ?? '',
-              numeric: numeric,
-              onCommit: (text) {
-                final next = coerceWidgetValue(text, value);
-                if (_editor?.setWidgetValue(node.id, widget.index, next) ==
-                    true) {
-                  _afterEdit();
-                }
-              },
+          SizedBox(
+            width: kBlueprintParamLabelWidth,
+            child: Text(
+              widget.label,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
             ),
           ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: boolValue != null
+                ? Align(
+                    alignment: Alignment.centerLeft,
+                    child: _boolBadge(
+                      theme,
+                      boolValue,
+                      onChanged: canEdit
+                          ? (next) => _commitWidget(node, widget, next)
+                          : null,
+                    ),
+                  )
+                : choice && canEdit
+                ? _ChoiceField(
+                    key: ValueKey(
+                      'panel-choice-${node.id}-${widget.index}-$value',
+                    ),
+                    value: value,
+                    options: widget.options,
+                    inline: false,
+                    autoOpen: false,
+                    fontSize: 12,
+                    onCommit: (next) => _commitWidget(node, widget, next),
+                  )
+                : _valueView(theme, value, editing: editingThis),
+          ),
+          if (canEdit && canExpand)
+            Padding(
+              padding: const EdgeInsets.only(left: 4),
+              child: Icon(
+                editingThis ? Icons.expand_less : Icons.edit_outlined,
+                size: 15,
+                color: editingThis
+                    ? theme.colorScheme.primary
+                    : theme.colorScheme.outline,
+              ),
+            ),
+        ],
+      ),
+    );
+
+    if (!canEdit) return row;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: canExpand
+              ? () => setState(
+                  () => _panelWidget = editingThis ? null : widget.index,
+                )
+              : null,
+          child: row,
+        ),
+        if (editingThis && canExpand)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+            child: _PanelWidgetField(
+              // 换值 / 换行要重建（`initialValue` 只在首帧生效）
+              key: ValueKey('panel-widget-${node.id}-${widget.index}-$value'),
+              initial: value?.toString() ?? '',
+              numeric: value is num,
+              multiline:
+                  value is String &&
+                  (value.contains('\n') ||
+                      value.length > 48 ||
+                      isBlueprintMultilineWidget(node, widget)),
+              onCommit: (text) {
+                _commitWidget(node, widget, coerceWidgetValue(text, value));
+              },
+              onCancel: () => setState(() => _panelWidget = null),
+            ),
+          ),
+      ],
+    );
+  }
+
+  void _commitWidget(BlueprintNode node, BlueprintWidget widget, Object? next) {
+    if (_editor?.setWidgetValue(node.id, widget.index, next) == true) {
+      setState(() => _panelWidget = null);
+      _afterEdit();
+    }
+  }
+
+  /// 布尔值：只读时是"开 / 关"胶囊，可编辑时直接是开关。
+  ///
+  /// 以前这里（以及画布上的就地编辑器）把布尔当字符串改 —— 界面显示 `true`，
+  /// 改完写回去的却是 `"true"` 这个字符串，转换时参数类型就不对了。
+  Widget _boolBadge(
+    ThemeData theme,
+    bool value, {
+    ValueChanged<bool>? onChanged,
+  }) {
+    if (onChanged != null) {
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Switch(value: value, onChanged: onChanged),
+          const SizedBox(width: 2),
+          Text(
+            value ? '开' : '关',
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      );
+    }
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: value
+            ? theme.colorScheme.primary.withValues(alpha: 0.12)
+            : Colors.transparent,
+        border: Border.all(
+          color: value ? theme.colorScheme.primary : theme.colorScheme.outline,
+        ),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Text(
+        value ? '开' : '关',
+        style: theme.textTheme.labelSmall?.copyWith(
+          color: value
+              ? theme.colorScheme.primary
+              : theme.colorScheme.onSurfaceVariant,
+        ),
+      ),
+    );
+  }
+
+  Widget _valueView(ThemeData theme, Object? value, {required bool editing}) {
+    final text = blueprintWidgetText(value);
+    final long = value is String && (value.contains('\n') || value.length > 48);
+    // 这一行正在展开编辑时，值由下面的输入框承接，这里只显示一行提示，
+    // 避免和输入框重复；没展开时按完整内容显示（长文本最多 6 行）。
+    final display = editing
+        ? text.replaceAll(RegExp(r'\s+'), ' ').trim()
+        : text;
+    if (editing) {
+      return Text(
+        display.isEmpty ? '—' : display,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: theme.textTheme.bodySmall?.copyWith(
+          color: theme.colorScheme.onSurfaceVariant,
+        ),
+      );
+    }
+    return SelectableText(
+      display.isEmpty ? '—' : display,
+      // 一段提示词在面板里只露三行等于看不到内容；多行文本给到 6 行，
+      // 再长的仍然靠滚动看（列表本身就能滚）。
+      maxLines: long ? 6 : 3,
+      style: theme.textTheme.bodySmall,
+    );
+  }
+
+  /// 一组插口：统一放在一张浅底卡片里，类型用等宽小标签标出来。
+  Widget _portCard(
+    ThemeData theme,
+    WorkflowBlueprint blueprint,
+    BlueprintNode node,
+    List<BlueprintPort> ports,
+  ) {
+    if (ports.isEmpty) {
+      return Text(
+        '没有',
+        style: theme.textTheme.bodySmall?.copyWith(
+          color: theme.colorScheme.outline,
+        ),
+      );
+    }
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      decoration: BoxDecoration(
+        color: AppSurfaces.fill(theme.colorScheme),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final port in ports) _portRow(theme, blueprint, node, port),
         ],
       ),
     );
@@ -1193,7 +1602,6 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
     ThemeData theme,
     WorkflowBlueprint blueprint,
     BlueprintNode node,
-    int index,
     BlueprintPort port,
   ) {
     final issues = blueprint.issuesForSlot(node.id, port.name);
@@ -1203,10 +1611,10 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
         : issues.any((issue) => issue.isWarn)
         ? AppColors.ofTheme(theme).warning
         : theme.colorScheme.outline;
+    final notes = <String>[if (port.widget) '控件', if (port.isOpenSocket) '空着'];
     return Padding(
-      padding: const EdgeInsets.only(bottom: 4),
+      padding: const EdgeInsets.fromLTRB(10, 5, 10, 5),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Icon(
             connected ? Icons.link : Icons.link_off,
@@ -1216,14 +1624,27 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
           const SizedBox(width: 6),
           Expanded(
             child: Text(
-              '${port.name.isEmpty ? '(未命名)' : port.name}'
-              '${port.type.isEmpty ? '' : ' : ${port.type}'}'
-              '${port.widget ? ' · 控件' : ''}'
-              '${port.isOpenSocket ? ' · 空着' : ''}',
-              style: theme.textTheme.bodySmall?.copyWith(color: colour),
+              port.name.isEmpty ? '(未命名)' : port.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: issues.isEmpty ? null : colour,
+              ),
             ),
           ),
-          if (issues.isNotEmpty)
+          if (port.type.isNotEmpty) ...[
+            const SizedBox(width: 6),
+            _chip(theme, port.type),
+          ],
+          if (notes.isNotEmpty) ...[
+            const SizedBox(width: 6),
+            Text(
+              notes.join(' · '),
+              style: theme.textTheme.labelSmall?.copyWith(color: colour),
+            ),
+          ],
+          if (issues.isNotEmpty) ...[
+            const SizedBox(width: 4),
             Tooltip(
               message: issues.map((issue) => issue.title).join('\n'),
               child: Icon(
@@ -1232,6 +1653,7 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
                 color: colour,
               ),
             ),
+          ],
         ],
       ),
     );
@@ -1244,34 +1666,60 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
 /// 显示形式为：text（不变） | xxx...（可变）。
 const double kBlueprintParamLabelWidth = 96;
 
-/// 文本框里的字符串 → 原来的类型（数字还是数字，别的原样）。
+/// 文本框里的字符串 → 原来的类型（数字还是数字，布尔还是布尔，列表还是列表）。
 ///
 /// ⚠ 类型是从**当前值**推的，不是从 `/object_info` 推的 —— 蓝图里没有控件声明，
 /// 所以这里只保证"改得动、改得准"，不假装知道取值范围。
+///
+/// 布尔必须走这里：界面上曾经把布尔渲染成文本框（值显示 `true`），改完写回的是
+/// `"true"` 这个字符串，ComfyUI 收到的参数类型就不对了。
 Object? coerceWidgetValue(String text, Object? previous) {
+  if (previous is bool) {
+    final t = text.trim().toLowerCase();
+    if (t == 'true' || t == '1' || t == '开' || t == '是') return true;
+    if (t == 'false' || t == '0' || t == '关' || t == '否') return false;
+    return previous;
+  }
   if (previous is int) return int.tryParse(text.trim()) ?? previous;
   if (previous is double) return double.tryParse(text.trim()) ?? previous;
+  if (previous is List) {
+    final parts = text
+        .split(',')
+        .map((part) => part.trim())
+        .where((part) => part.isNotEmpty)
+        .toList();
+    if (parts.length != previous.length) return parts;
+    return [
+      for (var i = 0; i < parts.length; i++)
+        coerceWidgetValue(parts[i], previous[i]),
+    ];
+  }
   return text;
 }
 
 /// 面板里的一个参数值输入框。
 ///
 /// 单独做成 StatefulWidget 只为一件事：**它自己持有 `TextEditingController`**，
-/// 这样才能在"点到别处"时把当前文本提交上去。
+/// 这样「保存」拿到的就是当前文本，而「取消」可以整段丢掉。
 ///
-/// ⚠ "点到别处"必须提交：多行文本框中回车为换行，`onFieldSubmitted`
-/// **不会触发** —— 只挂它时，修改后点击别处即离开，
-/// 而**内容未落库且不报错**。
+/// 这里**刻意不挂 `onTapOutside` 提交**：面板里的编辑框有明确的保存 / 取消按钮，
+/// 点到别处只是把焦点挪走（编辑框还在），不会出现"点一下别处就替我保存了"。
 class _PanelWidgetField extends StatefulWidget {
   final String initial;
   final bool numeric;
+
+  /// 多行文本（提示词 / 注释）：按行编辑，回车是换行。
+  final bool multiline;
   final ValueChanged<String> onCommit;
+  final VoidCallback onCancel;
 
   const _PanelWidgetField({
     super.key,
     required this.initial,
     required this.numeric,
+    required this.multiline,
     required this.onCommit,
+    required this.onCancel,
   });
 
   @override
@@ -1293,45 +1741,234 @@ class _PanelWidgetFieldState extends State<_PanelWidgetField> {
 
   @override
   Widget build(BuildContext context) {
-    return TextField(
-      // 面板里"参数值"那一格的稳定锚点（用例按它定位；画布上的就地编辑器另有 key）
-      key: const Key('blueprint-panel-widget-field'),
-      controller: _controller,
-      keyboardType: widget.numeric
-          ? const TextInputType.numberWithOptions(decimal: true, signed: true)
-          : TextInputType.multiline,
-      maxLines: widget.numeric ? 1 : 6,
-      style: Theme.of(context).textTheme.bodySmall,
-      decoration: const InputDecoration(
-        isDense: true,
-        border: OutlineInputBorder(),
-      ),
-      onSubmitted: (_) => _commit(),
-      onTapOutside: (_) => _commit(),
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextField(
+          // 面板里"参数值"那一格的稳定锚点（用例按它定位；画布上的就地编辑器另有 key）
+          key: const Key('blueprint-panel-widget-field'),
+          controller: _controller,
+          autofocus: true,
+          keyboardType: widget.numeric
+              ? const TextInputType.numberWithOptions(
+                  decimal: true,
+                  signed: true,
+                )
+              : TextInputType.multiline,
+          // 多行就真的给多行：以前不管值里有没有换行都是单行框。
+          minLines: widget.multiline ? 3 : 1,
+          maxLines: widget.multiline ? 10 : 1,
+          textInputAction: widget.multiline
+              ? TextInputAction.newline
+              : TextInputAction.done,
+          style: theme.textTheme.bodySmall,
+          decoration: const InputDecoration(
+            isDense: true,
+            border: OutlineInputBorder(),
+          ),
+          onSubmitted: widget.multiline ? null : (_) => _commit(),
+        ),
+        const SizedBox(height: 6),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            TextButton(onPressed: widget.onCancel, child: const Text('取消')),
+            const SizedBox(width: 4),
+            FilledButton(onPressed: _commit, child: const Text('保存')),
+          ],
+        ),
+      ],
     );
   }
 }
 
-/// 画布上的**就地参数编辑器**：一个贴在那行参数上的小输入框。
+/// 一个参数是"从候选值里挑一个"（ComfyUI 的下拉框）：**点开列表挑**，不再让人手打。
 ///
-/// 编辑应在蓝图上直接操作，不在右侧边栏逐项选择。
+/// 候选值来自后端 `/object_info`（[BlueprintWidget.options]）；拿不到时候选为空、
+/// 这个控件不会被用到（界面退回文本框）。
 ///
-/// 只提供文本框、不按类型分派控件：画布上该行通常只有十几像素高，
-/// 无法容纳开关与下拉框；可通过「适应窗口」放大后再编辑。
+/// 画布上用 [inline] 贴在参数格子里（尺寸随缩放），面板里用常规大小。
+/// [autoOpen] 只在画布上开：点一下参数就把列表弹出来，一次点击就能选完。
+class _ChoiceField extends StatefulWidget {
+  final Object? value;
+  final List<String> options;
+  final bool inline;
+  final bool autoOpen;
+  final double fontSize;
+  final Color? background;
+  final Color? textColor;
+  final ValueChanged<String> onCommit;
+
+  const _ChoiceField({
+    super.key,
+    required this.value,
+    required this.options,
+    required this.inline,
+    required this.autoOpen,
+    required this.fontSize,
+    this.background,
+    this.textColor,
+    required this.onCommit,
+  });
+
+  @override
+  State<_ChoiceField> createState() => _ChoiceFieldState();
+}
+
+class _ChoiceFieldState extends State<_ChoiceField> {
+  final MenuController _menu = MenuController();
+
+  /// 菜单项只建一次：`ckpt_name` / `lora_name` 这类候选可能有几百上千条，
+  /// 画布上拖动时每帧重建一遍会直接卡住（菜单项与当前值绑定，值变了才重建）。
+  List<Widget>? _items;
+
+  /// 已经选中过一项：此时菜单关闭是"选完了"，不是"点外面取消"。
+  bool _selected = false;
+  bool _autoOpened = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _items = null;
+  }
+
+  @override
+  void didUpdateWidget(covariant _ChoiceField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.value != widget.value ||
+        !listEquals(oldWidget.options, widget.options)) {
+      _items = null;
+    }
+  }
+
+  List<Widget> _menuItems(BuildContext context) {
+    final current = widget.value?.toString();
+    return _items ??= menuChildrenOf<String>(
+      context,
+      spec: [
+        for (final option in widget.options)
+          MenuOption(
+            value: option,
+            label: option,
+            trailingIcon: option == current ? Icons.check : null,
+          ),
+      ],
+      onSelected: (selected) {
+        _selected = true;
+        _menu.close();
+        if (selected != current) widget.onCommit(selected);
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    if (widget.autoOpen && !_autoOpened) {
+      _autoOpened = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_selected) _menu.open();
+      });
+    }
+    final current = widget.value?.toString();
+    final label = (current == null || current.isEmpty) ? '—' : current;
+    final colour = widget.inline
+        ? (widget.textColor ?? theme.colorScheme.onSurface)
+        : theme.colorScheme.onSurface;
+
+    final button = Container(
+      padding: widget.inline
+          ? const EdgeInsets.only(left: 4, right: 0)
+          : const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      constraints: widget.inline ? null : const BoxConstraints(minHeight: 30),
+      decoration: widget.inline
+          ? BoxDecoration(
+              color: widget.background,
+              borderRadius: BorderRadius.circular(3),
+              border: Border.all(
+                color: theme.colorScheme.primary.withValues(alpha: 0.9),
+                width: 1,
+              ),
+            )
+          : BoxDecoration(
+              border: Border.all(
+                color:
+                    AppSurfaces.raisedBorder(theme.colorScheme) ??
+                    theme.colorScheme.outlineVariant,
+              ),
+              borderRadius: BorderRadius.circular(6),
+            ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: widget.fontSize,
+                height: 1.1,
+                color: colour,
+              ),
+            ),
+          ),
+          Icon(
+            Icons.arrow_drop_down,
+            size: widget.fontSize + 5,
+            color: theme.colorScheme.outline,
+          ),
+        ],
+      ),
+    );
+
+    return MenuAnchor(
+      controller: _menu,
+      style: appMenuStyle(theme),
+      menuChildren: _menuItems(context),
+      builder: (context, controller, _) => InkWell(
+        borderRadius: BorderRadius.circular(widget.inline ? 3 : 6),
+        onTap: () => controller.isOpen ? controller.close() : controller.open(),
+        child: button,
+      ),
+    );
+  }
+}
+
+/// 画布上的**就地参数编辑器**：一个贴在那行参数格子上的输入框。
+///
+/// 编辑就在蓝图上做：点一下节点里的参数格子，光标直接落进格子里 ——
+/// 不用先开编辑模式，也不会在别处弹出另一个输入框。
+///
+/// [inline] = true 时输入框与格子**完全重合**（底色、字号、对齐都沿用画布上的那一格）；
+/// 缩得太小时由调用方改成浮层（[inline] = false），只有这一种情况才有卡片外观。
 ///
 /// ⚠ 它**不能**放进 `InteractiveViewer` 里面：那样控件会跟着缩放一起糊，
 /// 内嵌的 `TextField` 还会跟画布的拖动抢手势。这里是由调用方按当前矩阵投影出来的
 /// **屏幕坐标**位置（见 `_inlineEditor`）。
 class _InlineWidgetEditor extends StatefulWidget {
-  final String label;
   final Object? value;
+  final bool multiline;
+
+  /// 贴在参数格子里（而不是浮层卡片）。
+  final bool inline;
+  final double fontSize;
+
+  /// [inline] 时与画布一致的格子底色 / 字色。
+  final Color? background;
+  final Color? textColor;
+
   final ValueChanged<Object?> onCommit;
   final VoidCallback onCancel;
 
   const _InlineWidgetEditor({
     super.key,
-    required this.label,
     required this.value,
+    required this.multiline,
+    required this.inline,
+    required this.fontSize,
+    this.background,
+    this.textColor,
     required this.onCommit,
     required this.onCancel,
   });
@@ -1344,52 +1981,136 @@ class _InlineWidgetEditorState extends State<_InlineWidgetEditor> {
   late final TextEditingController _controller = TextEditingController(
     text: widget.value?.toString() ?? '',
   );
+  final FocusNode _focus = FocusNode();
+
+  /// 只结算一次：提交之后控件会被父级收掉，此时焦点变化会再来一次。
+  bool _settled = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _focus.addListener(_onFocusChanged);
+  }
 
   @override
   void dispose() {
+    _focus.removeListener(_onFocusChanged);
+    _focus.dispose();
     _controller.dispose();
     super.dispose();
+  }
+
+  void _onFocusChanged() {
+    // 点到别处 = **提交**（不是丢弃）：把刚打的字丢掉比"多改一次"更气人。
+    if (!_focus.hasFocus) _commit();
+  }
+
+  void _commit() {
+    if (_settled) return;
+    _settled = true;
+    widget.onCommit(coerceWidgetValue(_controller.text, widget.value));
+  }
+
+  void _cancel() {
+    if (_settled) return;
+    _settled = true;
+    widget.onCancel();
+  }
+
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      _cancel();
+      return KeyEventResult.handled;
+    }
+    // 多行里回车是换行；提交用 Ctrl+Enter（与常见编辑器一致）。
+    if (widget.multiline &&
+        event.logicalKey == LogicalKeyboardKey.enter &&
+        HardwareKeyboard.instance.isControlPressed) {
+      _commit();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final colour = widget.inline
+        ? (widget.textColor ?? theme.colorScheme.onSurface)
+        : theme.colorScheme.onSurface;
+    final field = Focus(
+      // 不抢焦点，只借焦点链接住 TextField 没处理的键（Esc / Ctrl+Enter）。
+      canRequestFocus: false,
+      onKeyEvent: _onKey,
+      child: TextField(
+        key: const Key('blueprint-inline-widget-field'),
+        controller: _controller,
+        focusNode: _focus,
+        autofocus: true,
+        // `expands` + `maxLines: null`：高度交给外面那一格，
+        // 多行内容在格子里滚动，不把输入框撑出屏幕。
+        expands: widget.multiline,
+        minLines: widget.multiline ? null : 1,
+        maxLines: widget.multiline ? null : 1,
+        // 与画布一致：单行值右对齐，多行块左对齐。
+        textAlign: widget.multiline ? TextAlign.left : TextAlign.right,
+        textAlignVertical: TextAlignVertical.center,
+        keyboardType: widget.multiline
+            ? TextInputType.multiline
+            : widget.value is num
+            ? const TextInputType.numberWithOptions(decimal: true, signed: true)
+            : TextInputType.text,
+        textInputAction: widget.multiline
+            ? TextInputAction.newline
+            : TextInputAction.done,
+        style: TextStyle(fontSize: widget.fontSize, height: 1.1, color: colour),
+        cursorColor: theme.colorScheme.primary,
+        decoration: InputDecoration(
+          isCollapsed: true,
+          filled: false,
+          border: InputBorder.none,
+          enabledBorder: InputBorder.none,
+          focusedBorder: InputBorder.none,
+          contentPadding: widget.multiline
+              ? const EdgeInsets.fromLTRB(6, 4, 6, 4)
+              : const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+        ),
+        onSubmitted: widget.multiline ? null : (_) => _commit(),
+        // 点到别处 = 提交（与失焦同一条路；`onTapOutside` 让它不依赖平台差异）
+        onTapOutside: (_) => _commit(),
+      ),
+    );
+
+    if (widget.inline) {
+      // 贴合格子：圆角与画布上那一格一致（右侧圆角），描边用主色表明"正在编辑"。
+      return Container(
+        decoration: BoxDecoration(
+          color: widget.background,
+          borderRadius: BorderRadius.circular(3),
+          border: Border.all(
+            color: theme.colorScheme.primary.withValues(alpha: 0.9),
+            width: 1,
+          ),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: field,
+      );
+    }
+
+    // 浮层（只在缩放得很小、格子放不下输入框时出现）：仍然贴在这一格旁边。
     final border = AppSurfaces.raisedBorder(theme.colorScheme);
     return Material(
-      // 行内编辑弹层：浮在画布上的面，与卡片同一档（raised）；
-      // 不再用 elevation 4 撑层级，边界交给描边角色。
       elevation: 0,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(6),
         side: border == null ? BorderSide.none : BorderSide(color: border),
       ),
       color: AppSurfaces.raised(theme.colorScheme),
+      clipBehavior: Clip.antiAlias,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 6),
-        child: TextField(
-          key: const Key('blueprint-inline-widget-field'),
-          controller: _controller,
-          autofocus: true,
-          style: theme.textTheme.bodySmall,
-          decoration: InputDecoration(
-            labelText: widget.label,
-            isDense: true,
-            border: InputBorder.none,
-            suffixIcon: IconButton(
-              tooltip: '取消',
-              iconSize: 14,
-              visualDensity: VisualDensity.compact,
-              onPressed: widget.onCancel,
-              icon: const Icon(Icons.close),
-            ),
-          ),
-          onSubmitted: (text) =>
-              widget.onCommit(coerceWidgetValue(text, widget.value)),
-          // 点到别处 = **提交**（不是取消）：把刚打的字丢掉比"多改一次"更气人
-          onTapOutside: (_) => widget.onCommit(
-            coerceWidgetValue(_controller.text, widget.value),
-          ),
-        ),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        child: field,
       ),
     );
   }

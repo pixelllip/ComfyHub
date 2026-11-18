@@ -106,4 +106,7 @@ fn empty_url_is_reported_not_panicking() {
         .unwrap();
     let err = runtime.block_on(queue("   ")).unwrap_err();
     assert!(err.contains("没配置"), "{err}");
+    // 停止任务同样先挡"地址没配置"：不许拿一个空地址去拼 /interrupt
+    let err = runtime.block_on(interrupt("  ")).unwrap_err();
+    assert!(err.contains("没配置"), "{err}");
 }

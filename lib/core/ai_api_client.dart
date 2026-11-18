@@ -961,8 +961,16 @@ class AiApiClient {
     ),
   );
 
-  Future<void> cancelRun(String runId) async =>
-      _send('POST', '/api/ai/runs/$runId/cancel');
+  /// 取消一次 Run。
+  ///
+  /// [afterAction] = true 是**软取消**：当前这一轮（含正在执行的工具调用）跑完再收尾，
+  /// 已经生成的正文不会被截断。界面上的「立即推送排队的提问」用它；
+  /// 手机本机 harness 还不认这个参数，那边会退化成立即取消。
+  Future<void> cancelRun(String runId, {bool afterAction = false}) async =>
+      _send(
+        'POST',
+        '/api/ai/runs/$runId/cancel${afterAction ? '?mode=after_action' : ''}',
+      );
 
   /// ComfyUI 实时进度：队列状态与最近提交的任务。
   ///
@@ -971,6 +979,13 @@ class AiApiClient {
   Future<AiComfyJobs> comfyJobs() async => AiComfyJobs.fromJson(
     Map<String, dynamic>.from(await _get('/api/capture/jobs') as Map),
   );
+
+  /// 让 ComfyUI 停掉**正在执行**的那个任务（界面进度卡上的「停止」）。
+  ///
+  /// 走 `/api/capture/interrupt`，与进度查询同一个后端、同一套地址配置；
+  /// 队列里排着的任务不受影响。
+  Future<void> interruptComfy() async =>
+      _send('POST', '/api/capture/interrupt');
 
   /// 订阅统一事件流（SSE）。`after` 用于断线续传。
   Stream<AiRunEvent> runEvents(String runId, {int after = 0}) async* {

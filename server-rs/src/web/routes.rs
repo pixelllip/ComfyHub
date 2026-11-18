@@ -432,6 +432,11 @@ pub fn router(state: AppState) -> Router {
         // 捕获状态与实时进度（第 42 步）：真的去问一次 ComfyUI 的 /queue
         .route("/api/capture/status", get(capture_status))
         .route("/api/capture/jobs", get(capture_jobs))
+        // 停止正在执行的那个任务（界面进度卡上的「停止」）
+        .route(
+            "/api/capture/interrupt",
+            axum::routing::post(capture_interrupt),
+        )
         // 立刻同步一次 /history 并入库（第 43 步）：**这条路会写库**（建提示词 + 产物）
         .route("/api/capture/poll", axum::routing::post(capture_poll))
         // 推送式捕获（第 49 步）：ComfyUI 自定义节点 / e2e 脚本把一次已跑完的运行推过来
@@ -744,6 +749,13 @@ async fn capture_status(
 /// `GET /api/capture/jobs` —— 实时进度（AI 工作台右侧栏轮询它）。
 async fn capture_jobs(State(state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(crate::comfy::capture::jobs_json(&state).await?))
+}
+
+/// `POST /api/capture/interrupt` —— 让 ComfyUI 停掉正在执行的那个任务。
+async fn capture_interrupt(
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    Ok(Json(crate::comfy::capture::interrupt(&state).await?))
 }
 
 /// `POST /api/capture/poll` —— 立刻同步一次 `/history`（**会写库**：建提示词 + 产物入库）。
@@ -1376,8 +1388,22 @@ struct RunEventsQuery {
 async fn cancel_run(
     State(state): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
+    axum::extract::Query(query): axum::extract::Query<CancelQuery>,
 ) -> Result<Json<crate::ai::run_lifecycle::CancelResult>, ApiError> {
+    // `?mode=after_action` = 软取消：当前这一轮跑完再收尾（界面用来"立即推送排队的提问"）
+    if query.mode.as_deref() == Some("after_action") {
+        return Ok(Json(crate::ai::run_lifecycle::cancel_after_step(
+            &state, &id,
+        )?));
+    }
     Ok(Json(crate::ai::run_lifecycle::cancel(&state, &id)?))
+}
+
+/// `POST /api/ai/runs/{id}/cancel` 的查询参数（不传 = 立即取消）。
+#[derive(Debug, Default, serde::Deserialize)]
+struct CancelQuery {
+    #[serde(default)]
+    mode: Option<String>,
 }
 
 /// `POST /api/ai/tool-calls/{callId}/approve|deny` 的响应（Kotlin `ToolApprovalResult`）。

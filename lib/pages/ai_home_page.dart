@@ -2445,8 +2445,12 @@ class _ToolCallCardState extends State<_ToolCallCard> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final call = widget.call;
+    // 状态色是**语义色**，不跟主色走：主色随系统强调色变（A 档连表面一起染），
+    // 拿它画"已完成"会让同一件事在别人机器上是粉的、换台机器又是蓝的。
+    // 完成固定用 `AppColors.success`（由固定绿色种子派生，深浅两套各自取色阶），
+    // 失败 / 拒绝固定用 error 角色（M3 的 error 不从种子色派生，换强调色也不变）。
     final color = switch (call.status) {
-      AiToolCallStatus.ok => theme.colorScheme.primary,
+      AiToolCallStatus.ok => AppColors.ofTheme(theme).success,
       AiToolCallStatus.pendingApproval => theme.colorScheme.tertiary,
       AiToolCallStatus.failed ||
       AiToolCallStatus.denied => theme.colorScheme.error,
@@ -4416,6 +4420,8 @@ class _ComposerState extends State<_Composer> {
             // 卡片面板（角色卡 / 画风卡）：在输入框上方，和 `/` 菜单同一套位置。
             // 手机走底部弹层（见 `_openCards`），这里只剩电脑端的内嵌面板。
             if (_cardsOpen) _cardsPanel(theme),
+            // 排队中的提问：生成时提交的问题在这里按顺序等，可以逐条「立即推送」。
+            if (store.queuedMessages.isNotEmpty) _queuePanel(theme),
             // 排版：上一行整宽输入框，下一行 [附件] [模型选择] …… [发送]
             Shortcuts(
               // 回车 = 发送只在**电脑端**。手机软键盘的回车为 `TextInputAction.newline`，
@@ -5152,14 +5158,201 @@ class _ComposerState extends State<_Composer> {
     ];
   }
 
-  Widget _sendButton(AiWorkspaceStore store) => FilledButton.icon(
-    // 组字（拼音还没上屏）期间不给发：这时候发出去的是半截拼音，
-    // 而且"清空输入框"正好踩在 Windows 输入法回灌旧文本的触发点上。
-    onPressed: store.sending
-        ? () => store.stop()
-        : (store.canSend && !_wasComposing ? _submit : null),
-    icon: Icon(store.sending ? Icons.stop : Icons.send, size: 18),
-    label: Text(store.sending ? '停止' : '发送'),
+  /// 排队中的提问：一条一行，右侧「立即推送」/「移出队列」。
+  ///
+  /// 生成中提交的问题**不丢**、也不打断当前回答：它们按提交顺序排队，
+  /// 当前这一轮结束后自动一条条发出。点「立即推送」会把那一条挪到队首，
+  /// 并让当前这一轮在**动作边界**收尾（已经说完的话不截断）。
+  Widget _queuePanel(ThemeData theme) {
+    final store = widget.store;
+    final items = store.queuedMessages;
+    final railBorder = AppSurfaces.raisedBorder(theme.colorScheme);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Material(
+        color: AppSurfaces.raised(theme.colorScheme),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: railBorder == null
+              ? BorderSide.none
+              : BorderSide(color: railBorder),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(10, 6, 4, 4),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    Icons.playlist_add_check_circle_outlined,
+                    size: 16,
+                    color: theme.colorScheme.primary,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '排队 ${items.length} 条'
+                      '${store.sending ? '，当前这一轮结束后按顺序发送' : ''}',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    key: const Key('ai-queue-clear'),
+                    onPressed: store.clearQueue,
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      minimumSize: const Size(0, 28),
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    child: const Text('清空'),
+                  ),
+                ],
+              ),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 150),
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  padding: EdgeInsets.zero,
+                  itemCount: items.length,
+                  itemBuilder: (context, index) {
+                    final item = items[index];
+                    return Row(
+                      key: ValueKey('ai-queue-${item.id}'),
+                      children: [
+                        SizedBox(
+                          width: 18,
+                          child: Text(
+                            '${index + 1}',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: theme.colorScheme.outline,
+                            ),
+                          ),
+                        ),
+                        Expanded(
+                          child: Text(
+                            item.preview,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall,
+                          ),
+                        ),
+                        TextButton(
+                          key: Key('ai-queue-edit-${item.id}'),
+                          onPressed: () => _editQueued(item),
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            minimumSize: const Size(0, 28),
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          child: const Text('编辑'),
+                        ),
+                        TextButton(
+                          key: Key('ai-queue-push-${item.id}'),
+                          onPressed: () => store.pushQueuedNow(item.id),
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            minimumSize: const Size(0, 28),
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          child: const Text('立即推送'),
+                        ),
+                        IconButton(
+                          tooltip: '移出队列',
+                          iconSize: 16,
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => store.removeQueued(item.id),
+                          icon: const Icon(Icons.close),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 编辑一条还没发出去的排队提问：只改用户看得见的那段正文，
+  /// 卡片块 / 技能标记原样保留（它们也参与"模型看到什么"，不能在编辑里丢）。
+  Future<void> _editQueued(AiQueuedMessage item) async {
+    final edited = await showDialog<String>(
+      context: context,
+      builder: (_) => _EditQueuedDialog(initial: item.message.displayText),
+    );
+    if (edited == null || !mounted) return;
+    widget.store.editQueuedMessage(
+      item.id,
+      _queuedMessageWithText(item, edited),
+    );
+  }
+
+  /// 用编辑框里的正文重建一条排队提问，**保留原来的附件与卡片块**。
+  static OutgoingMessage _queuedMessageWithText(
+    AiQueuedMessage item,
+    String edited,
+  ) {
+    final original = item.message;
+    final blocks = original.mentions
+        .map((mention) => mention.modelText)
+        .whereType<String>()
+        .toList();
+    final skillOnly =
+        blocks.isEmpty && original.mentions.any((m) => m.kind == 'skill');
+    if (blocks.isEmpty && !skillOnly) {
+      // 纯文本消息：输入框里是什么就是什么，不 trim（保留换行与首尾缩进）
+      return OutgoingMessage(text: edited, displayText: edited);
+    }
+    final display = edited.trim();
+    final text = blocks.isEmpty
+        ? display
+        : (display.isEmpty
+              ? blocks.join('\n\n')
+              : '${blocks.join('\n\n')}\n\n$display');
+    return OutgoingMessage(
+      text: text,
+      displayText: display,
+      mentions: original.mentions,
+    );
+  }
+
+  Widget _sendButton(AiWorkspaceStore store) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      // 生成中也保留「停止」：它与「发送」是两件事，以前合并成一个按钮，
+      // 于是"边生成边把新问题排上队"根本没有入口。
+      if (store.sending) ...[
+        OutlinedButton.icon(
+          key: const Key('ai-composer-stop'),
+          onPressed: store.running ? () => store.stop() : null,
+          icon: const Icon(Icons.stop, size: 18),
+          label: const Text('停止'),
+        ),
+        const SizedBox(width: 8),
+      ],
+      Tooltip(
+        message: store.sending ? '正在生成：按发送会把这条提问排进队列，等这一轮结束再发' : '发送这条提问',
+        child: FilledButton.icon(
+          // 组字（拼音还没上屏）期间不给发：这时候发出去的是半截拼音，
+          // 而且"清空输入框"正好踩在 Windows 输入法回灌旧文本的触发点上。
+          onPressed: (store.canSend && !_wasComposing) ? _submit : null,
+          icon: Icon(store.sending ? Icons.playlist_add : Icons.send, size: 18),
+          label: Text(store.sending ? '排队发送' : '发送'),
+        ),
+      ),
+    ],
   );
 
   void _submit() {
@@ -6139,6 +6332,13 @@ class _ComfyProgress extends StatelessWidget {
                       color: theme.colorScheme.outline,
                     ),
                   ),
+                // 停掉 ComfyUI 里正在执行的那个任务：以前只能切回 ComfyUI，
+                // 在它自己的队列面板里点「中断」。
+                // 判据是"**真的有东西在跑**"：只有排队任务时点停止没有意义。
+                if (jobs.queueRunning > 0 || active.isNotEmpty) ...[
+                  const SizedBox(width: 6),
+                  _stopButton(context, store),
+                ],
               ],
             ),
             const SizedBox(height: 6),
@@ -6198,10 +6398,47 @@ class _ComfyProgress extends StatelessWidget {
       ),
     );
   }
+
+  /// 「停止」：让 ComfyUI 停掉正在执行的那个任务，并把结果如实说出来。
+  Widget _stopButton(BuildContext context, AiWorkspaceStore store) {
+    final theme = Theme.of(context);
+    return TextButton.icon(
+      key: const Key('comfy-stop-button'),
+      onPressed: store.comfyInterrupting
+          ? null
+          : () async {
+              final result = await store.interruptComfyJob();
+              if (!context.mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(result.message),
+                  duration: const Duration(milliseconds: 3200),
+                  behavior: SnackBarBehavior.floating,
+                ),
+              );
+            },
+      style: TextButton.styleFrom(
+        visualDensity: VisualDensity.compact,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        minimumSize: const Size(0, 30),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      icon: store.comfyInterrupting
+          ? const SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : const Icon(Icons.stop_circle_outlined, size: 17),
+      label: Text(
+        store.comfyInterrupting ? '正在停止' : '停止',
+        style: theme.textTheme.labelSmall,
+      ),
+    );
+  }
 }
 
 /// 右侧栏卡片的统一外观。
-///
 /// 刻意**手写**而不是直接 `Card`：Skills 那一块要罩住"标题 + 懒构建的条目列表"，
 /// 只能用 `DecoratedSliver`（它只吃 `Decoration`，给不了 `Card`）。
 /// 两处共用这一个函数，就不会出现"只有实时进度有卡片"或者几张卡长得不一样。
@@ -6360,6 +6597,36 @@ class _PendingApprovalsState extends State<_PendingApprovals> {
   String? _message;
   bool _failed = false;
 
+  /// 成功回执停留多久（用户 2026-11-18："已经批准的请求，相关显示应该立即或者
+  /// 显示 2 到 3 秒自动消失"）。
+  ///
+  /// 那一行本身**点完就摘掉**（`AiPendingApproval` 从此不在列表里）；这句
+  /// "已批准…"只是回执，没有必要一直挂着 —— 挂着还会在下一条新待办排上来时
+  /// 冒充成"这一条也批过了"。失败原因则不设时限：它解释的是"为什么没批成"，
+  /// 人还没看到就消失等于没说。
+  static const _messageLinger = Duration(milliseconds: 2500);
+
+  Timer? _messageTimer;
+
+  @override
+  void dispose() {
+    _messageTimer?.cancel();
+    super.dispose();
+  }
+
+  /// 换一条回执并（成功时）安排它自己消失。
+  void _showMessage(String message, {required bool failed}) {
+    _messageTimer?.cancel();
+    _messageTimer = null;
+    _message = message;
+    _failed = failed;
+    if (failed) return;
+    _messageTimer = Timer(_messageLinger, () {
+      if (!mounted) return;
+      setState(() => _message = null);
+    });
+  }
+
   /// 参数按后端给的原文显示（**不解析、不猜**），压成一行免得把窄栏撑开。
   static String _oneLineArgs(String raw) =>
       raw.replaceAll(RegExp(r'\s+'), ' ').trim();
@@ -6432,7 +6699,8 @@ class _PendingApprovalsState extends State<_PendingApprovals> {
                 style: theme.textTheme.labelSmall?.copyWith(
                   color: _failed
                       ? theme.colorScheme.error
-                      : theme.colorScheme.primary,
+                      // 回执与工具卡同一条：成功固定用语义绿，不跟强调色走
+                      : AppColors.ofTheme(theme).success,
                 ),
               ),
             ),
@@ -6497,6 +6765,7 @@ class _PendingApprovalsState extends State<_PendingApprovals> {
     setState(() {
       _busyCallId = a.callId;
       _message = null;
+      _failed = false;
     });
     final result = await widget.store.resolvePendingApproval(
       a.callId,
@@ -6505,8 +6774,7 @@ class _PendingApprovalsState extends State<_PendingApprovals> {
     if (!mounted) return;
     setState(() {
       _busyCallId = null;
-      _failed = !result.accepted;
-      _message = result.message;
+      _showMessage(result.message, failed: !result.accepted);
     });
   }
 }
@@ -6864,6 +7132,65 @@ class _PendingApprovalBannerState extends State<_PendingApprovalBanner> {
     return AiPendingBanner(
       approvals: store.pendingOverview.approvals,
       onOpen: (a) => unawaited(store.openConversation(a.conversationId)),
+    );
+  }
+}
+
+/// 编辑一条排队提问的弹窗。
+///
+/// 单独做成 StatefulWidget 只为让 `TextEditingController` 跟着**弹窗自己**销毁：
+/// 在 `showDialog` 返回后立刻 dispose，退场动画里那个 TextField 还会读它 ——
+/// 运行期是 "A TextEditingController was used after being disposed"，
+/// 而在用例里这一条会污染同一文件后面所有气泡测试。
+class _EditQueuedDialog extends StatefulWidget {
+  final String initial;
+
+  const _EditQueuedDialog({required this.initial});
+
+  @override
+  State<_EditQueuedDialog> createState() => _EditQueuedDialogState();
+}
+
+class _EditQueuedDialogState extends State<_EditQueuedDialog> {
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.initial,
+  );
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('编辑排队的问题'),
+      content: SizedBox(
+        width: 560,
+        child: TextField(
+          key: const Key('ai-queue-edit-field'),
+          controller: _controller,
+          autofocus: true,
+          minLines: 4,
+          maxLines: 10,
+          keyboardType: TextInputType.multiline,
+          decoration: const InputDecoration(
+            hintText: '改完点保存，这条仍排在原来的位置。',
+            border: OutlineInputBorder(),
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(_controller.text),
+          child: const Text('保存'),
+        ),
+      ],
     );
   }
 }

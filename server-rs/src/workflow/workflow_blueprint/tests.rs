@@ -497,3 +497,58 @@ fn 报告文本与_json都带上了错误条数() {
     assert!(text.contains("接线体检"));
     assert!(blueprint.summary().is_some());
 }
+
+#[test]
+fn 下拉框参数把候选值一起交给界面() {
+    // 界面要把"选项"画成下拉框：候选值只能从 `/object_info` 的声明里来。
+    // 两种写法都认：老格式 `[["a","b"], {}]` 与新格式 `["COMBO", {"options": [...]}]`。
+    let raw = json!({
+        "version": 0.4,
+        "nodes": [
+            {"id": 1, "type": "ComboNode", "pos": [0, 0], "size": [240, 100], "mode": 0,
+             "inputs": [
+                 {"name": "sampler", "type": "COMBO", "link": null, "widget": {"name": "sampler"}},
+                 {"name": "mode", "type": "COMBO", "link": null, "widget": {"name": "mode"}},
+                 {"name": "steps", "type": "INT", "link": null, "widget": {"name": "steps"}}
+             ],
+             "outputs": [],
+             "widgets_values": ["euler", "on", 20]}
+        ],
+        "links": []
+    });
+    let info = json!({
+        "ComboNode": {
+            "input": {"required": {
+                "sampler": [["euler", "dpmpp_2m", "ddim"], {}],
+                "mode": ["COMBO", {"options": ["on", "off"]}],
+                "steps": ["INT", {"default": 20}]
+            }},
+            "output": [],
+            "output_name": [],
+            "output_node": false
+        }
+    });
+    let blueprint = build(&raw, info.as_object());
+    let json = blueprint.to_json();
+    let widgets = json["nodes"][0]["widgets"].as_array().unwrap();
+    assert_eq!(
+        widgets[0]["options"],
+        json!(["euler", "dpmpp_2m", "ddim"]),
+        "老格式的候选值要带出来"
+    );
+    assert_eq!(
+        widgets[1]["options"],
+        json!(["on", "off"]),
+        "新格式 COMBO 的候选值要带出来"
+    );
+    assert_eq!(
+        widgets[2]["options"],
+        json!([]),
+        "普通数字参数不是选项，候选值为空"
+    );
+
+    // 拿不到 `/object_info` 时**不猜**：候选值为空，界面按文本框处理。
+    let offline = build(&raw, None);
+    let offline_json = offline.to_json();
+    assert_eq!(offline_json["nodes"][0]["widgets"][0]["options"], json!([]));
+}

@@ -34,7 +34,7 @@ class _FakeSource implements RunEventSource {
   );
 
   @override
-  Future<void> cancelRun(String runId) async {}
+  Future<void> cancelRun(String runId, {bool afterAction = false}) async {}
 
   @override
   Future<bool> answerToolApproval(String callId, bool approved) async => true;

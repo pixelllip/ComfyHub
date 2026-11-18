@@ -62,6 +62,11 @@ const CHECKPOINT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(
 pub struct Executor {
     running: Mutex<HashSet<String>>,
     cancelled: Mutex<HashSet<String>>,
+    /// **软取消**：当前这一轮跑完（含正在执行的工具调用）就收尾，不掐断流。
+    ///
+    /// 界面上的「立即推送排队的问题」用它：用户要的是"这一轮到此为止、马上回答
+    /// 下一条"，而不是把已经说了一半的话就地截断。判据点是主循环顶部的安全点。
+    soft_cancelled: Mutex<HashSet<String>>,
     /// 每个 Run 一条取消广播。用 `watch` 而不是 `Notify`：后建的接收者也要能读到
     /// "已经取消了"这个事实 —— 否则"立旗标"与"开始等"之间那一瞬就是永久挂起。
     wake: Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>,
@@ -72,6 +77,7 @@ impl Default for Executor {
         Self {
             running: Mutex::new(HashSet::new()),
             cancelled: Mutex::new(HashSet::new()),
+            soft_cancelled: Mutex::new(HashSet::new()),
             wake: Mutex::new(HashMap::new()),
         }
     }
@@ -100,6 +106,10 @@ impl Executor {
             .unwrap_or_else(|e| e.into_inner())
             .remove(run_id);
         self.cancelled
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(run_id);
+        self.soft_cancelled
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(run_id);
@@ -134,6 +144,34 @@ impl Executor {
 
     pub fn is_cancelled(&self, run_id: &str) -> bool {
         self.cancelled
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(run_id)
+    }
+
+    /// 立**软取消**旗标：当前这一轮（含正在跑的工具调用）结束后收尾。
+    ///
+    /// 与 [`Executor::request_cancel`] 的区别只有一条：**不**叫醒上游网络等待，
+    /// 也不参与 `stream_chat` 的逐字中断 —— 已经生成的内容照常说完。
+    /// 返回 false 表示这次 Run 不在这台进程里跑。
+    pub fn request_cancel_after_step(&self, run_id: &str) -> bool {
+        let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        if !running.contains(run_id) {
+            return false;
+        }
+        // 硬取消已经立过了：它的收尾点就是它自己，不必再加一条软旗标。
+        if self.is_cancelled(run_id) {
+            return false;
+        }
+        self.soft_cancelled
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(run_id.to_string());
+        true
+    }
+
+    pub fn is_cancelled_after_step(&self, run_id: &str) -> bool {
+        self.soft_cancelled
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .contains(run_id)
@@ -527,7 +565,9 @@ async fn run_once(
     let cancel_watch = state.executor.cancel_watch(run_id);
 
     loop {
-        if state.executor.is_cancelled(run_id) {
+        // **安全点**：上一轮的正文已经说完、它要求的工具调用也跑完了，这里才是
+        // "结束标记发回"的位置。硬取消（截断流）与软取消（跑完这一轮）都在这里收尾。
+        if state.executor.is_cancelled(run_id) || state.executor.is_cancelled_after_step(run_id) {
             return finish_cancelled(
                 state,
                 run_id,
@@ -2379,6 +2419,11 @@ fn tool_calls_of(parts: &[AiMessagePartDto]) -> Vec<crate::provider::protocol::T
 /// `POST /api/ai/runs/{id}/cancel` 的执行器那一半。
 pub fn cancel(state: &AppState, run_id: &str) -> bool {
     state.executor.request_cancel(run_id)
+}
+
+/// 同一条取消的**软**版本：当前这一轮跑完再收尾（不截断已经生成的正文）。
+pub fn cancel_after_step(state: &AppState, run_id: &str) -> bool {
+    state.executor.request_cancel_after_step(run_id)
 }
 
 #[cfg(test)]

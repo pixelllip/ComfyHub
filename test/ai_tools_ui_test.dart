@@ -24,6 +24,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:viewer/core/ai_api_client.dart';
 import 'package:viewer/core/api_client.dart';
 import 'package:viewer/core/settings_store.dart';
+import 'package:viewer/core/theme.dart';
 import 'package:viewer/models/ai_models.dart';
 import 'package:viewer/pages/ai_home_page.dart';
 import 'package:viewer/pages/ai_provider_settings_page.dart';
@@ -874,6 +875,12 @@ void main() {
     expect(find.text('先读一下 a.md'), findsOneWidget);
     expect(find.textContaining('读取文件 · read_file'), findsOneWidget);
     expect(find.text('已完成'), findsOneWidget);
+    // 状态色是**语义色**：完成固定用 `AppColors.success`（绿），不是主色 ——
+    // 主色跟着系统强调色走，用它画"已完成"会让同一件事在不同机器上换颜色。
+    final toolTheme = Theme.of(tester.element(find.text('已完成')));
+    final okChip = tester.widget<Text>(find.text('已完成'));
+    expect(okChip.style?.color, AppColors.ofTheme(toolTheme).success);
+    expect(okChip.style?.color, isNot(toolTheme.colorScheme.primary));
     expect(find.text('42 ms'), findsOneWidget);
     // 结果预览默认折叠
     expect(find.textContaining('# 标题'), findsNothing);
@@ -945,6 +952,12 @@ void main() {
       find.text('INVALID_ARGUMENT'),
       findsOneWidget,
       reason: '错误码要如实放在说明里',
+    );
+    // 失败固定用 error 角色（不从种子色派生），换强调色也不会变成别的颜色
+    final failTheme = Theme.of(tester.element(find.text('失败')));
+    expect(
+      tester.widget<Text>(find.text('失败')).style?.color,
+      failTheme.colorScheme.error,
     );
   });
 
@@ -1406,6 +1419,48 @@ void main() {
     );
     expect(bar.value, isNull);
     expect(find.textContaining('0%'), findsNothing);
+  });
+
+  // 用户："允许我在我们软件直接中断当前在运行的 comfy 任务，在生成进度卡片里给一个停止按钮。"
+  testWidgets('(e4-停止) 实时进度卡上的「停止」真的打到 ComfyUI 中断接口', (tester) async {
+    tester.view.physicalSize = const Size(1400, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final rec = _Recorder();
+    await tester.pumpWidget(
+      await _homePage(
+        rec,
+        comfyJobs: {
+          'queueRunning': 1,
+          'queuePending': 0,
+          'comfyReachable': true,
+          'runningLabel': '雨夜霓虹',
+          'submissions': [
+            {
+              'promptId': 'p-1',
+              'title': '赛博朋克少女',
+              'status': 'running',
+              'elapsedMs': 12000,
+              'mediaIds': <Object>[],
+            },
+          ],
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final button = find.byKey(const Key('comfy-stop-button'));
+    expect(button, findsOneWidget, reason: '有任务在跑时卡片上要有停止按钮');
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+
+    expect(
+      rec.calls,
+      contains('POST /api/capture/interrupt'),
+      reason: '停止必须是后端转发给 ComfyUI 的真动作，不能只改界面状态',
+    );
+    expect(find.text('已让 ComfyUI 停止当前任务。'), findsOneWidget);
   });
 
   // 现象（截图）：右侧栏「实时进度」中名称、当前步骤均只有一行，
@@ -2142,7 +2197,7 @@ void main() {
     );
   });
 
-  testWidgets('(i) 正在生成中按回车：不吃掉输入框里的字，也不会再偷偷发一次', (tester) async {
+  testWidgets('(i) 正在生成中按回车：排进队列，不丢字也不再偷偷发一次', (tester) async {
     tester.view.physicalSize = const Size(1200, 1000);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -2160,8 +2215,7 @@ void main() {
     final runsAfterFirst = rec.calls.where((c) => c.endsWith('/runs')).length;
     expect(runsAfterFirst, 1);
 
-    // 生成中又打了一句、又按了回车：以前这一下会**先清空再拒绝**，
-    // 输入文字被静默丢弃，只能手动复制上一条重发。
+    // 生成中又打了一句、又按了回车：现在不再拒绝，而是**排进队列**
     await tester.enterText(find.byType(TextField).first, '生成中打的第二句');
     await tester.pump();
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
@@ -2169,19 +2223,64 @@ void main() {
 
     expect(
       tester.widget<TextField>(find.byType(TextField).first).controller?.text,
-      '生成中打的第二句',
-      reason: '被拒时一个字节都不能动：这是用户刚打的字',
+      isEmpty,
+      reason: '已经排进队列，输入框要清空（这条消息不会丢）',
     );
-    expect(
-      find.textContaining('正在生成中'),
-      findsOneWidget,
-      reason: '要如实说明为什么没发出去',
-    );
+    expect(find.textContaining('排队 1 条'), findsOneWidget);
+    expect(find.text('生成中打的第二句'), findsOneWidget, reason: '队列里要看得到原文');
     expect(
       rec.calls.where((c) => c.endsWith('/runs')).length,
       runsAfterFirst,
-      reason: '不能再发一次：重复消息就是这么来的',
+      reason: '当前这一轮还没结束，不能同时开第二轮 Run',
     );
+
+    // 排队中的正文可以就地改（改完仍排原位）
+    await tester.tap(find.text('编辑'));
+    await tester.pumpAndSettle();
+    final editField = find.byKey(const Key('ai-queue-edit-field'));
+    expect(editField, findsOneWidget);
+    await tester.enterText(editField, '改过的第二句');
+    await tester.tap(find.widgetWithText(FilledButton, '保存'));
+    await tester.pumpAndSettle();
+    expect(find.text('改过的第二句'), findsOneWidget);
+    expect(find.text('生成中打的第二句'), findsNothing);
+
+    // 「立即推送」：这一条挪到队首，并请求当前这一轮在动作边界收尾。
+    await tester.tap(find.text('立即推送'));
+    await tester.pump();
+    expect(
+      find.textContaining('当前这一轮结束就回答'),
+      findsOneWidget,
+      reason: '要说清楚"什么时候开始回答这条"',
+    );
+  });
+
+  testWidgets('(i2) 手机宽度下排队卡片不溢出，编辑 / 立即推送都在', (tester) async {
+    // 384 逻辑像素 = 真机 1080 / 2.8125。溢出不靠断言：Flutter 自己会抛。
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 2.8125;
+    addTearDown(tester.view.reset);
+
+    final rec = _Recorder();
+    await tester.pumpWidget(
+      await _homePage(rec, hangRuns: true, platform: TargetPlatform.android),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField).first, '第一句');
+    await tester.tap(find.text('发送'));
+    await tester.pump();
+
+    await tester.enterText(
+      find.byType(TextField).first,
+      '生成中排队的第二句，内容长一点，看看窄屏会不会把按钮挤出去。',
+    );
+    await tester.tap(find.text('排队发送'));
+    await tester.pump();
+
+    expect(find.textContaining('排队 1 条'), findsOneWidget);
+    expect(find.text('编辑'), findsOneWidget);
+    expect(find.text('立即推送'), findsOneWidget);
   });
 
   testWidgets('(j) 输入法组字期间（composing）回车不发送、也不清空输入框', (tester) async {
