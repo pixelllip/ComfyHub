@@ -15,7 +15,28 @@ class _ModelPicker extends StatelessWidget {
   /// 文字密度（见 [`_ComposerLabel`]）：`icon` 档才把模型名收进 tooltip。
   final _ComposerLabel density;
 
-  const _ModelPicker({required this.store, this.density = _ComposerLabel.full});
+  /// 全称档要不要画能力徽标。
+  ///
+  /// 输入区底行位置不够时先去掉这两枚徽标（能力清单在 tooltip 里一条不少），
+  /// 换来"自动允许（无需批准）"这类**限定词**不被压掉（见 [AiHomePage._composerLabelFor]）。
+  final bool showBadges;
+
+  const _ModelPicker({
+    required this.store,
+    this.density = _ComposerLabel.full,
+    this.showBadges = true,
+  });
+
+  /// 模型名的宽度上限。
+  ///
+  /// 输入区底行那四枚控件是 `Wrap` 的子项：每个子项拿到的是**整行宽**的松约束，
+  /// 所以 `Flexible` 里的名字在"放得下"时按**原始宽度**排，压不住 ——
+  /// 一个 `…-preview-2026-01` 级别的长名字照样能把整排撑到折行。
+  /// 所以这里给它一个硬上限（超出省略号），底行也才排得下一行。
+  ///
+  /// 240 是按默认窗口量的：1440 宽时操作组 675~806、全称档内容 711（含两枚徽标），
+  /// 常见的「DeepSeek V4.1 Flash 1017」这类名字约 150~240，不会真的被截。
+  static const double maxNameWidth = 240;
 
   @override
   Widget build(BuildContext context) {
@@ -52,9 +73,10 @@ class _ModelPicker extends StatelessWidget {
             if (density != _ComposerLabel.icon) ...[
               const SizedBox(width: 6),
               // 模型名可能很长（内置目录里就有 "…-preview-2026-01" 这种）：
-              // 输入区底部这一行还要塞下附件 / 权限 / 思考强度 / token 汇总 / 发送，
+              // 输入区底部这一行还要塞下附件 / 权限 / 思考强度 / 发送，
               // 所以这里**必须**能压缩，不能把整行撑溢出。
-              Flexible(
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: maxNameWidth),
                 child: Text(
                   name,
                   style: theme.textTheme.labelMedium,
@@ -62,9 +84,9 @@ class _ModelPicker extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
-              // 能力徽标只在**全称**档给：短标签档的空间要留给模型名本身
-              // （模型名比"文本/图片"两个小徽标更关键）。
-              if (density == _ComposerLabel.full) ...[
+              // 能力徽标只在**全称**档给、而且位置够时才给：短标签档的空间要留给
+              // 模型名本身（模型名比"文本/图片"两个小徽标更关键）。
+              if (density == _ComposerLabel.full && showBadges) ...[
                 const SizedBox(width: 6),
                 for (final m in model?.modalities ?? const <AiModality>[])
                   Padding(
@@ -83,9 +105,8 @@ class _ModelPicker extends StatelessWidget {
         ),
       ),
     );
-    // 全称档名字与徽标都在按钮上，不用 tooltip（空 message 会画出空气泡）
-    if (density == _ComposerLabel.full) return button;
-    // 另外两档补一句 Provider —— 换过 Provider 之后光看模型名认不出它是谁家的
+    // 名字有上限，任何一档都可能被截断 —— 所以三档都挂 tooltip：
+    // 一是万一截了要能看全文，二是换过 Provider 之后光看模型名认不出它来自哪家。
     final provider = store.selectedProvider?.displayName;
     return Tooltip(
       message:

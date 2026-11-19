@@ -413,7 +413,7 @@ CREATE TABLE _outbox (
 | 冷启动 | 只在 Windows 初始化 `media_kit`；Android 不再因为缺 `libmpv.so` 在 `runApp` 前黑屏 | `lib/main.dart`、`test/mobile_startup_guard_test.dart` |
 | 长任务保活 | 本机 Run 起前台服务（`dataSync`）+ 常驻通知 + partial wakelock + 屏幕常亮；跑完/取消/失败都收掉 | `RunForegroundService.kt`、`HarnessBridge.kt`、`MainActivity.kt` |
 | 通知权限 | 第一次真正要跑 Run / 发消息时才问（不在冷启动弹），设置「偏好」里打开回复通知时也会问；拒绝不影响 Run | `MainActivity.requestNotificationPermissionIfNeeded()`、`ReplyNotificationBridge.kt` |
-| AI 回复通知 | 答完 / 失败各发一条系统通知（标题 = 对话名，摘要 = 回复第一句或失败原因），**只在软件不在前台时发**；设置「偏好 → 通知」可整体关闭；与前台服务的"正在生成"通知分开 | `AiWorkspaceStore`、`lib/core/app_presence.dart`、`lib/core/system_notifications.dart`、`ReplyNotificationBridge.kt`、`windows/runner/notification_channel.cpp` |
+| AI 回复通知 | 答完 / 失败各发一条系统通知（标题 = 对话名，摘要 = 回复第一句或失败原因），**只在软件不在前台时发**；设置「偏好 → 通知」可整体关闭；与前台服务的"正在生成"通知分开 | `AiWorkspaceStore`、`lib/core/app_presence.dart`、`lib/core/system_notifications.dart`、`ReplyNotificationBridge.kt`、`local_notifier` + `windows/runner/window_channel.cpp` |
 | 附件（本地 Run） | 图片**真的内联**进上游请求；当前用户消息尾部带 `name=id` 清单，模型能把 id 传给 `comfy_queue_submit` | `HarnessRunner.inlineAttachments()`、`RunRequest.attachments` |
 | 附件上传（手机 → 桌面） | multipart **带配对令牌**（`X-ComfyHub-Token`）；不带的请求在局域网上一律 403，选图会永远退成 `local-…`（2026-11-16 真机） | `AiApiClient._uploadHeaders`、`AiWorkspaceStore._promoteLocalAttachments` |
 | 提问（本机 Run） | 与桌面同一套写法：`questions[]`（最多 5 题、一张卡分页）/ 单问 `question`；选项可带图；一题一条**嵌套** `user.question`；没答 / 跳过按"他没回答"**成功放行**；点「跳过」走本机闸门（不是桌面 HTTP）；Run 停止 / 收尾会收掉还挂着的提问 | `AskUserQuestionTool`、`MobileAskGate`、`HarnessBridge.skipQuestion` |

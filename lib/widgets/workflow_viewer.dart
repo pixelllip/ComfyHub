@@ -40,6 +40,8 @@ Future<void> showWorkflowDialog(
   required Future<String?> Function() load,
   BlueprintDiagnose? blueprint,
   BlueprintSave? saveBlueprint,
+  bool readOnly = false,
+  String? readOnlyReason,
 }) {
   // 在打开弹窗时就抓住调用方的 ScaffoldMessenger：弹窗自身的 context 不一定
   // 落在某个 Scaffold 之下，用调用方的那个才能把 SnackBar 稳定地弹出来。
@@ -52,6 +54,8 @@ Future<void> showWorkflowDialog(
       messenger: messenger,
       blueprint: blueprint,
       saveBlueprint: saveBlueprint,
+      readOnly: readOnly,
+      readOnlyReason: readOnlyReason,
     ),
   );
 }
@@ -68,6 +72,9 @@ class WorkflowButton extends StatelessWidget {
   /// 把改过的工作流存成文件（不传就没有「保存」）
   final BlueprintSave? saveBlueprint;
 
+  /// 绑定到画廊产物的工作流：蓝图只读（没有「保存」，参数不能改）。
+  final bool readOnly;
+
   const WorkflowButton({
     super.key,
     this.label = '查看工作流',
@@ -75,6 +82,7 @@ class WorkflowButton extends StatelessWidget {
     required this.load,
     this.blueprint,
     this.saveBlueprint,
+    this.readOnly = false,
   });
 
   @override
@@ -85,10 +93,27 @@ class WorkflowButton extends StatelessWidget {
         title: title,
         load: load,
         blueprint: blueprint,
-        saveBlueprint: saveBlueprint,
+        saveBlueprint: readOnly ? null : saveBlueprint,
+        readOnly: readOnly,
       ),
       icon: const Icon(Icons.account_tree_outlined, size: 16),
-      label: Text(label),
+      label: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(label),
+          if (readOnly) ...[
+            const SizedBox(width: 4),
+            Tooltip(
+              message: '已绑定画廊产物：只能看，不能改参数',
+              child: Icon(
+                Icons.lock_outline,
+                size: 14,
+                color: Theme.of(context).colorScheme.tertiary,
+              ),
+            ),
+          ],
+        ],
+      ),
       style: TextButton.styleFrom(
         visualDensity: VisualDensity.compact,
         padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -105,6 +130,8 @@ class _WorkflowDialog extends StatefulWidget {
   final ScaffoldMessengerState? messenger;
   final BlueprintDiagnose? blueprint;
   final BlueprintSave? saveBlueprint;
+  final bool readOnly;
+  final String? readOnlyReason;
 
   const _WorkflowDialog({
     required this.title,
@@ -112,6 +139,8 @@ class _WorkflowDialog extends StatefulWidget {
     this.messenger,
     this.blueprint,
     this.saveBlueprint,
+    this.readOnly = false,
+    this.readOnlyReason,
   });
 
   @override
@@ -226,7 +255,9 @@ class _WorkflowDialogState extends State<_WorkflowDialog> {
       title: widget.title,
       raw: raw,
       diagnose: diagnose,
-      save: widget.saveBlueprint,
+      save: widget.readOnly ? null : widget.saveBlueprint,
+      readOnly: widget.readOnly,
+      readOnlyReason: widget.readOnlyReason,
     );
   }
 
@@ -248,6 +279,21 @@ class _WorkflowDialogState extends State<_WorkflowDialog> {
               overflow: TextOverflow.ellipsis,
             ),
           ),
+          if (widget.readOnly)
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: Tooltip(
+                message: widget.readOnlyReason ?? '这份工作流已绑定画廊产物：只能看，不能改。',
+                child: Chip(
+                  avatar: const Icon(Icons.lock_outline, size: 14),
+                  label: const Text('只读快照'),
+                  labelStyle: theme.textTheme.labelSmall,
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  side: BorderSide(color: theme.colorScheme.outlineVariant),
+                ),
+              ),
+            ),
           // 「看蓝图」与「复制」放标题栏，正文区就能整块留给工作流
           if (_raw != null && widget.blueprint != null)
             TextButton.icon(

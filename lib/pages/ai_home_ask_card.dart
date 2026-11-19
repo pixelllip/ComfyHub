@@ -1493,7 +1493,11 @@ class _AskComposerState extends State<_AskComposer> {
                 onClose: store.clearNotice,
               ),
             if (store.error != null)
-              _Banner(text: store.error!, icon: Icons.error_outline),
+              _Banner(
+                text: store.error!,
+                icon: Icons.error_outline,
+                onClose: store.clearError,
+              ),
             // 卡片高度**由内容决定**（不给它设上限）：里面的选项区自己有 240 上限、
             // 内部滚动，"自己输入答案"那行始终排在它下面、永远看得见。
             // 试过给整张卡设"可用高度的 60%"再让选项区 Flexible —— 矮窗口下那张卡会缩到

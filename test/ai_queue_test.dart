@@ -211,4 +211,37 @@ void main() {
     await _waitFor(() => !store.sending && store.queuedMessages.isEmpty);
     expect(source.started, ['第一句', '第三句', '第二句']);
   });
+
+  test('立即推送一长段提示词：输入区上方的提示只取一小段摘要（用户 bug）', () async {
+    final source = _QueueSource()..gate = Completer<void>();
+    final store = _store(source);
+    // 真实场景：排队的那条是整段生图提示词（几百上千字）。
+    final longPrompt = 'a character reference sheet for one single character — '
+        'full-length front view on the left, profile in the middle, back view on '
+        'the right, identical outfit and lighting, clean 2.5D anime illustration '
+        'with crisp unbroken contour lines and soft frontal key light. '
+        '${'更多描述文字 ' * 40}';
+
+    final first = store.send('第一句');
+    await _waitFor(() => store.sending && source.started.length == 1);
+    await store.sendMessage(OutgoingMessage.plain(longPrompt));
+
+    await store.pushQueuedNow(store.queuedMessages.single.id);
+    expect(store.notice, startsWith('当前这一轮结束就回答：'));
+    expect(
+      store.notice!.runes.length,
+      lessThan(80),
+      reason: '横幅是一句话，不能把整段提示词搬进来（会把输入区顶掉大半屏）',
+    );
+    expect(store.notice, endsWith('…'), reason: '被截断时要有省略号');
+    expect(
+      store.queuedMessages.single.preview.runes.length,
+      greaterThan(200),
+      reason: '队列里的完整正文一个字都不能少',
+    );
+
+    source.gate!.complete();
+    await first;
+    await _waitFor(() => !store.sending && store.queuedMessages.isEmpty);
+  });
 }

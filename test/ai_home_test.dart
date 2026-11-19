@@ -5,6 +5,7 @@
 //   - 模型能力徽标（文本/图片/视频/音频/文档/工具）按目录声明显示，不猜；
 //   - 附件准入不通过时给出**具体原因**，并且发送按钮不可用（阻断而非"先发再说"）。
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart'
@@ -70,6 +71,8 @@ MockClient _fakeBackend({
   List<Map<String, dynamic>>? styleCards,
   // 常规预设列表（`@` 面板第三页签）
   List<Map<String, dynamic>> presets = const [],
+  // 让 `POST /runs` 永远不返回：把界面钉在"正在生成中"（底行多一枚「停止」）
+  bool hangRuns = false,
 }) {
   var runCount = 0;
   return MockClient((request) async {
@@ -134,6 +137,9 @@ MockClient _fakeBackend({
       lastRunBody = jsonDecode(request.body) as Map<String, dynamic>;
       lastRunBodies.add(lastRunBody!);
       runCount++;
+      // 让这一轮**永远不返回**：把界面钉在"正在生成中"（底行会多出「停止」，
+      // 见「默认启动分辨率」那条 —— 判据不看这枚按钮就会折行）。
+      if (hangRuns) return Completer<http.Response>().future;
       // 真后端在发消息时会 `UPDATE ai_conversations SET updated_at = …` 并把 message_count 顶上去
       // （见 AiConversationRepo.appendMessage）；这里也照做，否则用例结尾那次"对齐一次列表"
       // 会把界面刚写上的"刚刚"打回 fixture 里的旧时间。
@@ -242,9 +248,13 @@ MockClient _fakeBackend({
       // 权限档的真源：界面据此决定按钮显示的档位
       body = {'permissionMode': permissionMode};
     } else if (path == '/api/ai/preflight') {
+      // 准入结论跟着**模型声明**走：没声明图片输入才会被阻断。
+      // （真后端还会看"这一轮到底有没有图片附件"，假后端只有模型信息，
+      //  所以按声明算 —— 声明了多模态的用例要能真的发出去。）
+      final blocksImage = !modalities.contains('image');
       body = {
-        'allowed': false,
-        'blockers': ['模型 纯文本模型 未声明支持图片输入'],
+        'allowed': !blocksImage,
+        'blockers': blocksImage ? ['模型 $modelName 未声明支持图片输入'] : <String>[],
       };
     } else if (path.startsWith('/api/capture')) {
       body = {
@@ -287,6 +297,7 @@ Future<Widget> buildAiHomePage({
   String permissionMode = AiToolPolicy.modeAsk,
   List<Map<String, dynamic>>? styleCards,
   List<Map<String, dynamic>> presets = const [],
+  bool hangRuns = false,
 }) async {
   SharedPreferences.setMockInitialValues({});
   final settings = SettingsStore();
@@ -307,6 +318,7 @@ Future<Widget> buildAiHomePage({
         permissionMode: permissionMode,
         styleCards: styleCards,
         presets: presets,
+        hangRuns: hangRuns,
       ),
     ),
   );
@@ -928,12 +940,18 @@ void main() {
       reason: '第一枚操作控件（添加附件）必须贴在输入区左边缘，不能整排靠右',
     );
     expect(find.byTooltip('不支持思考。该模型未声明推理能力，请到「设置 → AI 模型」声明。'), findsWidgets);
-    // 窄屏不显示 token 用量
+    // token 汇总不再和操作控件抢底行：它落在输入区**最底部单独一行**，
+    // 右边缘与输入区对齐（2026-11-19 用户定稿）。
+    final usage = find.textContaining('本对话 ↑');
+    expect(usage, findsOneWidget, reason: '窄屏也看得到本对话用量');
+    final usageRect = tester.getRect(usage);
     expect(
-      find.textContaining('本对话 ↑'),
-      findsNothing,
-      reason: '窄屏下 token 汇总让位给操作控件',
+      usageRect.top,
+      greaterThan(send.bottom),
+      reason: '汇总在底行（发送）下面，是单独一行',
     );
+    expect(usageRect.right, closeTo(input.right, 1), reason: '汇总贴右，和输入区右边缘对齐');
+    expect(tester.takeException(), isNull, reason: '汇总那一行也不许溢出');
   });
 
   // 「最小窗口宽度」那一档也要能看：320 是产品约定的下限（`windows/runner/win32_window.cpp`
@@ -1025,8 +1043,12 @@ void main() {
       reason: '操作控件在左、发送在右（和宽屏的次序一致）',
     );
 
-    // 窄屏不显示 token 用量（它让位给操作控件），但宽屏下必须还在
-    expect(find.textContaining('本对话 ↑'), findsNothing);
+    // 窄屏也看得到 token 用量：它在**底行下面单独一行**，不和操作控件抢位置
+    // （2026-11-19 用户定稿）。这里只要求它存在且不溢出。
+    final usage320 = find.textContaining('本对话 ↑');
+    expect(usage320, findsOneWidget);
+    expect(tester.getRect(usage320).top, greaterThan(send.bottom));
+    expect(tester.takeException(), isNull);
   });
 
   // ★ 三档文字密度：判据是**窗口宽度**，不是平台。
@@ -1118,6 +1140,125 @@ void main() {
       lessThan(8),
       reason: '宽窗口下发送按钮仍和操作组同一行',
     );
+  });
+
+  // ★ 默认启动分辨率（`windows\runner\main.cpp` 的 `Win32Window::Size(1440, 920)`）。
+  //
+  // 用户截图（2026-11-19）：生成中底行显示成两行 ——「+ / 权限档」一行，
+  // 「模型 / 思考强度」一行。真因是密度判据拿**整行宽度**（900）去比门限，
+  // 而操作组实际拿到的只有 675：右侧「停止 + 排队发送」占掉的 225 被算成了
+  // 可用宽度，于是"全称"照给，四枚一排就是排不下。
+  //
+  // 这条用例按默认分辨率 + 最宽的那种内容（权限档全称、长模型名 + 两枚徽标、
+  // 生成中多一枚「停止」）钉住"底行始终是一行"。
+  testWidgets('默认启动分辨率 1440×920：生成中底行仍是一行', (tester) async {
+    tester.view.physicalSize = const Size(1440, 920);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      await buildAiHomePage(
+        modelName: 'DeepSeek V4.1 Flash 1017',
+        modalities: const ['text', 'image'],
+        permissionMode: AiToolPolicy.modeFull,
+        // 与用户截图一致：思考强度可切、当前「默认」
+        reasoning: true,
+        thinkingEfforts: const {
+          'low': 'low',
+          'medium': 'medium',
+          'high': 'high',
+        },
+        hangRuns: true,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 四枚操作控件 + 发送各自的矩形
+    Rect rectOf(Finder f) => tester.getRect(f);
+    final attach = find.byTooltip('添加附件 / 插入卡片或预设（@）');
+    final perm = find.byWidgetPredicate(
+      (w) => w is Tooltip && (w.message ?? '').startsWith('当前是'),
+    );
+    final model = find.byWidgetPredicate(
+      (w) => w is Tooltip && (w.message ?? '').startsWith('当前模型是'),
+    );
+    final effort = find.byWidgetPredicate(
+      (w) => w is Tooltip && (w.message ?? '').startsWith('思考强度'),
+    );
+
+    // 生成前：放得下全称（操作组 806，全称 + 两枚徽标 711）
+    expect(
+      find.text(AiToolPolicy.modeFullLabel),
+      findsOneWidget,
+      reason: '默认分辨率不生成时给全称',
+    );
+    final inActions = find.byKey(const Key('ai-composer-actions'));
+    expect(
+      find.descendant(of: inActions, matching: find.text('文本')),
+      findsOneWidget,
+      reason: '位置够的时候两枚能力徽标都在',
+    );
+    for (final f in [perm, model, effort]) {
+      expect(
+        (rectOf(f).center.dy - rectOf(attach).center.dy).abs(),
+        lessThan(8),
+        reason: '不生成时四枚控件已经排在一行',
+      );
+    }
+
+    // 生成中：多出「停止」，操作组只剩 675 —— 让位的是两枚徽标，
+    // 「自动允许（无需批准）」这句限定词必须留住（丢了就看不出档位范围）。
+    await tester.enterText(find.byType(TextField).first, '你好');
+    await tester.pump();
+    await tester.tap(find.widgetWithText(FilledButton, '发送'));
+    await tester.pump();
+    expect(
+      find.widgetWithText(OutlinedButton, '停止'),
+      findsOneWidget,
+      reason: '这一轮还没结束，要能停下',
+    );
+
+    final send = find.widgetWithText(FilledButton, '排队发送');
+    for (final entry in {
+      '权限档': perm,
+      '模型选择': model,
+      '思考强度': effort,
+      '排队发送': send,
+    }.entries) {
+      expect(
+        (rectOf(entry.value).center.dy - rectOf(attach).center.dy).abs(),
+        lessThan(8),
+        reason: '${entry.key} 必须和「+」排在同一行（默认分辨率下不许折行）',
+      );
+    }
+    expect(
+      find.text(AiToolPolicy.modeFullLabel),
+      findsOneWidget,
+      reason: '生成中仍给全称：先让徽标，不让限定词',
+    );
+    expect(
+      find.descendant(of: inActions, matching: find.text('文本')),
+      findsNothing,
+      reason: '徽标给文字让位',
+    );
+    // 让位不等于丢信息：能力清单还在 tooltip 里
+    expect(
+      tester.widget<Tooltip>(model).message,
+      contains('文本 / 图片'),
+      reason: '能力一个都不许丢，只是换到 tooltip',
+    );
+    expect(
+      find.descendant(
+        of: inActions,
+        matching: find.text('DeepSeek V4.1 Flash 1017'),
+      ),
+      findsOneWidget,
+      reason: '模型名必须还留在底行上（右侧状态栏里那处不算）',
+    );
+    // 发送始终贴右（这一排的右边界就是输入框的右边界）
+    final input = tester.getRect(find.byType(TextField).first);
+    expect(rectOf(send).right, closeTo(input.right, 1));
+    expect(tester.takeException(), isNull, reason: '默认分辨率下不许 overflow');
   });
 
   testWidgets('冷启动落在新建的聊天记录上，而不是重新打开上次那条', (tester) async {
@@ -1241,8 +1382,16 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // 打开模型选择器
-    await tester.tap(find.text('纯文本模型').first);
+    // 打开模型选择器。
+    // ⚠ 入口按 tooltip 找，不按模型名找：600 宽下底行退成**图标档**
+    // （操作组只有 482 宽，短标签档内容 531 排不进），按钮上根本没有名字文字。
+    // 三档都挂着同一个 tooltip（名字有宽度上限，截断了要能看全文），所以这条
+    // 用例在任何宽度下都点得到。
+    await tester.tap(
+      find.byWidgetPredicate(
+        (w) => w is Tooltip && (w.message ?? '').startsWith('当前模型是'),
+      ),
+    );
     await tester.pumpAndSettle();
     expect(find.textContaining('文本 / 图片'), findsWidgets);
   });
@@ -1451,7 +1600,7 @@ void main() {
     expect(store.usageSummary.requests, 1);
   });
 
-  testWidgets('输入区底行：token 汇总不被挤没，发送按钮永远贴右（用户 bug）', (tester) async {
+  testWidgets('输入区：token 汇总在底行下面单独一行、贴右；发送按钮永远贴右（用户 bug）', (tester) async {
     // 1440 宽：中栏 = 1440 - 240(会话列表) - 260(右栏) - 2 = 938，
     // 模型名长 + 能力徽标多的时候底行会被挤紧，正好复现"汇总被省略 / 按钮不贴右"。
     tester.view.physicalSize = const Size(1440, 900);
@@ -1480,16 +1629,14 @@ void main() {
     expect(usage, findsOneWidget);
 
     // ① 汇总没被挤掉：它的渲染宽度 == 自己的固有宽度。
-    //    被省略号截断时宽度会被压到上限（220），这条就会红。
     final para = tester.renderObject<RenderParagraph>(usage);
     expect(
       para.size.width,
       greaterThanOrEqualTo(para.getMaxIntrinsicWidth(double.infinity) - 1),
-      reason: 'token 汇总不该被别的控件挤到省略',
+      reason: 'token 汇总不该被挤到省略',
     );
 
-    // ② 发送按钮贴在输入区内容的最右边：以前汇总一旦用不满自己那份 flex，
-    //    多出来的空白就落在按钮右边，按钮于是不贴右。
+    // ② 发送按钮贴在输入区内容的最右边。
     final send = tester.getRect(
       find.ancestor(of: find.text('发送'), matching: find.byType(FilledButton)),
     );
@@ -1497,12 +1644,17 @@ void main() {
     expect(
       send.right,
       closeTo(input.right, 1),
-      reason: '发送按钮必须贴右（不能被顶出去、也不该缩在中间）',
+      reason: '发送按钮必须贴右（不能被汇总顶出去、也不该缩在中间）',
     );
-    // 按钮右边不该再有空白：贴右的另一种写法是"右边还剩一截"
-    expect(send.right, greaterThanOrEqualTo(input.right - 1));
-    // 汇总排在按钮左边（中间只隔 12px），不是被甩到别处
-    expect(send.left, greaterThan(para.localToGlobal(Offset.zero).dx));
+    // ③ 汇总在**底行下面**、单独一行，并且贴着输入区右边
+    //    （2026-11-19 用户定稿：统计不进底行）。
+    final usageRect = tester.getRect(usage);
+    expect(
+      usageRect.top,
+      greaterThan(send.bottom),
+      reason: 'token 汇总在输入区最底部单独一行，不在底行里',
+    );
+    expect(usageRect.right, closeTo(input.right, 1), reason: '汇总贴右（和输入区右边缘对齐）');
   });
 
   testWidgets('输入区底行：窗口宽裕时发送按钮右边也不留空白（用户 bug）', (tester) async {
@@ -1550,9 +1702,25 @@ void main() {
     await tester.tap(find.text('发送'));
     await tester.pumpAndSettle();
 
-    // 第一次失败：错误可见 + 有重试入口
+    // 第一次失败：原因在**气泡里**、与「重试」同一行（不再挂到输入框上方）
+    final failedBubble = find.byKey(const ValueKey('ai-bubble-a1'));
+    expect(
+      find.descendant(of: failedBubble, matching: find.textContaining('生成失败：')),
+      findsOneWidget,
+      reason: '失败原因要画在失败的那条气泡里',
+    );
     expect(find.textContaining('上游限流'), findsOneWidget);
-    expect(find.text('重试'), findsOneWidget);
+    expect(
+      find.textContaining('[RATE_LIMIT]'),
+      findsOneWidget,
+      reason: '错误码也要带上',
+    );
+    expect(
+      find.descendant(of: failedBubble, matching: find.text('重试')),
+      findsOneWidget,
+      reason: '「重试」与原因放在同一个气泡里',
+    );
+    expect(store.error, isNull, reason: '回复失败的原因不再写进 store.error（那是输入框上方那条横幅）');
     expect(lastRunBodies.length, 1);
     expect(
       lastRunBodies.first.containsKey('retryOfRunId'),

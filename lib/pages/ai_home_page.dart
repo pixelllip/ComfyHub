@@ -34,6 +34,7 @@ import '../widgets/context_menu.dart' show ContextMenuScope;
 import '../widgets/markdown_view.dart';
 import '../widgets/nsfw_blur.dart';
 import '../widgets/submit_result_card.dart';
+import '../widgets/workflow_blueprint_page.dart';
 import '../widgets/workflow_picker.dart';
 import '../widgets/workflow_viewer.dart';
 import '../widgets/zoomable_image_view.dart';
@@ -76,6 +77,76 @@ String attachmentDisplayName(String raw, {required bool hasPreview}) {
     return hasPreview ? '图片附件' : '附件';
   }
   return name;
+}
+
+/// 一张 `.json` 附件 → 工作流蓝图（发送前可编辑 / 发送后只读）。
+///
+/// 两处入口共用这一条：
+///  * 输入区附件托盘：点一下直接进蓝图**编辑**（与 `@` 卡片点开详情同一个直觉）；
+///  * 消息气泡：点开的是**发送时那份文件的只读快照**（历史不能改）。
+///
+/// 不是工作流的普通 JSON 退回文本预览 —— 不假装每份 `.json` 都能画成节点图。
+Future<void> openAttachmentWorkflow(
+  BuildContext context,
+  AiWorkspaceStore store, {
+  required String? attachmentId,
+  required String name,
+  required String? fileUrl,
+  bool readOnly = false,
+  String? readOnlyReason,
+}) async {
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  if (attachmentId == null || attachmentId.isEmpty) {
+    messenger?.showSnackBar(
+      const SnackBar(content: Text('这个附件还没上传完，暂时打不开它的内容。')),
+    );
+    return;
+  }
+  final String raw;
+  try {
+    raw = await store.readAttachmentText(attachmentId);
+  } catch (e) {
+    messenger?.showSnackBar(SnackBar(content: Text('打不开这个附件，$e')));
+    return;
+  }
+  if (!context.mounted) return;
+
+  Object? decoded;
+  try {
+    decoded = jsonDecode(raw);
+  } catch (_) {
+    decoded = null;
+  }
+  final isWorkflow =
+      (decoded is Map && decoded['nodes'] is List) ||
+      (decoded != null && looksLikeApiGraph(decoded));
+  if (!isWorkflow) {
+    if (fileUrl == null) {
+      messenger?.showSnackBar(const SnackBar(content: Text('这个附件没有可预览的地址。')));
+      return;
+    }
+    await showAttachmentPreview(
+      context,
+      url: fileUrl,
+      name: name,
+      attachmentId: attachmentId,
+      modality: 'text',
+      headers: attachmentPreviewHeaders(),
+    );
+    return;
+  }
+
+  await showWorkflowBlueprint(
+    context,
+    title: readOnly ? '$name（只读）' : name,
+    raw: raw,
+    diagnose: store.workflowBlueprint,
+    save: readOnly
+        ? null
+        : (raw, fileName) => store.saveWorkflow(raw: raw, name: fileName),
+    readOnly: readOnly,
+    readOnlyReason: readOnlyReason,
+  );
 }
 
 /// 「从设定图生成角色卡」的固定起手流程。
@@ -822,10 +893,13 @@ class _Thread extends StatelessWidget {
   /// 不会自己编一份新的。
   Future<void> _pickWorkflow(BuildContext context) async {
     final store = context.read<AiWorkspaceStore>();
-    // 选择器**只做选择**：不提供蓝图入口。
+    // 选择器里有「看蓝图」：已绑定画廊产物的那份只读（在 picker 里判）。
     final file = await showWorkflowPicker(
       context,
       loadList: store.listWorkflowFiles,
+      readRaw: store.readWorkflowFile,
+      diagnose: store.workflowBlueprint,
+      save: (raw, name) => store.saveWorkflow(raw: raw, name: name),
     );
     if (file == null || !context.mounted) return;
     final existing = input.text.trimRight();
@@ -1587,6 +1661,7 @@ class _MessageBubbleSlotState extends State<_MessageBubbleSlot> {
   String? _cachedStreamingId;
   String? _cachedPermission;
   bool? _cachedSuperseded;
+  String? _cachedFailure;
 
   @override
   Widget build(BuildContext context) {
@@ -1602,6 +1677,12 @@ class _MessageBubbleSlotState extends State<_MessageBubbleSlot> {
     // 权限档同样纳入闸门：**生成过程中切换档位**需立即反映到气泡中，
     // 它不在 `message` 实例里、也不是 `liveRevision`，漏掉就会"切了但字没变"。
     final permission = generating ? store.permissionMode : '';
+    // 失败原因（内存里刚收到的那份 / 库里挂上来的）也要进闸门：它不改变消息实例，
+    // 只看实例会让"事件到了但气泡没更新"。
+    final failure = widget.message.isUser
+        ? null
+        : store.replyFailureOf(widget.message);
+    final failureKey = failure?.display ?? '';
     final unchanged =
         _cached != null &&
         identical(_cachedMessage, widget.message) &&
@@ -1609,7 +1690,8 @@ class _MessageBubbleSlotState extends State<_MessageBubbleSlot> {
         _cachedLive == live &&
         _cachedStreamingId == streamingId &&
         _cachedPermission == permission &&
-        _cachedSuperseded == widget.superseded;
+        _cachedSuperseded == widget.superseded &&
+        _cachedFailure == failureKey;
     if (unchanged) return _cached!;
 
     final message = widget.message;
@@ -1619,6 +1701,7 @@ class _MessageBubbleSlotState extends State<_MessageBubbleSlot> {
     _cachedStreamingId = streamingId;
     _cachedPermission = permission;
     _cachedSuperseded = widget.superseded;
+    _cachedFailure = failureKey;
     aiChatBubbleBuilds++;
     _cached = RepaintBoundary(
       child: _MessageBubble(
@@ -1632,6 +1715,8 @@ class _MessageBubbleSlotState extends State<_MessageBubbleSlot> {
         // 本轮权限档：**实时**读取 store，显示在正在生成的气泡中。
         // 只在流式期间给值 —— 历史气泡上挂"现在的档位"是错的（后端没按轮存过权限档）。
         permissionLabel: generating ? store.permissionLabel : '',
+        // 这一轮失败的原因（与「重试」同一行画在气泡里）
+        failure: failure,
         // 该回复使用的模型
         modelLabel: message.isUser ? '' : store.modelLabelOf(message.modelId),
         onRetry: store.retry,
@@ -1710,6 +1795,12 @@ class _MessageBubble extends StatelessWidget {
   /// 请求消息不需要该字段（显示的是"谁问的"，不是"谁答的"）。
   final String modelLabel;
 
+  /// 这一轮**为什么失败**（只有失败 / 中断的回复才有）。
+  ///
+  /// 画在气泡里、与「重试」按钮同一行：原因与被重试的对象在同一处，
+  /// 不需要抬头去输入框上方找一条关不掉的横幅（2026-11-18 用户要求）。
+  final AiReplyFailure? failure;
+
   final Future<void> Function(String assistantMessageId) onRetry;
 
   /// 这条消息的有序工具调用（M4）。
@@ -1774,6 +1865,7 @@ class _MessageBubble extends StatelessWidget {
     this.generating = false,
     this.permissionLabel = '',
     this.modelLabel = '',
+    this.failure,
     required this.onRetry,
     this.toolCalls = const [],
     this.superseded = false,
@@ -2191,6 +2283,7 @@ class _MessageBubble extends StatelessWidget {
                         name: part.text ?? part.attachmentId ?? '附件',
                         thumbUrl: thumbUrlOf(part.attachmentId),
                         fileUrl: fileUrlOf(part.attachmentId),
+                        store: store,
                       ),
                     ),
                 // 上面两条路**都没产出内容**时才退回整段正文（老数据 / 只有纯文本），
@@ -2299,29 +2392,13 @@ class _MessageBubble extends StatelessWidget {
                       color: theme.colorScheme.outline,
                     ),
                   ),
+                // 失败：**原因与「重试」在同一行**（都在气泡里）。
+                // 以前原因写在 store.error 上、画成输入框上方一条关不掉的横幅，
+                // 而气泡里只有一句"（生成失败）"—— 看原因和点重试要来回找（2026-11-18）。
                 if (m.status == 'failed')
-                  Text(
-                    '（生成失败）',
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: theme.colorScheme.error,
-                    ),
-                  ),
-                if (canRetry)
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: TextButton.icon(
-                      onPressed: () => onRetry(m.id),
-                      icon: const Icon(Icons.refresh, size: 16),
-                      label: const Text('重试'),
-                      style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        // M3 的最小触控高度是 48；聊天里的次要按钮压到 44，
-                        // 既不再出现"28~32 高、点不准"的小按钮，也不把气泡撑得太胖。
-                        minimumSize: const Size(0, 44),
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      ),
-                    ),
-                  ),
+                  _failureRow(theme, canRetry: canRetry)
+                else if (canRetry)
+                  Align(alignment: Alignment.centerLeft, child: _retryButton()),
                 // 元信息（模型 / 思考 / token）在气泡**外面**渲染 —— 见下面 `_metaRow`。
               ],
             ),
@@ -2336,6 +2413,47 @@ class _MessageBubble extends StatelessWidget {
       ],
     );
   }
+
+  /// 失败那一行：**原因 + 「重试」同一行**（都在气泡里）。
+  ///
+  /// 以前原因写在 `store.error` 上、画成输入框上方一条**关不掉**的横幅，
+  /// 气泡里只剩一句"（生成失败）" —— 要看清原因、再点重试得眼睛来回跑。
+  /// 现在原因跟在失败气泡本体后面，按钮紧挨着它；原因再长也只占这一行的左半边。
+  Widget _failureRow(ThemeData theme, {required bool canRetry}) {
+    final reason = (failure?.display ?? '').trim();
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Row(
+        children: [
+          Icon(Icons.error_outline, size: 15, color: theme.colorScheme.error),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              reason.isEmpty ? '生成失败：这一轮没有上报原因。' : '生成失败：$reason',
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: theme.colorScheme.error,
+              ),
+            ),
+          ),
+          if (canRetry) ...[const SizedBox(width: 4), _retryButton()],
+        ],
+      ),
+    );
+  }
+
+  /// 「重试」：新建一个 Run，用 `retryOfRunId` 关联回这一条（AIH-024）。
+  Widget _retryButton() => TextButton.icon(
+    onPressed: () => onRetry(message.id),
+    icon: const Icon(Icons.refresh, size: 16),
+    label: const Text('重试'),
+    style: TextButton.styleFrom(
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      // M3 的最小触控高度是 48；聊天里的次要按钮压到 44，
+      // 既不再出现"28~32 高、点不准"的小按钮，也不把气泡撑得太胖。
+      minimumSize: const Size(0, 44),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    ),
+  );
 
   /// 元信息行：模型 + 思考强度 + token 用量。
   ///
@@ -2919,6 +3037,8 @@ class _ProducedMediaCard extends StatelessWidget {
       title: '本次生成的工作流（提示词 #${promptIds.first}）',
       load: () => store.promptWorkflow(promptIds.first),
       blueprint: store.workflowBlueprint,
+      // 这次生成的产物就在画廊里 → 工作流是历史，蓝图只读。
+      readOnly: true,
       saveBlueprint: (raw, name) => store.saveWorkflow(raw: raw, name: name),
     );
   }
@@ -4319,13 +4439,21 @@ class _ComposerState extends State<_Composer> {
                 onClose: store.clearNotice,
               ),
             if (store.error != null)
-              _Banner(text: store.error!, icon: Icons.error_outline),
+              _Banner(
+                text: store.error!,
+                icon: Icons.error_outline,
+                // 操作类错误（启动 / 停止失败…）没有对应气泡，给一个关闭按钮：
+                // 不许一条错误一直挂在输入框上方直到下次发送才消失。
+                onClose: store.clearError,
+              ),
             if (blockers.isNotEmpty)
               _Banner(
                 text:
                     '附件未通过准入，发送会被阻断。\n${blockers.map((b) => '· $b').join('\n')}',
                 icon: Icons.block,
                 error: true,
+                // 每一条都要用户自己处理，不能省略。
+                maxLines: null,
               ),
             if (store.attachments.isNotEmpty || store.uploadingAttachments)
               Padding(
@@ -4343,6 +4471,18 @@ class _ComposerState extends State<_Composer> {
                         fileUrl: store.fileUrlFor(store.attachments[i].id),
                         blockers: store.preflight?.blockersAt(i) ?? const [],
                         onRemove: () => store.removeAttachmentAt(i),
+                        // 工作流 JSON：像卡片一样点开就能进蓝图编辑。
+                        onOpenWorkflow: store.attachments[i].isJson
+                            ? () => openAttachmentWorkflow(
+                                context,
+                                widget.store,
+                                attachmentId: store.attachments[i].id,
+                                name: store.attachments[i].name,
+                                fileUrl: store.fileUrlFor(
+                                  store.attachments[i].id,
+                                ),
+                              )
+                            : null,
                       ),
                     if (store.uploadingAttachments)
                       const SizedBox(
@@ -4497,7 +4637,7 @@ class _ComposerState extends State<_Composer> {
             const SizedBox(height: 8),
             // 底行排版约束：
             //   · **一行放不下时折行**，不使用横向滚动；
-            //   · **操作控件靠左；发送（宽屏另含 token 汇总）靠右**。
+            //   · **操作控件靠左，发送靠右**；token 汇总**不在这排**（见下方 footer）。
             //
             //   ① token 汇总被挤没 + 发送按钮不贴右（2026-09-20）：汇总当时是 loose 的
             //      `Flexible`，用不满的那截空白落在**按钮右边**，按钮就不贴右；它和
@@ -4516,77 +4656,116 @@ class _ComposerState extends State<_Composer> {
             //      整排一起靠右，"附件"左侧留出大片空白。→ 窄屏同样拆为 `Row`：
             //      左侧 `Expanded`（start 对齐）、右侧发送，见下方分支注释。
             //
-            // 宽屏右侧那两件（token 汇总 + 发送）走同一个 `Wrap`（end 对齐 = 整体贴右，
-            // 换行后最后一行也贴右）。
-            LayoutBuilder(
-              builder: (context, constraints) {
-                // 三档（按钮过小时难以点击，且不显示关键信息；
-                // 特定宽度下控件变为两行排列）：
-                //
-                //   ① ≥ [_fullLabelWidth]：控件带**全称**（"自动允许（无需批准）"、模型名 + 能力徽标）
-                //   ② [_shortLabelWidth] ~ [_fullLabelWidth]：控件带**短标签**
-                //      （"自动"/"询问"、"默认"/"高"）+ 模型名 —— 关键信息都还在，只是压掉了长文案
-                //   ③ < [_shortLabelWidth]：控件退成**图标按钮**（信息进 tooltip，一个都不丢）
-                //
-                // 为什么以前会难看：老版只有"全称 / 图标"两档，而四枚控件的**固有宽度差一个
-                // 数量级**（44 / 187 / 296 / 70），于是中等宽度下 `Wrap` 一折就是
-                // **两行 + 每行右边一大片空白 + 权限档孤零零挂一行**。
-                // 短标签把四枚压到 ~300px 以内，一档就能和发送挤在一排 —— 折行那件事不发生。
-                //
-                // ⚠ 折行仍然保留（`FilterChipRow` 是 `Wrap`）：那是**最后一道保险**，
-                // 不是主要排版手段；真折了也不会被裁掉任何控件。
-                final density = constraints.maxWidth >= _fullLabelWidth
-                    ? _ComposerLabel.full
-                    : constraints.maxWidth >= _shortLabelWidth
-                    ? _ComposerLabel.short
-                    : _ComposerLabel.icon;
-                // token 汇总属于**纯展示项**，宽度不足时优先隐藏，
-                // 但不应在中等宽度就消失，因此单独设置门限。
-                final showSummary = constraints.maxWidth >= _summaryWidth;
-                return Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    // 操作组自己折行（宽裕时只占一行，不会把右边的汇总 / 发送顶出去）
-                    Expanded(
-                      child: FilterChipRow(
+            //   ⑤ token 汇总挪到输入区最底部（2026-11-19 用户定稿）：它夹在"操作控件"和
+            //      "发送"中间时，既像操作项、又把按钮往左挤；统计是**纯展示信息**，
+            //      放在这一块的最底部单独一行（见 [\_composerFooterSummary]）。
+            //
+            // 三档文字密度（按钮过小时难以点击，且不显示关键信息）：
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                // 操作组自己折行（宽裕时只占一行，不会把右边的发送顶出去）
+                Expanded(
+                  // ⚠ `LayoutBuilder` 必须放在 `Expanded` **里面**：它量到的才是
+                  // 操作组真正能用的那一截宽度。以前包在整行外面，量到的是
+                  // 整行（右侧「停止 / 发送」也算进来了），于是判据比实际宽 90~190：
+                  // 1440 默认窗口整行 900 判成"放得下全称"，实际只剩 675，
+                  // 「+ / 权限档 / 模型 / 思考强度」当场折成两行（2026-11-19 用户截图，
+                  // 生成中那枚「停止」就是压垮它的最后一枚）。
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      //   ① ≥ [_fullLabelWidth]：控件带**全称**（"自动允许（无需批准）"、
+                      //      模型名 + 能力徽标 —— 徽标还要够宽才画，见下）
+                      //   ② [_shortLabelWidth] ~ [_fullLabelWidth]：控件带**短标签**
+                      //      （"自动"/"询问"、"默认"/"高"）+ 模型名 —— 关键信息都还在，只是压掉了长文案
+                      //   ③ < [_shortLabelWidth]：控件退成**图标按钮**（信息进 tooltip，一个都不丢）
+                      //
+                      // 为什么以前会难看：老版只有"全称 / 图标"两档，而四枚控件的**固有宽度差一个
+                      // 数量级**（44 / 187 / 296 / 70），于是中等宽度下 `Wrap` 一折就是
+                      // **两行 + 每行右边一大片空白 + 权限档孤零零挂一行**。
+                      // 短标签把四枚压到 ~530px 以内，一档就能和发送挤在一排 —— 折行那件事不发生。
+                      //
+                      // ⚠ 折行仍然保留（`FilterChipRow` 是 `Wrap`）：那是**最后一道保险**，
+                      // 不是主要排版手段；真折了也不会被裁掉任何控件。
+                      //
+                      // 徽标数取**当前模型声明的**：全称档每枚徽标占 40，
+                      // 位置不够时先让徽标（能力清单在 tooltip 里一条不少），
+                      // 保住"自动允许（无需批准）"这种**文字**（见 [_composerLabelFor]）。
+                      final available = constraints.maxWidth;
+                      final badges =
+                          store.selectedModel?.modalities.length ?? 0;
+                      final density = _composerLabelFor(available);
+                      return FilterChipRow(
                         key: const Key('ai-composer-actions'),
                         alignment: WrapAlignment.start,
                         // 四枚按钮的间距**只由这一个值决定**（各按钮自己不再带
                         // 左右 padding，见 `_PermissionPicker` 与 "+" 的注释）。
                         spacing: 6,
                         runSpacing: 6,
-                        children: _composerActions(density),
-                      ),
-                    ),
-                    if (showSummary) ..._composerSummary(store, theme),
-                    _sendButton(store),
-                  ],
-                );
-              },
+                        children: _composerActions(
+                          density,
+                          showBadges:
+                              available >=
+                              _fullLabelWidth + _badgeWidth * badges,
+                        ),
+                      );
+                    },
+                  ),
+                ),
+                _sendButton(store),
+              ],
             ),
+            // 本对话的 token 汇总：输入区**最底部**单独一行、贴右（见上面 ⑤）。
+            ..._composerFooterSummary(store, theme),
           ],
         ),
       ),
     );
   }
 
-  /// 换成"短标签"档的门限（**操作组自己的可用宽度**，不是窗口宽度）。
+  /// 按**操作组自己的可用宽度**（[Expanded] 扣掉右侧「停止 / 发送」之后的那一截）
+  /// 选三档文字密度。
   ///
-  /// 实测（本机探针，2026-10-11）：1200 窗口 → 操作组可用 **674**；960 → 595；1600 → 1074。
-  /// 全称档四枚的固有宽度约 44 + 190 + 300 + 80 ≈ 614 再加组内间距 ≈ 690 ——
-  /// 所以 **720** 是"放得下全称"的下界：674（1200 窗口）放不下，正好该收成短标签；
-  /// 1074（1600 窗口）放得下。
+  /// 实测（1440×920 默认窗口，`flutter test` 的 Ahem 字体：每个字符 1em 宽，
+  /// 对中文和西文都是**上界**，真实字体只会更窄；模型名取
+  /// 「DeepSeek V4.1 Flash 1017」、权限档「自动允许（无需批准）」）：
   ///
-  /// ⚠ 门限要跟着**实测**走：以前凭印象写 780，结果 1600 窗口被误判（好在 1074 > 780
-  /// 侥幸没红），而 1200 窗口那些用例的断言全对不上 —— 判据错一点，
-  /// 表现就是"某个宽度下界面突然换了个样子"，而单测只看一个宽度时抓不到。
-  static const double _fullLabelWidth = 720;
+  /// | 状态 | 整行 | 操作组可用 | 四枚内容 |
+  /// | --- | --- | --- | --- |
+  /// | 不生成 | 900 | **806** | 全称 + 两枚徽标 **711** |
+  /// | 生成中（多一枚「停止」） | 900 | **675** | 全称、不要徽标 **633** |
+  ///
+  /// 全称档的构成：附件 44 + 间距 18 + 权限档 189 + 模型本体 310 + 思考强度 70
+  /// + 每枚能力徽标 39；短标签档把权限档压到 93、模型名压到 240 封顶、去掉徽标 —— 共 531。
+  ///
+  /// 门槛的顺序是**先保文字、再让徽标**：
+  ///   · ≥ 645（全称内容 633 + 余量）→ 全称；
+  ///   · 徽标另算：≥ 645 + 40 × 枚数 才画（一枚 39 宽，五枚就比两枚多 117）。
+  ///     位置不够时先去掉这两枚徽标 —— 它们只是"能力缩写"，tooltip 里一直有全称，
+  ///     而"自动允许（无需批准）"这种**限定词**丢了就看不出档位的范围。
+  ///
+  /// ⚠ 折行只留作最后一道保险（窗口小到连图标档都放不下），不是排版手段。
+  /// ⚠ 判据必须是**操作组的宽度**：拿整行宽度比，右侧两枚按钮占的地方会被当成
+  /// 可用空间 —— 1440 默认窗口整行 900 判成"放得下全称"，实际只有 675，
+  /// 生成中当场折成两行（2026-11-19 用户截图）。
+  /// ⚠ 阈值要跟着**实测**走：以前凭印象写 780，1200 窗口那些断言全对不上 ——
+  /// 判据错一点，表现就是"某个宽度下界面突然换了个样子"，而单测只看一个宽度时抓不到。
+  static _ComposerLabel _composerLabelFor(double available) {
+    if (available >= _fullLabelWidth) return _ComposerLabel.full;
+    if (available >= _shortLabelWidth) return _ComposerLabel.short;
+    return _ComposerLabel.icon;
+  }
 
-  /// 换成"纯图标"档的门限：短标签档四枚约 300 + 发送 94 + 间距 ≈ 410。
-  static const double _shortLabelWidth = 440;
+  /// 全称档的门限（**操作组自己的可用宽度**）：全称文字内容 633，取 645（+12 余量）。
+  /// 能力徽标不在这里判 —— 见 [_badgeWidth]。
+  static const double _fullLabelWidth = 645;
 
-  /// 低于这个宽度就不显示 token 汇总（纯展示项让位给能操作的控件）。
-  static const double _summaryWidth = 560;
+  /// 全称档每枚能力徽标占的宽度（实测 39，取 40 留余量）。
+  /// 只有 `available ≥ 全称档门限 + 每枚徽标宽 × 枚数` 才画徽标。
+  static const double _badgeWidth = 40;
+
+  /// 换成"纯图标"档的门限：短标签档内容 531，取 560 作为余量。
+  static const double _shortLabelWidth = 560;
 
   /// 输入区底行的操作控件（不含发送）。
   ///
@@ -4596,7 +4775,13 @@ class _ComposerState extends State<_Composer> {
   /// 全称 / 短标签 / 纯图标。按钮过小时难以点击，且不显示关键信息，
   /// 因此短标签档**保留文字**（"自动"/"询问"、"默认"/"高"），仅省略长文案；
   /// 纯图标档退回 tooltip，图标按钮本身放大到便于点击。
-  List<Widget> _composerActions(_ComposerLabel density) {
+  ///
+  /// [showBadges] 只对全称档有意义：位置不够时先不画模型能力徽标
+  /// （见 [_composerLabelFor] 的"先保文字、再让徽标"）。
+  List<Widget> _composerActions(
+    _ComposerLabel density, {
+    required bool showBadges,
+  }) {
     return [
       // 附件 + 卡片合并为一个 "+" 菜单（320~720 宽时底行已有 4 个状态控件 + 发送，
       // 增加第 5 个会导致折行 / 挤压）。
@@ -4678,7 +4863,11 @@ class _ComposerState extends State<_Composer> {
       ),
       // 权限档：位于附件按钮与模型选择之间
       _PermissionPicker(store: widget.store, density: density),
-      _ModelPicker(store: widget.store, density: density),
+      _ModelPicker(
+        store: widget.store,
+        density: density,
+        showBadges: showBadges,
+      ),
       _EffortPicker(store: widget.store, density: density),
     ];
   }
@@ -5132,15 +5321,18 @@ class _ComposerState extends State<_Composer> {
 
   /// 本对话的 token 汇总（AIH-057）：一直是可见的，不必翻设置。
   ///
-  /// 固定占位（不吃 flex），所以它只会因为**自己太长**而省略，不会被别人挤掉。
-  List<Widget> _composerSummary(AiWorkspaceStore store, ThemeData theme) {
+  /// 位置：输入区**最底部单独一行、贴右**（2026-11-19 用户定稿）。它不参与底行排版、
+  /// 也不吃 flex：既不会把发送按钮往左挤，也不会在窄窗口里被操作控件挤没。
+  /// 全文（含缓存命中、请求次数）在 tooltip 里。
+  List<Widget> _composerFooterSummary(AiWorkspaceStore store, ThemeData theme) {
     if (store.usageSummary.isEmpty) return const [];
     final label =
         '本对话 ↑${AiTokenUsage.compact(store.usageSummary.inputTokens)} '
         '↓${AiTokenUsage.compact(store.usageSummary.outputTokens)}';
     return [
-      ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 220),
+      const SizedBox(height: 6),
+      Align(
+        alignment: Alignment.centerRight,
         child: Tooltip(
           message: store.usageSummary.label,
           child: Text(
@@ -5154,7 +5346,6 @@ class _ComposerState extends State<_Composer> {
           ),
         ),
       ),
-      const SizedBox(width: 12),
     ];
   }
 
@@ -5651,11 +5842,19 @@ class _Banner extends StatelessWidget {
   final bool error;
   final VoidCallback? onClose;
 
+  /// 最多显示几行，超出用省略号（悬停看全文）。
+  ///
+  /// 横幅是"顺带提示"，不该抢界面：正文里带一整段生图提示词时（排队提示、
+  /// 跳过提示），以前会一路把输入区顶掉大半屏（2026-11-19 用户报）。
+  /// 传 null = 不截断，只给"每条都要看"的准入阻断清单用。
+  final int? maxLines;
+
   const _Banner({
     required this.text,
     required this.icon,
     this.error = false,
     this.onClose,
+    this.maxLines = 3,
   });
 
   @override
@@ -5676,7 +5875,21 @@ class _Banner extends StatelessWidget {
         children: [
           Icon(icon, size: 16, color: color),
           const SizedBox(width: 8),
-          Expanded(child: Text(text, style: theme.textTheme.bodySmall)),
+          Expanded(
+            child: Tooltip(
+              message: text,
+              // 短提示不必悬停才看得到全文，只有真的被截断了才提示。
+              waitDuration: const Duration(milliseconds: 600),
+              child: Text(
+                text,
+                maxLines: maxLines,
+                overflow: maxLines == null
+                    ? TextOverflow.clip
+                    : TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall,
+              ),
+            ),
+          ),
           if (onClose != null)
             InkWell(onTap: onClose, child: const Icon(Icons.close, size: 14)),
         ],
@@ -5949,6 +6162,9 @@ class _AttachmentTile extends StatelessWidget {
   final List<String> blockers;
   final VoidCallback onRemove;
 
+  /// `.json` 工作流：点一下进蓝图编辑（null = 普通附件走预览弹窗）。
+  final VoidCallback? onOpenWorkflow;
+
   static const double _size = 92;
 
   const _AttachmentTile({
@@ -5958,6 +6174,7 @@ class _AttachmentTile extends StatelessWidget {
     required this.fileUrl,
     required this.blockers,
     required this.onRemove,
+    this.onOpenWorkflow,
   });
 
   @override
@@ -5979,8 +6196,13 @@ class _AttachmentTile extends StatelessWidget {
       child: Tooltip(
         message: blocked
             ? '这张附件发不出去。\n${blockers.map((b) => '· $b').join('\n')}'
+            : onOpenWorkflow != null
+            ? '${attachment.name} · ${attachment.sizeLabel}'
+                  '\n点一下进工作流蓝图（可以直接改参数）'
+                  '\n右键复制文件 / 地址 / 文件名'
             : '${attachment.name} · ${attachment.sizeLabel}${attachment.isVideo ? '（已取预览帧）' : ''}'
-                  '\n点击在应用内预览（弹窗）\n右键复制文件 / 地址 / 文件名',
+                  '\n点击在应用内预览（弹窗）'
+                  '\n右键复制文件 / 地址 / 文件名',
         child: SizedBox(
           width: _size,
           child: Column(
@@ -5994,16 +6216,22 @@ class _AttachmentTile extends StatelessWidget {
                   children: [
                     Positioned.fill(
                       child: InkWell(
-                        onTap: fileUrl == null
-                            ? null
-                            : () => showAttachmentPreview(
-                                context,
-                                url: fileUrl!,
-                                name: attachment.name,
-                                attachmentId: attachment.id,
-                                modality: attachment.modality,
-                                headers: attachmentPreviewHeaders(),
-                              ),
+                        onTap: () {
+                          final open = onOpenWorkflow;
+                          if (open != null) {
+                            open();
+                            return;
+                          }
+                          if (fileUrl == null) return;
+                          showAttachmentPreview(
+                            context,
+                            url: fileUrl!,
+                            name: attachment.name,
+                            attachmentId: attachment.id,
+                            modality: attachment.modality,
+                            headers: attachmentPreviewHeaders(),
+                          );
+                        },
                         child: Container(
                           clipBehavior: Clip.antiAlias,
                           decoration: BoxDecoration(
@@ -6049,6 +6277,29 @@ class _AttachmentTile extends StatelessWidget {
                           ),
                         ),
                       ),
+                    // 工作流 JSON：与别的附件一眼区分开（点它是"进蓝图"不是"看图"）
+                    if (onOpenWorkflow != null)
+                      Positioned(
+                        left: 3,
+                        top: 3,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 5,
+                            vertical: 1,
+                          ),
+                          decoration: BoxDecoration(
+                            color: theme.colorScheme.primary,
+                            borderRadius: BorderRadius.circular(5),
+                          ),
+                          child: Text(
+                            '工作流',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: theme.colorScheme.onPrimary,
+                              fontSize: 10,
+                            ),
+                          ),
+                        ),
+                      ),
                     Positioned(
                       top: -6,
                       right: -6,
@@ -6076,7 +6327,9 @@ class _AttachmentTile extends StatelessWidget {
                 style: theme.textTheme.labelSmall,
               ),
               Text(
-                attachment.sizeLabel,
+                onOpenWorkflow != null
+                    ? '${attachment.sizeLabel} · 点开编辑蓝图'
+                    : attachment.sizeLabel,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.labelSmall?.copyWith(
@@ -6150,11 +6403,15 @@ class _AttachmentTile extends StatelessWidget {
 }
 
 /// 消息气泡里的附件：只读的小缩略图（发送后仍可回看）。
+///
+/// `.json` 工作流例外：它显示成一张**只读快照卡**（与 `@` 角色卡同一个形态），
+/// 点开是发送那一刻那份工作流的蓝图 —— 历史不可改。
 class _MessageAttachment extends StatelessWidget {
   final String? attachmentId;
   final String name;
   final String? thumbUrl;
   final String? fileUrl;
+  final AiWorkspaceStore? store;
 
   const _MessageAttachment({
     super.key,
@@ -6162,6 +6419,7 @@ class _MessageAttachment extends StatelessWidget {
     required this.name,
     required this.thumbUrl,
     required this.fileUrl,
+    this.store,
   });
 
   @override
@@ -6177,6 +6435,40 @@ class _MessageAttachment extends StatelessWidget {
     final fromPhone = (attachmentId ?? '').startsWith('local-');
     final missingHere = thumbUrl == null && fileUrl == null;
     final label = attachmentDisplayName(name, hasPreview: isImage);
+
+    if (name.toLowerCase().endsWith('.json')) {
+      final canOpen = store != null && attachmentId != null && fileUrl != null;
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 6),
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: Tooltip(
+            message: canOpen
+                ? '$label\n点开看发送时那份工作流的只读快照（绑定画廊产物，不能改）'
+                : '$label\n这台机器上找不到这个附件（可能已被删除）',
+            child: InputChip(
+              key: ValueKey('workflow-snapshot-$attachmentId'),
+              avatar: const Icon(Icons.account_tree_outlined, size: 16),
+              label: Text('工作流 · $label'),
+              visualDensity: VisualDensity.compact,
+              onPressed: canOpen
+                  ? () => showWorkflowDialog(
+                      context,
+                      title: '工作流 · $label',
+                      load: () => store!.readAttachmentText(attachmentId!),
+                      blueprint: store!.workflowBlueprint,
+                      readOnly: true,
+                      readOnlyReason:
+                          '这是发送时那份工作流的只读快照：它已经产出过画廊产物，'
+                          '参数与节点状态都不能改。要调整请复制出去另存一份新的工作流。',
+                    )
+                  : null,
+            ),
+          ),
+        ),
+      );
+    }
+
     return GestureDetector(
       // 右键与画廊详情页同一套：复制文件 / 复制文件地址 / 复制文件名。
       onSecondaryTapDown: (d) => showAttachmentContextMenu(

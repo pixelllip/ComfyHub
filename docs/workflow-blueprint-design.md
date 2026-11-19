@@ -250,6 +250,31 @@
 `/object_info` 里只有一个布尔开关、给不出候选列表，所以它仍按文本处理（不猜那四个值）。
 
 
+### 5.6 选择现有工作流：日期 / 来源 / 蓝图入口 / 只读锁（2026-11-18）
+
+用户原话："在「选择现有工作流」中，明确各工作流的修改日期，并且明确各工作流的获取来源，
+最后可以进蓝图详情预览。给绑定到画廊产物的工作流上只读锁。"
+
+| 项目 | 现在的做法 | 判据 / 出处 |
+| --- | --- | --- |
+| 修改日期 | 每行开头 `修改于 yyyy-MM-dd HH:mm`（本地时区） | 后端 `modifiedAt` 一直是 ISO-8601 UTC；界面 `toLocal()` 后再显示，**不按 UTC 时钟显示** |
+| 获取来源 | `来源：本机 ComfyUI 保存 · user\<账号>\workflows`（长路径悬停看全文） | 后端 `source` + `sourceDir`（扫描时按目录记，不靠前端猜路径） |
+| 蓝图详情 | 行尾「预览蓝图」直接进整屏蓝图（参数格、体检、复制都在） | 不在弹窗里画图：真实工作流包围盒可达 9600×2400（见 §5.1） |
+| 只读锁 | 已绑定画廊产物（`galleryMediaCount > 0`）的那份：行上挂锁、蓝图页顶栏挂锁（点开说明为什么只读）、**没有保存**、参数 / 状态 / 标题不可改 | 产物是历史；改参数会让"那张图当时怎么跑的"对不上。只读在蓝图页生效，不是"点了再报错" |
+
+**只读的判据只有一条**：`media_assets.prompt_id` 指向这条工作流对应提示词的产物数
+（`comfy_dirs::gallery_media_count`）。`inLibrary=true` 但一份产物都没有 = 还没跑过，仍可改。
+同一把锁用在三处入口：工作流选择器、画廊产物详情（`WorkflowButton(readOnly: true)`）、
+提示词详情（`mediaCount > 0` 时）与回复里的「本次生成的工作流」。
+
+**JSON 附件走同一条路**（AI 工作台）：输入区托盘点 `.json` → 蓝图**编辑**；发送后气泡里是
+「工作流 · 文件名」的只读快照卡，点开先是**格式化的 JSON 原文容器**（带「复制」），
+容器里的「看蓝图」再进只读蓝图（`readOnly: true`）。
+不是工作流的普通 JSON 退回文本预览（`WorkflowEditor.parse` / `looksLikeApiGraph` 判不出来就不装）。
+两条防线：`test/workflow_picker_test.dart`（日期 / 来源 / 只读入口）+
+`test/workflow_blueprint_test.dart`（只读页不出现保存与编辑铅笔）+
+`test/ai_attachment_test.dart`（发送前编辑 / 发送后只读快照）。
+
 ---
 
 ## 6. 明确不做（诚实清单）
@@ -280,7 +305,8 @@
 
 | 事实 | 防线 |
 | --- | --- |
-| 蓝图模型 / 布局 / 编辑 / 画布剔除 / 类型配色 / 多行几何 / 控件分派 / 选项参数 | `test/workflow_blueprint_test.dart`（模型、坐标、分层确定性、视口剔除、命中、多行撑高、纯控件输入不占端口行、编辑只碰一个字段、布尔与多行编辑、就地输入框与参数格子重合、选项参数弹出候选并写回、说明不再常驻、页面接线、ComfyUI 类型色） |
+| 蓝图模型 / 布局 / 编辑 / 画布剔除 / 类型配色 / 多行几何 / 控件分派 / 选项参数 / 只读锁 | `test/workflow_blueprint_test.dart`（模型、坐标、分层确定性、视口剔除、命中、多行撑高、纯控件输入不占端口行、编辑只碰一个字段、布尔与多行编辑、就地输入框与参数格子重合、选项参数弹出候选并写回、说明不再常驻、页面接线、ComfyUI 类型色、绑定画廊产物的只读页） |
+| 选择现有工作流的日期 / 来源 / 只读入口 | `test/workflow_picker_test.dart` + `server-rs/src/comfy/comfy_dirs/tests.rs`（`sourceDir` / `galleryMediaCount`）+ `server-rs/tests/api_test/capture.rs`（键集合） |
 | 接线体检的每一条判据 | `server-rs/src/workflow/workflow_blueprint/tests.rs`（18 例，含"下拉框把候选值交给界面"） |
 | 广播改写（含零输出桩） | `workflow_frontend/tests.rs` + `workflow_convert/tests.rs::注册成零输出桩的广播节点照样等价改写` |
 | 直通开关 / 动态下拉框 | `workflow_convert/tests.rs::rgthree_直通开关把下游接到真正的上游` / `动态下拉框的子项要跟着主项一起进图` |

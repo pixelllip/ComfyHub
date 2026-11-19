@@ -1070,6 +1070,13 @@ class AiMessage {
   /// 本消息实际使用的思考强度（AIH-056），来自 `message.completed` 事件。
   final String? reasoningEffort;
 
+  /// 这一轮**为什么失败**（只有 `status == 'failed'` 时才可能有）。
+  ///
+  /// 真源是后端 `ai_runs.error_code` / `error_message`，由
+  /// `GET /api/ai/conversations/{id}/messages` 挂在消息上。界面把它画在**气泡里**、
+  /// 与「重试」同一行 —— 不再作为一条关不掉的横幅挂在输入框上方（2026-11-18 用户要求）。
+  final AiReplyFailure? failure;
+
   const AiMessage({
     required this.id,
     required this.conversationId,
@@ -1081,6 +1088,7 @@ class AiMessage {
     this.parts = const [],
     this.usage,
     this.reasoningEffort,
+    this.failure,
   });
 
   factory AiMessage.fromJson(Map<String, dynamic> json) => AiMessage(
@@ -1099,6 +1107,11 @@ class AiMessage {
         const [],
     usage: json['usage'] == null ? null : AiTokenUsage.fromRaw(json['usage']),
     reasoningEffort: json['reasoningEffort']?.toString(),
+    failure: json['failure'] is Map
+        ? AiReplyFailure.fromJson(
+            Map<String, dynamic>.from(json['failure'] as Map),
+          )
+        : null,
   );
 
   AiMessage copyWith({
@@ -1107,6 +1120,7 @@ class AiMessage {
     AiTokenUsage? usage,
     String? reasoningEffort,
     List<AiMessagePart>? parts,
+    AiReplyFailure? failure,
   }) => AiMessage(
     id: id,
     conversationId: conversationId,
@@ -1118,9 +1132,36 @@ class AiMessage {
     parts: parts ?? this.parts,
     usage: usage ?? this.usage,
     reasoningEffort: reasoningEffort ?? this.reasoningEffort,
+    failure: failure ?? this.failure,
   );
 
   bool get isUser => role == 'user';
+}
+
+/// 一条失败回复的原因（消息 DTO 的 `failure`）。
+///
+/// 形状与 `run.failed` 事件的两个键一致：`code`（稳定错误码）+ `message`（人话）。
+/// 两者都可能缺：老后端只给一句"运行失败"，本机 harness 也可能只给码。
+class AiReplyFailure {
+  final String? code;
+  final String message;
+
+  const AiReplyFailure({this.code, this.message = ''});
+
+  factory AiReplyFailure.fromJson(Map<String, dynamic> json) => AiReplyFailure(
+    code: json['code']?.toString(),
+    message: (json['message'] ?? '').toString(),
+  );
+
+  /// 界面上那一句：有人话就带码显示，只有码就说清"原因没上报"，
+  /// 两样都没有也得说一句 —— 不许把失败画成一句没有信息量的空话。
+  String get display {
+    if (message.trim().isNotEmpty) {
+      return code == null || code!.isEmpty ? message : '[$code] $message';
+    }
+    if (code != null && code!.isNotEmpty) return '这一轮失败了（$code），没有更具体的原因。';
+    return '这一轮失败了，没有上报原因。';
+  }
 }
 
 /// 发送消息时附带的一张卡 / 一个技能（只在 `POST .../runs` 与消息 parts 中出现）。
@@ -1236,6 +1277,17 @@ class AiAttachment {
   bool get isImage => modality == 'image';
   bool get isVideo => modality == 'video';
   bool get hasId => id != null && id!.isNotEmpty;
+
+  /// 文本类附件（后端签名判定是 `text`，或声明了文本 MIME）。
+  bool get isText =>
+      modality == 'text' ||
+      mimeType == 'application/json' ||
+      mimeType.startsWith('text/');
+
+  /// 是不是工作流常用的 `.json`：界面据此给「进蓝图编辑」而不是普通预览。
+  bool get isJson =>
+      name.toLowerCase().endsWith('.json') ||
+      isText && mimeType == 'application/json';
 
   String get sizeLabel {
     if (sizeBytes < 1024) return '$sizeBytes B';

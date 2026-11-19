@@ -92,6 +92,18 @@ List<Map<String, dynamic>> _history() => [
       {'type': 'text', 'text': '好的，我看到了。'},
     ],
   },
+  // 失败的一轮：原因来自 `ai_runs`（后端挂在消息的 `failure` 上）。
+  // 界面必须把它画进**气泡**、与「重试」同一行，而不是输入框上方那条关不掉的横幅。
+  {
+    'id': 'a2',
+    'conversationId': _conversationId,
+    'seq': 5,
+    'role': 'assistant',
+    'status': 'failed',
+    'text': '',
+    'failure': {'code': 'UPSTREAM_ERROR', 'message': '上游限流了'},
+    'parts': <Object>[],
+  },
 ];
 
 Object? _json(String method, String path) {
@@ -277,6 +289,28 @@ void main() {
     expect(find.text(_attachAsk), findsOneWidget, reason: '正文只该有一次');
     // 附件仍然要渲染（修重复不能把附件一起弄丢）：缩略图就是那个 Image
     expect(find.byType(Image), findsWidgets, reason: '附件缩略图还要在');
+  });
+
+  testWidgets('历史里的失败回复：原因画在气泡里，与「重试」同一行', (tester) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(await _homePage(_backend()));
+    await _openHistory(tester);
+
+    final bubble = find.byKey(const ValueKey('ai-bubble-a2'));
+    expect(
+      find.descendant(of: bubble, matching: find.textContaining('生成失败：')),
+      findsOneWidget,
+      reason: '失败原因必须在这条气泡里，不能画到输入框上方',
+    );
+    expect(find.textContaining('[UPSTREAM_ERROR] 上游限流了'), findsOneWidget);
+    expect(
+      find.descendant(of: bubble, matching: find.text('重试')),
+      findsOneWidget,
+      reason: '「重试」要和原因放在同一个气泡里',
+    );
   });
 
   testWidgets('老数据（一个有序块都没有）仍然退回整段正文', (tester) async {

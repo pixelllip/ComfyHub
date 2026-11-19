@@ -1,0 +1,186 @@
+#include "window_channel.h"
+
+#include <flutter/method_channel.h>
+#include <flutter/standard_method_codec.h>
+
+#include <cwchar>
+#include <iterator>
+#include <memory>
+
+namespace {
+
+/// 重试定时器（见头文件里的"为什么需要它"）。
+constexpr UINT_PTR kRetryTimerId = 0x7B01;
+constexpr UINT kRetryMs = 100;
+/// 最多重试 2 秒：Shell 的通知宿主窗口通常在这个时间内收起。
+constexpr int kMaxAttempts = 20;
+
+HWND g_window = nullptr;
+int g_attempt = 0;
+
+bool IsForeground(HWND hwnd) { return ::GetForegroundWindow() == hwnd; }
+
+/// 前台是不是 Shell 的通知界面（通知中心 / 气泡宿主）。
+///
+/// 用户在**通知中心里**点通知时，那个浮层不会因为点击而收起：它是 topmost 的，
+/// 我们的窗口即使被切到前台，也还在浮层底下 —— 看起来就是"点了没反应"。
+/// 它属于 `Windows.UI.Core.CoreWindow` 这个类（中文标题是「通知中心」/「新通知」，
+/// 标题随语言变，所以只认类名）。
+bool ForegroundIsShellNotificationUi() {
+  const HWND foreground = ::GetForegroundWindow();
+  if (foreground == nullptr) return false;
+  wchar_t cls[128] = {0};
+  ::GetClassNameW(foreground, cls, static_cast<int>(std::size(cls)));
+  return ::wcscmp(cls, L"Windows.UI.Core.CoreWindow") == 0;
+}
+
+/// 给前台（Shell 的通知界面）发一个 Esc：通知中心 / 气泡都会收起。
+///
+/// 只在 [ForegroundIsShellNotificationUi] 成立时调用 —— 这条按键会送到当前前台窗口，
+/// 所以必须先确认前台确实是通知界面。
+void DismissShellNotificationUi() {
+  INPUT inputs[2] = {};
+  inputs[0].type = INPUT_KEYBOARD;
+  inputs[0].ki.wVk = VK_ESCAPE;
+  inputs[1].type = INPUT_KEYBOARD;
+  inputs[1].ki.wVk = VK_ESCAPE;
+  inputs[1].ki.dwFlags = KEYEVENTF_KEYUP;
+  ::SendInput(std::size(inputs), inputs, sizeof(INPUT));
+  ::Sleep(150);
+}
+
+/// 把窗口显示出来并请求前台。最小化的先还原（还原本身就有机会把窗口带到前面）。
+void BringToFront(HWND hwnd) {
+  if (::IsIconic(hwnd)) {
+    ::ShowWindow(hwnd, SW_RESTORE);
+  } else if (::IsWindowVisible(hwnd) == FALSE) {
+    ::ShowWindow(hwnd, SW_SHOW);
+  }
+  ::BringWindowToTop(hwnd);
+  ::SetForegroundWindow(hwnd);
+}
+
+void Tick(HWND hwnd) {
+  if (hwnd == nullptr || IsForeground(hwnd)) {
+    ::KillTimer(hwnd, kRetryTimerId);
+    return;
+  }
+  if (++g_attempt >= kMaxAttempts) {
+    ::KillTimer(hwnd, kRetryTimerId);
+    // 既然拿不到前台，至少让任务栏闪一下，别让用户以为没反应。
+    FLASHWINFO flash{};
+    flash.cbSize = sizeof(flash);
+    flash.hwnd = hwnd;
+    flash.dwFlags = FLASHW_ALL | FLASHW_TIMERNOFG;
+    ::FlashWindowEx(&flash);
+    return;
+  }
+  BringToFront(hwnd);
+}
+
+/// 在自己窗口的**标题栏**上注入一次真实点击，借"用户点击"把窗口激活。
+///
+/// 为什么需要这一步：后台进程调 `SetForegroundWindow` 会被前台锁拒绝，
+/// 只有"本进程收到了最后一次输入"才放行。点击通知的输入落在 Shell 的通知宿主上，
+/// 不是我们。于是这里换成"让用户点我们的标题栏"：先把窗口置顶（不改前台，
+/// 保证点得到），再注入一次左键按下/抬起 —— 系统把它当成一次真实点击，
+/// 窗口因此获得前台（`WM_NCLBUTTONDOWN` 打在我们的标题栏上，不会触发任何界面动作）。
+///
+/// 两条硬约束：
+///   · 点之前先 `WindowFromPoint` 确认那个像素真的是我们的窗口，否则一个字节都不发；
+///   · 点完把光标放回原处、并取消置顶（不许让窗口永远压在别人上面）。
+bool ClickCaptionToActivate(HWND hwnd) {
+  if (::IsWindowVisible(hwnd) == FALSE) return false;
+  // 置顶但不激活：只为了"确保这一点上是我们"。
+  if (::SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                     SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE) == FALSE) {
+    return false;
+  }
+  RECT rect{};
+  ::GetWindowRect(hwnd, &rect);
+  const int caption = ::GetSystemMetrics(SM_CYCAPTION);
+  POINT point{};
+  point.x = (rect.left + rect.right) / 2;
+  point.y = rect.top + (caption > 0 ? caption / 2 : 8);
+  const HWND at_point = ::WindowFromPoint(point);
+  if (at_point != hwnd) {
+    // 这一点上压着别的窗口（例如 Shell 的通知浮层）：别乱点，恢复原来的层级。
+    ::SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
+                   SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE);
+    return false;
+  }
+  POINT saved{};
+  ::GetCursorPos(&saved);
+  ::SetCursorPos(point.x, point.y);
+  ::Sleep(40);
+  INPUT inputs[2] = {};
+  inputs[0].type = INPUT_MOUSE;
+  inputs[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+  inputs[1].type = INPUT_MOUSE;
+  inputs[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+  ::SendInput(std::size(inputs), inputs, sizeof(INPUT));
+  ::Sleep(40);
+  ::SetCursorPos(saved.x, saved.y);
+  // 取消置顶但**不激活**：不打断刚刚拿到的前台。
+  ::SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
+                 SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE);
+  return IsForeground(hwnd);
+}
+
+}  // namespace
+
+void BringMainWindowToFront() {
+  HWND hwnd = g_window;
+  if (hwnd == nullptr) return;
+  BringToFront(hwnd);
+  // 用户是在通知中心里点的：那个浮层不会自己收起，会把我们的窗口盖住。
+  if (!IsForeground(hwnd) && ForegroundIsShellNotificationUi()) {
+    DismissShellNotificationUi();
+    BringToFront(hwnd);
+  }
+  // 还没有前台权限时 SetForegroundWindow 会被拒：借一次"点自己标题栏"来激活。
+  if (!IsForeground(hwnd)) {
+    ClickCaptionToActivate(hwnd);
+  }
+  if (!IsForeground(hwnd)) {
+    // Shell 的通知宿主窗口收起要一点时间，按 100ms 重试（见头文件）。
+    g_attempt = 0;
+    ::SetTimer(hwnd, kRetryTimerId, kRetryMs, nullptr);
+  }
+}
+
+void RegisterWindowChannel(flutter::BinaryMessenger* messenger, HWND window) {
+  g_window = window;
+  auto channel =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          messenger, "comfyhub/window",
+          &flutter::StandardMethodCodec::GetInstance());
+
+  channel->SetMethodCallHandler(
+      [](const flutter::MethodCall<flutter::EncodableValue>& call,
+         std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+             result) {
+        if (call.method_name() != "bringToFront") {
+          result->NotImplemented();
+          return;
+        }
+        if (g_window == nullptr) {
+          result->Success(flutter::EncodableValue(false));
+          return;
+        }
+        BringMainWindowToFront();
+        result->Success(flutter::EncodableValue(IsForeground(g_window)));
+      });
+
+  // 通道要活到进程结束（runner 只在启动时注册一次），与官方插件写法一致。
+  channel.release();
+}
+
+bool HandleWindowMessage(HWND hwnd, UINT message, WPARAM wparam,
+                         LPARAM lparam) {
+  if (message == WM_TIMER && wparam == kRetryTimerId) {
+    Tick(hwnd);
+    return true;
+  }
+  return false;
+}

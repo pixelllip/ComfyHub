@@ -39,6 +39,8 @@ Future<void> showWorkflowBlueprint(
   required String raw,
   required BlueprintDiagnose diagnose,
   BlueprintSave? save,
+  bool readOnly = false,
+  String? readOnlyReason,
 }) {
   return Navigator.of(context, rootNavigator: true).push<void>(
     MaterialPageRoute<void>(
@@ -48,6 +50,8 @@ Future<void> showWorkflowBlueprint(
         raw: raw,
         diagnose: diagnose,
         save: save,
+        readOnly: readOnly,
+        readOnlyReason: readOnlyReason,
       ),
     ),
   );
@@ -60,12 +64,21 @@ class WorkflowBlueprintPage extends StatefulWidget {
   final BlueprintDiagnose diagnose;
   final BlueprintSave? save;
 
+  /// **只读**：绑定到画廊产物的那份工作流。画布仍可看、可选中、可复制原文，
+  /// 但参数 / 节点状态 / 标题一律不可改，也不给「保存」。
+  final bool readOnly;
+
+  /// 只读的原因（界面原话）。null = 用默认那句"已绑定画廊产物"。
+  final String? readOnlyReason;
+
   const WorkflowBlueprintPage({
     super.key,
     required this.title,
     required this.raw,
     required this.diagnose,
     this.save,
+    this.readOnly = false,
+    this.readOnlyReason,
   });
 
   @override
@@ -430,10 +443,12 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
     final hit = hitTestNode(layout, graph);
     final blueprint = _blueprint;
     final editor = _editor;
+    // 只读：点节点只做选中（看参数 / 看插口），不进入任何编辑。
+    final canEdit = !widget.readOnly && editor?.editable == true;
 
     BlueprintNode? node;
     int? row;
-    if (hit != null && blueprint != null && editor?.editable == true) {
+    if (hit != null && blueprint != null && canEdit) {
       node = blueprint.nodeById(hit);
       final box = layout.boxOf(hit);
       row = (node == null || box == null)
@@ -486,6 +501,7 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
         id == null ||
         layout == null ||
         blueprint == null ||
+        widget.readOnly ||
         _editor?.editable != true) {
       return const [];
     }
@@ -514,14 +530,14 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
       MatrixUtils.transformPoint(matrix, cell.bottomRight + origin),
     );
 
-    final widget = node.widgets[index];
+    final definition = node.widgets[index];
     // 选项参数（ComfyUI 的下拉框）：不给文本框，给一个"点开挑一个"的控件。
-    final choice = widget.isChoice;
+    final choice = definition.isChoice;
     final multiline =
         !choice &&
         (row.multiline ||
-            (widget.value is String &&
-                (widget.value as String).contains('\n')));
+            (definition.value is String &&
+                (definition.value as String).contains('\n')));
     final scale = blueprintScaleOf(matrix);
     void commit(Object? next) {
       if (_editor?.setWidgetValue(node.id, index, next) == true) {
@@ -587,10 +603,10 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
         child: choice
             ? _ChoiceField(
                 key: ValueKey(
-                  'inline-choice-${node.id}-$index-${widget.value}',
+                  'inline-choice-${node.id}-$index-${definition.value}',
                 ),
-                value: widget.value,
-                options: widget.options,
+                value: definition.value,
+                options: definition.options,
                 inline: true,
                 // 画布上点参数 = 直接把候选列表弹出来（一次点击就能选）
                 autoOpen: true,
@@ -601,9 +617,9 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
               )
             : _InlineWidgetEditor(
                 key: ValueKey(
-                  'inline-widget-${node.id}-$index-${widget.value}',
+                  'inline-widget-${node.id}-$index-${definition.value}',
                 ),
-                value: widget.value,
+                value: definition.value,
                 multiline: multiline,
                 inline: exact,
                 fontSize: fontSize,
@@ -631,6 +647,13 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
           overflow: TextOverflow.ellipsis,
         ),
         actions: [
+          if (widget.readOnly)
+            IconButton(
+              key: const Key('blueprint-read-only'),
+              tooltip: '只读：这份工作流已绑定画廊产物',
+              onPressed: _showReadOnlyReason,
+              icon: Icon(Icons.lock_outline, color: theme.colorScheme.tertiary),
+            ),
           if (blueprint != null && blueprint.known) ...[
             _notesButton(theme, blueprint),
             if (blueprint.issues.isNotEmpty)
@@ -670,7 +693,7 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
               onPressed: _copy,
               icon: const Icon(Icons.copy_all_outlined),
             ),
-            if (widget.save != null)
+            if (!widget.readOnly && widget.save != null)
               IconButton(
                 tooltip: '存成文件（拖进 ComfyUI 就能打开）',
                 onPressed: _saving ? null : _save,
@@ -800,6 +823,10 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
   /// 的一张说明卡。
   List<String> _environmentNotes(WorkflowBlueprint blueprint) {
     return [
+      if (widget.readOnly)
+        widget.readOnlyReason ??
+            '这份工作流已绑定画廊产物，蓝图只读：参数、节点状态与标题都不能改。'
+                '要改的话先「复制」出去，另存成一份新的工作流。',
       if (blueprint.autoLayout)
         '这是 API 格式节点图，它没有保存画布坐标，位置是自动排出来的，'
             '与你在 ComfyUI 里看到的那张图不是同一张（它只含真正被执行的节点）。',
@@ -825,6 +852,30 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
         color: !blueprint.objectInfo || blueprint.warnings.isNotEmpty
             ? theme.colorScheme.primary
             : null,
+      ),
+    );
+  }
+
+  /// 点顶栏那把锁：把这**一份**为什么只读说清楚（不是每个入口各写一套文案）。
+  Future<void> _showReadOnlyReason() {
+    final reason =
+        widget.readOnlyReason ??
+        '这份工作流已绑定画廊产物，蓝图只读：参数、节点状态与标题都不能改。'
+            '要改的话先「复制」出去，另存成一份新的工作流。';
+    return showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('这份工作流是只读的'),
+        content: SizedBox(
+          width: 420,
+          child: Text(reason, style: Theme.of(ctx).textTheme.bodyMedium),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('知道了'),
+          ),
+        ],
       ),
     );
   }
@@ -1232,7 +1283,7 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
         if (title == '参数' && count != 0) ...[
           const Spacer(),
           Text(
-            '点参数值就能改',
+            widget.readOnly ? '只读' : '点参数值就能改',
             style: theme.textTheme.labelSmall?.copyWith(
               color: theme.colorScheme.outline,
             ),
@@ -1269,8 +1320,41 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
     _ => '节点',
   };
 
-  /// 编辑区：标题 + 节点状态。**只在编辑模式出现**。
+  /// 编辑区：标题 + 节点状态。只读时只如实显示，不给任何输入控件。
   Widget _editCard(ThemeData theme, BlueprintNode node) {
+    if (widget.readOnly) {
+      final state = node.muted
+          ? '静音'
+          : node.bypassed
+          ? '旁路'
+          : '正常';
+      return Container(
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          color: AppSurfaces.fill(theme.colorScheme),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _readOnlyField(
+              theme,
+              '标题',
+              node.title.trim().isEmpty ? '（用类名）' : node.title,
+            ),
+            const SizedBox(height: 8),
+            _readOnlyField(theme, '节点状态', state),
+            const SizedBox(height: 6),
+            Text(
+              '这份工作流已绑定画廊产物：以上内容只读，避免改掉产物当时的运行参数。',
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: theme.colorScheme.outline,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
     return Container(
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
@@ -1323,6 +1407,28 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
           ),
         ],
       ),
+    );
+  }
+
+  /// 只读的一行"名称 | 值"（与参数行同一套观感，只是不可点）。
+  Widget _readOnlyField(ThemeData theme, String label, String value) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          width: kBlueprintParamLabelWidth,
+          child: Text(
+            label,
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: SelectableText(value, style: theme.textTheme.bodySmall),
+        ),
+      ],
     );
   }
 
@@ -1381,17 +1487,13 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
   ///
   /// ⚠ 类型是从**当前值**推的，不是从 `/object_info` 推的 —— 蓝图里没有控件声明，
   /// 所以这里只保证"改得动、改得准"，不假装知道取值范围。
-  Widget _widgetRow(
-    ThemeData theme,
-    BlueprintNode node,
-    BlueprintWidget widget,
-  ) {
-    final value = widget.value;
+  Widget _widgetRow(ThemeData theme, BlueprintNode node, BlueprintWidget item) {
+    final value = item.value;
     final boolValue = value is bool ? value : null;
     // 选项参数（下拉框）与布尔一样：控件本身就是"改值"，不需要再展开一个输入框。
-    final choice = widget.isChoice;
-    final canEdit = _editor?.editable == true;
-    final editingThis = canEdit && _panelWidget == widget.index;
+    final choice = item.isChoice;
+    final canEdit = !widget.readOnly && _editor?.editable == true;
+    final editingThis = canEdit && _panelWidget == item.index;
     final canExpand = boolValue == null && !choice;
 
     final row = Padding(
@@ -1402,7 +1504,7 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
           SizedBox(
             width: kBlueprintParamLabelWidth,
             child: Text(
-              widget.label,
+              item.label,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: theme.textTheme.labelSmall?.copyWith(
@@ -1419,21 +1521,21 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
                       theme,
                       boolValue,
                       onChanged: canEdit
-                          ? (next) => _commitWidget(node, widget, next)
+                          ? (next) => _commitWidget(node, item, next)
                           : null,
                     ),
                   )
                 : choice && canEdit
                 ? _ChoiceField(
                     key: ValueKey(
-                      'panel-choice-${node.id}-${widget.index}-$value',
+                      'panel-choice-${node.id}-${item.index}-$value',
                     ),
                     value: value,
-                    options: widget.options,
+                    options: item.options,
                     inline: false,
                     autoOpen: false,
                     fontSize: 12,
-                    onCommit: (next) => _commitWidget(node, widget, next),
+                    onCommit: (next) => _commitWidget(node, item, next),
                   )
                 : _valueView(theme, value, editing: editingThis),
           ),
@@ -1460,7 +1562,7 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
           borderRadius: BorderRadius.circular(8),
           onTap: canExpand
               ? () => setState(
-                  () => _panelWidget = editingThis ? null : widget.index,
+                  () => _panelWidget = editingThis ? null : item.index,
                 )
               : null,
           child: row,
@@ -1470,16 +1572,16 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
             padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
             child: _PanelWidgetField(
               // 换值 / 换行要重建（`initialValue` 只在首帧生效）
-              key: ValueKey('panel-widget-${node.id}-${widget.index}-$value'),
+              key: ValueKey('panel-widget-${node.id}-${item.index}-$value'),
               initial: value?.toString() ?? '',
               numeric: value is num,
               multiline:
                   value is String &&
                   (value.contains('\n') ||
                       value.length > 48 ||
-                      isBlueprintMultilineWidget(node, widget)),
+                      isBlueprintMultilineWidget(node, item)),
               onCommit: (text) {
-                _commitWidget(node, widget, coerceWidgetValue(text, value));
+                _commitWidget(node, item, coerceWidgetValue(text, value));
               },
               onCancel: () => setState(() => _panelWidget = null),
             ),

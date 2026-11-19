@@ -1397,6 +1397,51 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('看蓝图'), findsOneWidget);
     });
+
+    testWidgets('绑定画廊产物的蓝图只读：挂锁、不能改参数、顶栏没有保存', (tester) async {
+      tester.view.physicalSize = const Size(1600, 1100);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      var saves = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: WorkflowBlueprintPage(
+            title: '产物的来源',
+            raw: _uiRaw,
+            diagnose: (raw, {bool diagnose = true}) async => _blueprintJson(),
+            save: (raw, name) async {
+              saves++;
+              return const SavedWorkflow(path: 'x', bytes: 1, hint: '');
+            },
+            readOnly: true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('blueprint-read-only')),
+        findsOneWidget,
+        reason: '只读锁必须一眼可见',
+      );
+      // 只读时不出现"保存"（不是点了再报错），也不出现参数行的编辑铅笔
+      expect(find.byIcon(Icons.save_alt_outlined), findsNothing);
+      expect(find.text('点参数值就能改'), findsNothing);
+      expect(find.byIcon(Icons.edit_outlined), findsNothing);
+      expect(saves, 0);
+
+      // 进节点详情：参数仍是只读展示，点了也不会长出输入框
+      await tester.tap(find.textContaining('体检 2'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ActionChip, '#2'));
+      await tester.pumpAndSettle();
+      expect(find.text('只读'), findsWidgets);
+      expect(
+        find.byKey(const Key('blueprint-panel-widget-field')),
+        findsNothing,
+      );
+    });
   });
 
   // ---------------------------------------------------------------------------

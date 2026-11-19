@@ -1242,19 +1242,33 @@ class ComfyWorkflowFile {
   final int bytes;
   final String modifiedAt;
 
+  /// 从哪里读到的（稳定小写码，当前只有 `comfyui`）。
+  final String source;
+
+  /// 完整来源目录（`user\<账号>\workflows`）。
+  final String sourceDir;
+
   /// `ui`（界面格式） / `api`（API 节点图） / `unknown`
   final String format;
   final bool inLibrary;
   final int? promptId;
+
+  /// 这份工作流已经绑定到画廊产物多少张（0 = 还没跑过）。
+  ///
+  /// 绑定过的蓝图**只读**：产物是历史，改了工作流就对不上"那张图当时怎么跑的"。
+  final int galleryMediaCount;
 
   const ComfyWorkflowFile({
     required this.name,
     required this.path,
     this.bytes = 0,
     this.modifiedAt = '',
+    this.source = 'comfyui',
+    this.sourceDir = '',
     this.format = 'unknown',
     this.inLibrary = false,
     this.promptId,
+    this.galleryMediaCount = 0,
   });
 
   factory ComfyWorkflowFile.fromJson(Map<String, dynamic> j) =>
@@ -1263,10 +1277,47 @@ class ComfyWorkflowFile {
         path: (j['path'] ?? '').toString(),
         bytes: (j['bytes'] as num?)?.toInt() ?? 0,
         modifiedAt: (j['modifiedAt'] ?? '').toString(),
+        source: (j['source'] ?? 'comfyui').toString(),
+        sourceDir: (j['sourceDir'] ?? '').toString(),
         format: (j['format'] ?? 'unknown').toString(),
         inLibrary: j['inLibrary'] == true,
         promptId: (j['promptId'] as num?)?.toInt(),
+        galleryMediaCount: (j['galleryMediaCount'] as num?)?.toInt() ?? 0,
       );
+
+  DateTime? get modified => DateTime.tryParse(modifiedAt)?.toLocal();
+
+  /// 已经绑定画廊产物 → 蓝图只读。
+  bool get galleryBound => galleryMediaCount > 0;
+
+  /// 来源的一句话（界面按目录最后几段缩略显示）。
+  String get sourceLabel => switch (source) {
+    'comfyui' => '本机 ComfyUI 保存',
+    _ => '本机文件',
+  };
+
+  /// 来源目录的最后三段（`user\default\workflows`），空目录原样回空串。
+  String get sourceDirShort {
+    final parts = sourceDir
+        .split(RegExp(r'[\\/]'))
+        .where((part) => part.trim().isNotEmpty)
+        .toList();
+    if (parts.isEmpty) return '';
+    final start = parts.length <= 3 ? 0 : parts.length - 3;
+    return parts.sublist(start).join(r'\');
+  }
+
+  /// 绑定状态徽标：绑定过产物就写明"只读"，没绑定就说明"可编辑"。
+  String get lockLabel =>
+      galleryBound ? '已绑定 $galleryMediaCount 张画廊产物 · 只读' : '未绑定画廊产物 · 可改参数';
+
+  String get modifiedLabel {
+    final dt = modified;
+    if (dt == null) return '修改时间未知';
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '修改于 ${dt.year}-${two(dt.month)}-${two(dt.day)} '
+        '${two(dt.hour)}:${two(dt.minute)}';
+  }
 
   String get sizeLabel => bytes >= 1024 * 1024
       ? '${(bytes / 1024 / 1024).toStringAsFixed(1)} MB'

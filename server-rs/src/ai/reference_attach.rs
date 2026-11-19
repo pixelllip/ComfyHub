@@ -70,6 +70,13 @@ impl Budget {
 pub struct Batch {
     pub text: String,
     pub images: Vec<ChatImage>,
+    /// **真的附上了的**那几条 `referenceImages` 条目（原样，路径 + 标签 + 原始分辨率）。
+    ///
+    /// 执行器把它写进那条工具结果的 `jsonPayload.referenceImages` 落库 —— 回复中途
+    /// 失败 / 被停止之后，用户按「重试」时历史里只剩"工具跑过了"，图本身是**内存里
+    /// 的临时轮**、从来没有落过库。没有这份路径，重试那一轮模型就收不到图
+    /// （2026-11-18 用户报：看图之后中断，点重试 AI 说没收到图）。
+    pub entries: Vec<Value>,
 }
 
 /// 这个模型 + 这个协议能不能收图（与 [`crate::ai::executor`] 的附件计划同一条判据）。
@@ -99,6 +106,7 @@ pub fn plan(
     let mut images: Vec<ChatImage> = Vec::new();
     let mut lines: Vec<String> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
+    let mut attached: Vec<Value> = Vec::new();
 
     for entry in refs.iter().take(MAX_PER_RESULT) {
         if budget.attached >= MAX_PER_RUN {
@@ -145,6 +153,7 @@ pub fn plan(
                     }
                 ));
                 images.push(prepared.image);
+                attached.push(entry.clone());
             }
             None => skipped.push(format!("{label} 的 {file} 读不出图")),
         }
@@ -165,7 +174,11 @@ pub fn plan(
         text.push('）');
     }
     text.push_str("\n（看不清细节时按 path 请用户确认或重新附图；不要凭文件名编画面内容。）");
-    Some(Batch { text, images })
+    Some(Batch {
+        text,
+        images,
+        entries: attached,
+    })
 }
 
 /// 一张准备好的图（缩过的尺寸 + 原图尺寸，正文里两个都要说）。

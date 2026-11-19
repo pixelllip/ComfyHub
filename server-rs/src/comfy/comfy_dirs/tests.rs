@@ -176,13 +176,19 @@ fn 清单的键集合与_是否入库如实反映() {
     let dir = root.join("workflows");
     write_workflow(&dir, "a.json", r#"{"nodes":[]}"#);
 
-    let json = list_json(std::slice::from_ref(&dir), None, 50, |sha| {
-        if sha.len() == 64 {
-            Some(310)
-        } else {
-            None
-        }
-    });
+    let json = list_json(
+        std::slice::from_ref(&dir),
+        None,
+        50,
+        |sha| {
+            if sha.len() == 64 {
+                Some(310)
+            } else {
+                None
+            }
+        },
+        |_| 2,
+    );
     let obj = json.as_object().unwrap();
     let mut keys: Vec<&str> = obj.keys().map(|s| s.as_str()).collect();
     keys.sort();
@@ -194,17 +200,22 @@ fn 清单的键集合与_是否入库如实反映() {
     let file = &obj["files"][0];
     assert_eq!(file["inLibrary"], true);
     assert_eq!(file["promptId"], 310);
+    assert_eq!(file["galleryMediaCount"], 2, "绑定了几张画廊产物要如实给出");
 
     // 没入库的那份不给 promptId（别编一个 0 出来）
-    let json = list_json(&[dir], None, 50, |_| None);
+    let json = list_json(&[dir], None, 50, |_| None, |_| 0);
     let file = &json["files"][0];
     assert_eq!(file["inLibrary"], false);
     assert!(file.get("promptId").is_none());
+    assert!(
+        file.get("galleryMediaCount").is_none(),
+        "没绑定就不给这个键（0 不出现）"
+    );
 }
 
 #[test]
 fn 没有目录时给出可操作的那句话_而不是空清单() {
-    let json = list_json(&[], None, 50, |_| None);
+    let json = list_json(&[], None, 50, |_| None, |_| 0);
     assert_eq!(json["count"], 0);
     let message = json["message"].as_str().unwrap();
     assert!(message.contains("没找到本机 ComfyUI"), "{message}");

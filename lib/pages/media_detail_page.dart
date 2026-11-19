@@ -1734,6 +1734,9 @@ class _InfoPanel extends StatelessWidget {
                 title: media.title.isEmpty ? media.originalName : media.title,
                 load: () => store.api.mediaWorkflow(media.id),
                 blueprint: store.api.workflowBlueprint,
+                // 画廊产物绑定的工作流是**历史**：蓝图只读，改参数会让
+                // "这张图当时怎么跑的"对不上（用户 2026-11-18 要求）。
+                readOnly: true,
                 saveBlueprint: (raw, name) =>
                     store.api.saveWorkflow(raw: raw, name: name),
               ),

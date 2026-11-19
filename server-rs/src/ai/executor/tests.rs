@@ -33,6 +33,20 @@ fn text_part(text: &str) -> AiMessagePartDto {
     }
 }
 
+/// 测试用的历史回放：**不重放参考图**（重放那一条单独有用例，见
+/// [`retry_replays_the_reference_image_the_model_had_seen`]）。
+fn turns_of(message: &AiMessageDto, plan: &AttachmentPlan) -> Vec<ChatTurn> {
+    let mut budget = crate::ai::reference_attach::Budget::default();
+    let mut already = HashSet::new();
+    let mut replay = ReferenceReplay {
+        enabled: false,
+        can_inline: false,
+        budget: &mut budget,
+        already: &mut already,
+    };
+    turns_of_with(message, plan, &mut replay)
+}
+
 /// 历史 → 上游轮次：思考段**不进正文**，但**要单独挂在那一轮上**（`ChatTurn::reasoning`）。
 ///
 /// 起源是一次真实的 400（DeepSeek Responses）：思考模式下带 `tools` 的后续请求必须把
@@ -314,4 +328,84 @@ fn 只有我们自己产出的四条工具结果能把图附进下一轮() {
     // 外来工具（MCP / 其它）的结果不许决定读本机哪个文件。
     assert!(!may_attach_reference_images("mcp__whatever"));
     assert!(!may_attach_reference_images("read_file"));
+}
+
+/// **重试时要重放"模型看过的那张参考图"**（2026-11-18 用户报）。
+///
+/// 现场：AI 调工具拿到图（图挂在一条**内存里的临时 user 轮**上）、回复随即被中断；
+/// 点「重试」→ 新 Run 从库里重建历史，图没了，模型回一句"我没收到图"。
+/// 图本身不落库（一张缩图也有几十上百 KB），落的是工具结果里的路径清单
+/// （`jsonPayload.referenceImages`）——重放时按它重新读、重新缩。
+#[test]
+fn retry_replays_the_reference_image_the_model_had_seen() {
+    let root = crate::infra::testpaths::scratch("executor-replay-ref");
+    std::fs::create_dir_all(&root).unwrap();
+    let file = root.join("seen.png");
+    image::RgbImage::from_pixel(64, 48, image::Rgb([10, 20, 30]))
+        .save(&file)
+        .unwrap();
+    let path = file.to_string_lossy().to_string();
+
+    let mut m = message(
+        "assistant",
+        vec![
+            AiMessagePartDto {
+                r#type: "tool_call".into(),
+                text: None,
+                attachment_id: None,
+                tool_call_id: Some("call_1".into()),
+                json_payload: Some(json!({ "name": "comfy_load_workflow", "arguments": "{}" })),
+            },
+            AiMessagePartDto {
+                r#type: "tool_result".into(),
+                text: Some("工具结果".into()),
+                attachment_id: None,
+                tool_call_id: Some("call_1".into()),
+                json_payload: Some(json!({
+                    "name": "comfy_load_workflow",
+                    "ok": true,
+                    "referenceImages": [
+                        { "nodeId": "5", "file": "seen.png", "path": path, "exists": true }
+                    ],
+                })),
+            },
+        ],
+    );
+    m.status = "failed".into();
+
+    let mut budget = crate::ai::reference_attach::Budget::default();
+    let mut already = HashSet::new();
+    let mut replay = ReferenceReplay {
+        enabled: true,
+        can_inline: true,
+        budget: &mut budget,
+        already: &mut already,
+    };
+    let turns = turns_of_with(&m, &AttachmentPlan::empty(), &mut replay);
+    assert_eq!(
+        turns.len(),
+        3,
+        "助手轮 + 工具轮 + 附图的那条 user 轮：{turns:?}"
+    );
+    let last = turns.last().unwrap();
+    assert_eq!(last.role, "user", "附图轮必须排在工具结果之后");
+    assert_eq!(last.images.len(), 1, "图要真的随这一轮重新发出去");
+    assert!(last.content.contains("原图 64×48"), "{}", last.content);
+    assert_eq!(budget.attached(), 1);
+
+    // 不重放（历史中间那些旧回复 / 正常的新消息）：一条附图轮都不该冒出来
+    let mut budget = crate::ai::reference_attach::Budget::default();
+    let mut already = HashSet::new();
+    let mut off = ReferenceReplay {
+        enabled: false,
+        can_inline: true,
+        budget: &mut budget,
+        already: &mut already,
+    };
+    assert_eq!(
+        turns_of_with(&m, &AttachmentPlan::empty(), &mut off).len(),
+        2,
+        "不重放时只有助手轮与工具轮"
+    );
+    crate::infra::testpaths::cleanup(&root);
 }

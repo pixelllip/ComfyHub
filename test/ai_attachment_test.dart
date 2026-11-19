@@ -24,6 +24,7 @@ import 'package:viewer/core/ai_api_client.dart';
 import 'package:viewer/core/settings_store.dart';
 import 'package:viewer/pages/ai_home_page.dart';
 import 'package:viewer/state/ai_workspace_store.dart';
+import 'package:viewer/widgets/workflow_blueprint_page.dart';
 
 /// 每次创建 Run 的请求体（按顺序）。
 final List<Map<String, dynamic>> runBodies = [];
@@ -56,8 +57,40 @@ MockClient _backend({
   List<Map<String, dynamic>> preflightItems = const [],
 }) {
   var runCount = 0;
+  // 一份最小的界面格式工作流：JSON 附件点开时交给蓝图页。
+  const workflowRaw = '{"nodes":[],"links":[],"version":0.4}';
   return MockClient((request) async {
     final path = request.url.path;
+    // 文本附件正文（`readAttachmentText`）：JSON 工作流要从这里读原文
+    if (path.startsWith('/api/ai/attachments/') && path.endsWith('/file')) {
+      return http.Response.bytes(
+        utf8.encode(workflowRaw),
+        200,
+        headers: {'content-type': 'text/plain; charset=utf-8'},
+      );
+    }
+    if (path == '/api/workflow/blueprint') {
+      return http.Response(
+        jsonEncode({
+          'format': 'ui',
+          'objectInfo': false,
+          'counts': {
+            'nodes': 0,
+            'edges': 0,
+            'groups': 0,
+            'errors': 0,
+            'warnings': 0,
+          },
+          'nodes': <Object>[],
+          'edges': <Object>[],
+          'groups': <Object>[],
+          'issues': <Object>[],
+          'warnings': <Object>[],
+        }),
+        200,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      );
+    }
     Object body;
     int status = 200;
 
@@ -419,6 +452,54 @@ void main() {
     expect(find.byIcon(Icons.description_outlined), findsOneWidget);
   });
 
+  testWidgets('JSON 工作流附件：发送前点开进蓝图编辑，发送后是只读快照', (tester) async {
+    final store = await _pump(
+      tester,
+      client: _backend(uploadItems: [_dto('wf-1', 'workflow.json', 'text')]),
+    );
+
+    await tester.runAsync(
+      () => store.attachFiles([_tempFile('workflow.json')]),
+    );
+    await tester.pumpAndSettle();
+
+    // 托盘里与普通附件区分开：写着"工作流"，点一下进蓝图
+    expect(find.text('工作流'), findsOneWidget);
+    expect(find.textContaining('点开编辑蓝图'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('attach-wf-1')));
+    await tester.pumpAndSettle();
+    expect(find.byType(WorkflowBlueprintPage), findsOneWidget);
+    // 发送前是可编辑的：不挂只读锁，顶栏有保存
+    expect(find.byKey(const Key('blueprint-read-only')), findsNothing);
+    expect(find.byIcon(Icons.save_alt_outlined), findsOneWidget);
+    Navigator.of(
+      tester.element(find.byType(WorkflowBlueprintPage)),
+      rootNavigator: true,
+    ).pop();
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField), '照这份工作流出图');
+    await tester.tap(find.text('发送'));
+    await tester.pumpAndSettle();
+
+    // 发送后：气泡里是一张"工作流 · xxx.json"的只读快照卡（与角色卡同一形态）
+    expect(find.textContaining('工作流 · workflow.json'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('workflow-snapshot-wf-1')));
+    await tester.pumpAndSettle();
+    // 快照本身是**只读容器**（格式化原文 + 复制），再从里面进只读蓝图
+    expect(find.text('只读快照'), findsOneWidget);
+    expect(find.byType(SelectableText), findsWidgets, reason: '原文要在容器里可读可复制');
+    await tester.tap(find.text('看蓝图'));
+    await tester.pumpAndSettle();
+    expect(find.byType(WorkflowBlueprintPage), findsOneWidget);
+    expect(
+      find.byKey(const Key('blueprint-read-only')),
+      findsOneWidget,
+      reason: '发出去的工作流是历史，必须只读',
+    );
+    expect(find.byIcon(Icons.save_alt_outlined), findsNothing);
+  });
+
   testWidgets('被准入拦下的附件：说明原因并禁用发送', (tester) async {
     final store = await _pump(
       tester,
@@ -454,6 +535,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(runBodies, isEmpty);
     expect(store.notice, contains('已阻断发送'));
+    // 提示横幅是"顺带提示"，最多三行（2026-11-19 用户报：长提示把输入区顶掉大半屏）
+    final banner = find.textContaining('已阻断发送');
+    expect(banner, findsOneWidget);
+    expect(
+      tester.widget<Text>(banner).maxLines,
+      3,
+      reason: '输入区上方的提示最多三行，超出用省略号，悬停看全文',
+    );
   });
 
   testWidgets('上传失败：如实报错，附件不进托盘（也不会把文字发出去）', (tester) async {

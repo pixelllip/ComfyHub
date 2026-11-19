@@ -3,30 +3,49 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/models.dart';
+import 'workflow_blueprint_page.dart';
 
 /// 「选择现有工作流」对话框：列出本机 ComfyUI 中已保存的工作流。
 ///
 /// - 提供选择现有工作流的入口，不生成新的工作流；
-/// - 选中的路径写回输入框，明确指定使用该份工作流。
+/// - 每份都写明**修改日期**与**从哪个目录读到的**（用户 2026-11-18 要求）；
+/// - 选中的路径写回输入框，明确指定使用该份工作流；
+/// - 行尾的「看蓝图」进整屏蓝图详情。**已绑定画廊产物的那份只读** ——
+///   产物是历史，改参数会让"那张图当时怎么跑的"对不上。
 ///
-/// 该对话框只做**选择**，不提供「看蓝图」按钮（蓝图仍可从工作流卡片 /
-/// 详情页的「查看工作流」进入）。
-///
-/// 只读：列表走 `GET /api/capture/workflows`（路径准入在后端，前端不拼盘路径）。
+/// 只读列表：走 `GET /api/capture/workflows`（路径准入在后端，前端不拼盘路径）。
 Future<ComfyWorkflowFile?> showWorkflowPicker(
   BuildContext context, {
   required Future<ComfyWorkflowList> Function({String? q}) loadList,
+  Future<String> Function(String path)? readRaw,
+  BlueprintDiagnose? diagnose,
+  BlueprintSave? save,
 }) {
   return showDialog<ComfyWorkflowFile>(
     context: context,
-    builder: (_) => _WorkflowPickerDialog(loadList: loadList),
+    builder: (_) => _WorkflowPickerDialog(
+      loadList: loadList,
+      readRaw: readRaw,
+      diagnose: diagnose,
+      save: save,
+    ),
   );
 }
 
 class _WorkflowPickerDialog extends StatefulWidget {
   final Future<ComfyWorkflowList> Function({String? q}) loadList;
 
-  const _WorkflowPickerDialog({required this.loadList});
+  /// 读原文 / 算蓝图 / 另存：三者任一缺失就**不显示**「看蓝图」（不假装能看）。
+  final Future<String> Function(String path)? readRaw;
+  final BlueprintDiagnose? diagnose;
+  final BlueprintSave? save;
+
+  const _WorkflowPickerDialog({
+    required this.loadList,
+    this.readRaw,
+    this.diagnose,
+    this.save,
+  });
 
   @override
   State<_WorkflowPickerDialog> createState() => _WorkflowPickerDialogState();
@@ -39,6 +58,9 @@ class _WorkflowPickerDialogState extends State<_WorkflowPickerDialog> {
   bool _loading = true;
   String? _error;
   ComfyWorkflowList? _list;
+
+  /// 正在读哪一份的原文（同一时间只允许一份，避免连点开出一叠蓝图页）。
+  String? _opening;
 
   @override
   void initState() {
@@ -83,12 +105,43 @@ class _WorkflowPickerDialogState extends State<_WorkflowPickerDialog> {
     });
   }
 
+  /// 打开这份工作流的蓝图详情。
+  ///
+  /// **绑定过画廊产物的只读**（[ComfyWorkflowFile.galleryBound]）：也不传保存回调，
+  /// 所以顶栏连保存按钮都不出现 —— 只读不是"点了编辑再报错"。
+  Future<void> _openBlueprint(ComfyWorkflowFile file) async {
+    final readRaw = widget.readRaw;
+    final diagnose = widget.diagnose;
+    if (readRaw == null || diagnose == null || _opening != null) return;
+    setState(() => _opening = file.path);
+    try {
+      final raw = await readRaw(file.path);
+      if (!mounted) return;
+      await showWorkflowBlueprint(
+        context,
+        title: file.galleryBound ? '${file.name}（只读）' : file.name,
+        raw: raw,
+        diagnose: diagnose,
+        save: file.galleryBound ? null : widget.save,
+        readOnly: file.galleryBound,
+      );
+      // 非只读的那份可能刚存过新文件：回来刷新一下修改时间与路径。
+      if (mounted && !file.galleryBound) await _load();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('打不开这份工作流的蓝图，$e')));
+    } finally {
+      if (mounted) setState(() => _opening = null);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final size = MediaQuery.sizeOf(context);
-    final width = (size.width - 64).clamp(320.0, 760.0).toDouble();
-    final height = (size.height - 150).clamp(320.0, 600.0).toDouble();
+    final width = (size.width - 64).clamp(320.0, 820.0).toDouble();
+    final height = (size.height - 150).clamp(320.0, 620.0).toDouble();
     return AlertDialog(
       title: Row(
         children: [
@@ -204,34 +257,112 @@ class _WorkflowPickerDialogState extends State<_WorkflowPickerDialog> {
       separatorBuilder: (_, _) => const Divider(height: 1),
       itemBuilder: (context, index) {
         final file = list.files[index];
-        return ListTile(
-          dense: true,
-          visualDensity: VisualDensity.compact,
-          leading: Icon(
-            file.format == 'api'
-                ? Icons.data_object
-                : Icons.account_tree_outlined,
-            size: 19,
-            color: theme.colorScheme.primary,
-          ),
-          title: Text(
-            file.name,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.labelLarge,
-          ),
-          subtitle: Text(
-            '${file.formatLabel} · ${file.sizeLabel}${file.inLibrary ? ' · 已入库' : ''}\n${file.path}',
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.labelSmall,
-          ),
-          isThreeLine: true,
-          onTap: () => Navigator.of(context).pop(file),
-          // 只做选择：不提供「看蓝图」入口。
-          trailing: const Icon(Icons.chevron_right, size: 20),
-        );
+        return _fileTile(theme, file);
       },
+    );
+  }
+
+  Widget _fileTile(ThemeData theme, ComfyWorkflowFile file) {
+    final canPreview = widget.readRaw != null && widget.diagnose != null;
+    final source = file.sourceDirShort;
+    final bound = file.galleryBound;
+    return Tooltip(
+      message: file.path,
+      waitDuration: const Duration(milliseconds: 700),
+      child: ListTile(
+        dense: true,
+        visualDensity: VisualDensity.compact,
+        leading: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Icon(
+              file.format == 'api'
+                  ? Icons.data_object
+                  : Icons.account_tree_outlined,
+              size: 19,
+              color: theme.colorScheme.primary,
+            ),
+            if (bound)
+              Positioned(
+                right: -4,
+                bottom: -4,
+                child: Icon(
+                  Icons.lock,
+                  size: 12,
+                  color: theme.colorScheme.tertiary,
+                ),
+              ),
+          ],
+        ),
+        title: Row(
+          children: [
+            Expanded(
+              child: Text(
+                file.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelLarge,
+              ),
+            ),
+          ],
+        ),
+        subtitle: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '${file.modifiedLabel} · ${file.formatLabel} · ${file.sizeLabel}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelSmall,
+            ),
+            Text(
+              '来源：${file.sourceLabel}${source.isEmpty ? '' : ' · $source'}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            Text(
+              '${file.lockLabel}${file.inLibrary ? ' · 已入库' : ' · 未入库'}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: bound
+                    ? theme.colorScheme.tertiary
+                    : theme.colorScheme.outline,
+              ),
+            ),
+          ],
+        ),
+        isThreeLine: true,
+        onTap: () => Navigator.of(context).pop(file),
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (canPreview)
+              IconButton(
+                key: ValueKey('workflow-blueprint-${file.path}'),
+                tooltip: bound ? '预览蓝图（只读）' : '预览蓝图（可改参数）',
+                visualDensity: VisualDensity.compact,
+                onPressed: _opening == null ? () => _openBlueprint(file) : null,
+                icon: _opening == file.path
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : Icon(
+                        bound
+                            ? Icons.lock_outline
+                            : Icons.account_tree_outlined,
+                        size: 19,
+                      ),
+              ),
+            const Icon(Icons.chevron_right, size: 20),
+          ],
+        ),
+      ),
     );
   }
 }

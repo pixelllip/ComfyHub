@@ -1,9 +1,13 @@
 // 「系统通知只在软件不在前台时发」的回归。
 //
 // 判据在 `SystemNotifications.showReply`（唯一的系统出口）里：
-//   · 前台（resumed）→ 一次通道都不打；
+//   · 前台（resumed）→ 一条都不发；
 //   · 切到别的程序（inactive）/ 最小化（hidden）/ 手机切后台（paused）→ 照样发；
 //   · 回到前台之后又不再发。
+//
+// 真正发通知的那一侧是平台相关的（Windows 是 `local_notifier` 的 toast，
+// Android 是 `comfyhub/notifications` 方法通道），用例不碰原生插件 ——
+// 用 `SystemNotifications.debugSender` 换掉出口，只验"发不发、发了几条、标题对不对"。
 //
 // 生命周期用 `flutter/lifecycle` 的入站消息模拟，与原生一侧走同一条解析路径
 // （`ServicesBinding._generateStateTransitions`），不直接改 binding 的私有状态。
@@ -15,19 +19,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:viewer/core/app_presence.dart';
 import 'package:viewer/core/system_notifications.dart';
 
-const _channel = MethodChannel('comfyhub/notifications');
-
-/// 拦下发往系统通知通道的方法调用，返回收到的调用。
-List<MethodCall> _mockNotificationsChannel() {
-  final calls = <MethodCall>[];
-  final messenger =
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-  messenger.setMockMethodCallHandler(_channel, (call) async {
-    calls.add(call);
+/// 拦下真正发往系统的那一步，返回收到的通知。
+List<({String title, String body, bool failed})> _mockSender() {
+  final sent = <({String title, String body, bool failed})>[];
+  SystemNotifications.debugSender = (title, body, failed) async {
+    sent.add((title: title, body: body, failed: failed));
     return true;
-  });
-  addTearDown(() => messenger.setMockMethodCallHandler(_channel, null));
-  return calls;
+  };
+  addTearDown(() => SystemNotifications.debugSender = null);
+  return sent;
 }
 
 /// 从"平台"推一条生命周期消息（与原生侧同一条通道）。
@@ -58,39 +58,39 @@ void main() {
     await _lifecycle(AppLifecycleState.resumed, tester);
     expect(AppPresence.isForeground, isTrue);
 
-    final calls = _mockNotificationsChannel();
+    final sent = _mockSender();
     expect(await _showReply(), isFalse, reason: '前台时不算"真的交给了系统"');
-    expect(calls, isEmpty, reason: '回复就在界面上，不该再弹系统通知');
+    expect(sent, isEmpty, reason: '回复就在界面上，不该再弹系统通知');
   }, skip: !_supported);
 
   testWidgets('切到别的程序（inactive）才发，回到前台后又不再发', (tester) async {
     AppPresence.install();
     await _lifecycle(AppLifecycleState.resumed, tester);
-    final calls = _mockNotificationsChannel();
+    final sent = _mockSender();
 
     await _lifecycle(AppLifecycleState.inactive, tester);
     expect(AppPresence.isForeground, isFalse);
     expect(await _showReply(), isTrue);
-    expect(calls, hasLength(1));
-    expect(calls.single.method, 'showReply');
-    expect(calls.single.arguments['title'], '设计角色卡');
+    expect(sent, hasLength(1));
+    expect(sent.single.title, '设计角色卡');
+    expect(sent.single.failed, isFalse);
 
     await _lifecycle(AppLifecycleState.resumed, tester);
     expect(AppPresence.isForeground, isTrue);
     expect(await _showReply(), isFalse);
-    expect(calls, hasLength(1), reason: '回到窗口之后不再追加通知');
+    expect(sent, hasLength(1), reason: '回到窗口之后不再追加通知');
   }, skip: !_supported);
 
   testWidgets('最小化（hidden）也算不在前台', (tester) async {
     AppPresence.install();
     await _lifecycle(AppLifecycleState.resumed, tester);
-    final calls = _mockNotificationsChannel();
+    final sent = _mockSender();
 
     await _lifecycle(AppLifecycleState.inactive, tester);
     await _lifecycle(AppLifecycleState.hidden, tester);
     expect(AppPresence.isForeground, isFalse);
     expect(await _showReply(), isTrue);
-    expect(calls, hasLength(1));
+    expect(sent, hasLength(1));
 
     // 收尾回到前台，别把后面的用例留在后台状态
     await _lifecycle(AppLifecycleState.inactive, tester);
@@ -100,14 +100,14 @@ void main() {
   testWidgets('手机切后台（paused）也算不在前台', (tester) async {
     AppPresence.install();
     await _lifecycle(AppLifecycleState.resumed, tester);
-    final calls = _mockNotificationsChannel();
+    final sent = _mockSender();
 
     await _lifecycle(AppLifecycleState.inactive, tester);
     await _lifecycle(AppLifecycleState.hidden, tester);
     await _lifecycle(AppLifecycleState.paused, tester);
     expect(AppPresence.isForeground, isFalse);
     expect(await _showReply(), isTrue);
-    expect(calls, hasLength(1));
+    expect(sent, hasLength(1));
 
     // 收尾：paused → hidden → inactive → resumed
     for (final state in const [

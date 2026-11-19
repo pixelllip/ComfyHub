@@ -151,6 +151,43 @@ fn echo_retry_is_skipped_when_the_body_would_not_change() {
     );
 }
 
+/// **建连重试的预算要收着**：重试是为了扛"代理抽一下"，不是为了把用户吊在转圈里。
+///
+/// 三条判据：① 至少给一次重试（一次失败就判死正是 2026-11-18 那条现场）；
+/// ② 退避是递增的（别连打，代理正在换节点时连打只会一起失败）；
+/// ③ 加起来不超过 5 秒（再长用户会以为卡死）。
+#[test]
+fn connect_retry_budget_is_bounded_and_backs_off() {
+    assert!(CONNECT_ATTEMPTS >= 2, "至少要允许重试一次");
+    let total: Duration = (0..CONNECT_ATTEMPTS - 1).map(retry_delay).sum();
+    assert!(
+        total <= Duration::from_secs(5),
+        "重试的总等待太长：{total:?}"
+    );
+    assert!(
+        retry_delay(1) > retry_delay(0),
+        "退避必须递增：{:?} vs {:?}",
+        retry_delay(0),
+        retry_delay(1)
+    );
+}
+
+/// 客户端缓存按"直连 / 代理地址"分桶：换了代理就得换一份（连接池不能串）。
+#[test]
+fn client_cache_is_keyed_by_route() {
+    use crate::infra::outbound::Route;
+    assert_eq!(client_key(&Route::Direct), "direct");
+    assert_eq!(
+        client_key(&Route::Proxy("127.0.0.1:7890".into())),
+        "proxy:127.0.0.1:7890"
+    );
+    assert_ne!(
+        client_key(&Route::Proxy("127.0.0.1:7890".into())),
+        client_key(&Route::Proxy("127.0.0.1:7891".into())),
+        "换了代理端口不能复用同一个连接池"
+    );
+}
+
 /// usage 累加：多家形状归一，多轮相加（AIH-057）。
 ///
 /// ⚠ 重点在**四个字段一个都不能少**：`prompt_tokens` / `completion_tokens` 保住了

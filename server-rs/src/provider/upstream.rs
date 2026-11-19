@@ -36,6 +36,8 @@
 //! ⚠ `MISSING_CREDENTIAL` 与 `CONFIG_ERROR` 不能混：前者是"去配一把 key"，
 //! 后者是"地址/模型填错了"—— 界面显示的下一步完全不同。
 
+use std::collections::HashMap;
+use std::sync::{Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -47,10 +49,33 @@ use crate::provider::protocol::{
 };
 use crate::web::routes::{ApiError, AppState};
 
-/// 连接超时（Kotlin 那边 `connectTimeout = 5s`）。
-pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// 连接超时。
+///
+/// ⚠ 5 秒是 Kotlin 时代"直连"的口径。**经过代理**时这一档量的是
+/// `TCP 连代理 → CONNECT 隧道 → 与目标做 TLS 握手`，冷启动 / 代理正在换节点时
+/// 5 秒会被正常波动撞破，表现就是截图里那句"连不上上游 … error sending request"
+/// （2026-11-18 用户报"同一台机器、同一个代理，App 不如 DSH 稳定"）。
+/// 10 秒与 DSH 那套 HTTP 客户端的默认建连超时同档。
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// 整次请求的超时上限。流式响应会一直有数据，所以这个值只在"上游彻底不动"时兜底。
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// **建连**最多试几次（含第一次）。
+///
+/// 只重试"连接根本没建起来"那一档：请求体还没交出去，重发不会让上游重复生成、
+/// 也不会重复计费。响应头之后才失败（`STREAM_INTERRUPTED`）走执行器的断流续写，
+/// 不在这一层重发 —— 那会真的重复花钱。
+pub const CONNECT_ATTEMPTS: usize = 3;
+
+/// 第 `attempt` 次重试之前等多久（0 → 第一次重试）。退避刻意短：代理抽一下通常
+/// 几百毫秒就恢复，等太久用户只会觉得"卡住了"。
+pub fn retry_delay(attempt: usize) -> Duration {
+    const BACKOFFS: [Duration; 2] = [Duration::from_millis(400), Duration::from_millis(1200)];
+    BACKOFFS
+        .get(attempt)
+        .copied()
+        .unwrap_or(*BACKOFFS.last().unwrap_or(&Duration::from_millis(1200)))
+}
 /// 上游报错正文的截断上限（超过就没什么信息量了，还会把界面刷屏）。
 pub const ERROR_BODY_MAX: usize = 1200;
 
@@ -181,17 +206,71 @@ pub fn redact(raw: &str, secret: Option<&str>) -> String {
     }
 }
 
+/// 已建好的客户端（按"直连 / 各个代理地址"各一份）。
+///
+/// # 为什么要缓存（2026-11-18 现场）
+///
+/// 以前是**每次请求现造一个** `reqwest::Client`。造出来的客户端带着自己的连接池，
+/// 用完就丢 —— 于是每一次上游往返（每一条消息、工具循环的每一轮）都要重新
+/// `TCP 连代理 → CONNECT → TLS 握手`，一次都不能复用。
+///
+/// 代价有两层：① 延迟与 CPU（rustls 每次建客户端都要装一遍根证书）；
+/// ② **稳定性** —— 经过代理时，每多一次新建连接就多一次被代理抖动 / 拒绝的窗口，
+/// 而这条链路上一次失败就是整条回复失败。同一台机器、同一个代理，DSH 那套
+/// HTTP 客户端是复用连接的，所以它稳、这个 App 不稳（用户的原话）。
+/// 复用连接之后，第二条消息起几乎不再新建隧道。
+///
+/// 键里带代理地址：换了代理（或换成直连）自然换一份新的，旧的那份留在表里也无妨
+/// —— 一个进程里代理地址不会有很多个。
+static CLIENTS: OnceLock<StdMutex<HashMap<String, reqwest::Client>>> = OnceLock::new();
+
+/// 缓存键：直连 / 某个代理地址。
+fn client_key(route: &crate::infra::outbound::Route) -> String {
+    match route {
+        crate::infra::outbound::Route::Direct => "direct".to_string(),
+        crate::infra::outbound::Route::Proxy(addr) => format!("proxy:{addr}"),
+    }
+}
+
 /// 造一个 HTTP 客户端：**不跟随重定向** + 按 [`crate::infra::outbound`] 选代理。
 ///
-/// 每次请求现造一个：代理是按**目标主机**定的（公网走、内网直连），
-/// 而 `reqwest::Client` 的代理是客户端级的。造客户端的开销远小于一次 HTTPS 握手。
+/// 走 [`client_for_route`]：同一个出口复用同一个客户端（连接池 / TLS 会话都在里面）。
 pub fn client_for(host: &str) -> Result<reqwest::Client, ApiError> {
+    client_for_route(&crate::infra::outbound::route(host))
+}
+
+/// 按**已经算好的**路由取客户端（一次请求里别重复读注册表 / 重算路由）。
+pub fn client_for_route(
+    route: &crate::infra::outbound::Route,
+) -> Result<reqwest::Client, ApiError> {
+    let key = client_key(route);
+    let cache = CLIENTS.get_or_init(|| StdMutex::new(HashMap::new()));
+    if let Some(client) = cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .cloned()
+    {
+        return Ok(client);
+    }
+    let client = build_client(route)?;
+    // 并发时可能有两个线程同时走到这里：后到的那个用先进表的，不覆盖 ——
+    // 覆盖会把前一个刚温热起来的连接池整个丢掉。
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    Ok(guard.entry(key).or_insert(client).clone())
+}
+
+fn build_client(route: &crate::infra::outbound::Route) -> Result<reqwest::Client, ApiError> {
     let mut builder = reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(REQUEST_TIMEOUT)
+        // 空转的连接别养太久（代理侧可能更早把它掐了，留着一个死连接只会多一次失败）……
+        .pool_idle_timeout(Duration::from_secs(60))
+        // ……再用 TCP keepalive 戳一下，避免 NAT / 代理把"看起来还开着"的隧道丢掉。
+        .tcp_keepalive(Duration::from_secs(30))
         // 规则 2：**绝不跟随重定向**（密钥不能被带到别的域名）
         .redirect(reqwest::redirect::Policy::none());
-    match crate::infra::outbound::route(host) {
+    match route {
         crate::infra::outbound::Route::Proxy(addr) => {
             let proxy = reqwest::Proxy::all(format!("http://{addr}"))
                 .map_err(|e| ApiError::internal(format!("代理地址不合法：{e}")))?;
@@ -297,7 +376,10 @@ where
         request.max_output_tokens,
     );
 
-    let client = client_for(&host)?;
+    // 路由**只算一次**：同一份结果既用来取客户端、写日志，也写进错误信息 ——
+    // 以前三处各算一次，系统代理那一档每次都要起一个 `reg query` 子进程。
+    let route = crate::infra::outbound::route(&host);
+    let client = client_for_route(&route)?;
     // 默认头 → 鉴权头 → 自定义头（后者覆盖同名的前两者，大小写不敏感）
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert(
@@ -324,7 +406,8 @@ where
     // 这一轮是不是**补了空 `reasoning` 项**才成功的（执行器据此让余下的轮次也补）。
     let mut echo_forced = false;
     let response = loop {
-        let builder = client.post(&url).headers(headers.clone()).json(&body);
+        // 这一轮已经因"建连失败"重试过几次（下面按 `CONNECT_ATTEMPTS` 收口）
+        let mut connect_attempt = 0usize;
 
         // 只记 provider / 端点 / 协议 / 模型，**绝不记 header 与请求体**
         eprintln!(
@@ -333,25 +416,66 @@ where
             request.api.wire(),
             request.model,
             request.tools.len(),
-            crate::infra::outbound::route(&host).describe()
+            route.describe()
         );
 
-        // ⚠ 等响应头这一步**也必须能被取消叫醒**：上游迟迟不开口时这里能挂几百秒，
-        // 只等 `send()` 的话"停止"完全没反应（现场就是这么卡住的）。
-        let response = tokio::select! {
-            biased;
-            _ = wait_cancelled(&mut cancel) => return Err(cancelled_error()),
-            response = builder.send() => response.map_err(|e| {
-                ApiError::ai(
-                    "PROVIDER_UNREACHABLE",
-                    format!(
-                        "连不上上游（{}）：{}｜本次路径：{}",
-                        safe_endpoint(&url),
-                        trim_error(&e.to_string()),
-                        crate::infra::outbound::route(&host).describe()
-                    ),
-                )
-            })?,
+        // 内层只负责"把响应头拿到手"：建连失败按退避重发，其余错误直接抛。
+        let response = 'connect: loop {
+            let builder = client.post(&url).headers(headers.clone()).json(&body);
+
+            // ⚠ 等响应头这一步**也必须能被取消叫醒**：上游迟迟不开口时这里能挂几百秒，
+            // 只等 `send()` 的话"停止"完全没反应（现场就是这么卡住的）。
+            let sent = tokio::select! {
+                biased;
+                _ = wait_cancelled(&mut cancel) => return Err(cancelled_error()),
+                sent = builder.send() => sent,
+            };
+
+            let error = match sent {
+                Ok(response) => break 'connect response,
+                Err(e) => e,
+            };
+
+            // reqwest 的 `Display` 只有 "error sending request" 这一句，真正的原因
+            // （`tcp connect error` / 代理拒绝 CONNECT / 握手超时）在 `source()` 链上。
+            // 2026-11-18 用户看到的就是那句没有下文的英文 —— 必须先摊开，再决定重不重试。
+            let cause = error_chain(&error);
+
+            // ★ **建连失败可以原样重发**：连接压根没建起来，请求体一个字节都没交出去，
+            //   既不会让上游重复生成、也不会重复计费。这是"代理抽一下"唯一救得回来的档。
+            //   只认 `is_connect()`：响应头之前的总超时（`is_timeout`）可能已经送到上游了，
+            //   重发就是重复花钱 —— 那一档交给用户按「重试」。
+            if error.is_connect() && connect_attempt + 1 < CONNECT_ATTEMPTS && !cancelled() {
+                let delay = retry_delay(connect_attempt);
+                connect_attempt += 1;
+                eprintln!(
+                    "连不上上游（{}）：{cause}｜第 {connect_attempt}/{} 次重试（{}ms 后）｜本次路径：{}",
+                    safe_endpoint(&url),
+                    CONNECT_ATTEMPTS - 1,
+                    delay.as_millis(),
+                    route.describe()
+                );
+                tokio::select! {
+                    biased;
+                    _ = wait_cancelled(&mut cancel) => return Err(cancelled_error()),
+                    _ = tokio::time::sleep(delay) => {}
+                }
+                continue 'connect;
+            }
+
+            let retried = if connect_attempt > 0 {
+                format!("（已重试 {connect_attempt} 次）")
+            } else {
+                String::new()
+            };
+            return Err(ApiError::ai(
+                "PROVIDER_UNREACHABLE",
+                format!(
+                    "连不上上游（{}）{retried}：{cause}｜本次路径：{}",
+                    safe_endpoint(&url),
+                    route.describe()
+                ),
+            ));
         };
 
         let status = response.status().as_u16();
@@ -780,12 +904,6 @@ pub fn safe_endpoint(url: &str) -> String {
 /// 取主机名（决定走不走代理、以及鉴权头之外的一切）。
 pub fn host_of(url: &str) -> Option<String> {
     url::Url::parse(url).ok()?.host_str().map(str::to_string)
-}
-
-/// 上游/网络错误文本的压缩：换行变空格、按字符截断（进错误信息的只有这一句）。
-fn trim_error(raw: &str) -> String {
-    let one_line = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    one_line.chars().take(300).collect()
 }
 
 /// 把错误链摊成一句话（`外层：里层：根因`）。

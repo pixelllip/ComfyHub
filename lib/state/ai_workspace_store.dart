@@ -67,6 +67,18 @@ class AiQueuedMessage {
     if (attachments.isNotEmpty) return '（${attachments.length} 个附件）';
     return '（空消息）';
   }
+
+  /// 输入区上方那条**提示横幅**用的短摘要（最多 [maxRunes] 个字符）。
+  ///
+  /// 提问正文可能是一整段生图提示词（几百上千字），而横幅只是一句"这条在排队"。
+  /// 直接拿 [preview] 拼进去会把输入区顶掉大半屏（2026-11-19 用户报的"提示信息占用过长"）。
+  /// 横幅只需要认出是哪一条，完整正文在下面的队列里看得到。
+  String shortPreview({int maxRunes = 46}) {
+    final text = preview;
+    final runes = text.runes.toList();
+    if (runes.length <= maxRunes) return text;
+    return '${String.fromCharCodes(runes.take(maxRunes))}…';
+  }
 }
 
 /// AI 工作台状态。
@@ -3071,6 +3083,12 @@ class AiWorkspaceStore extends ChangeNotifier {
   /// 读一份本机工作流原文（路径准入在后端）。
   Future<String> readWorkflowFile(String path) => _api.readWorkflowFile(path);
 
+  /// 读一个**文本附件**（工作流 JSON）的正文：输入区 / 气泡点开蓝图编辑用。
+  ///
+  /// 失败**原样抛**：调用方要把"这个附件打不开"如实说出来，不能退成空白页。
+  Future<String> readAttachmentText(String attachmentId) =>
+      _api.readAttachmentText(attachmentId);
+
   /// 把改过的工作流存成文件（落点由后端白名单决定）。
   Future<SavedWorkflow> saveWorkflow({required String raw, String? name}) =>
       _api.saveWorkflow(raw: raw, name: name);
@@ -3160,7 +3178,7 @@ class AiWorkspaceStore extends ChangeNotifier {
       await openConversation(target);
       if (conversation?.id != target) {
         // 会话打不开（被删 / 库里没有）：如实说并跳过，别把问题发到别的会话里。
-        notice = '排队的问题发不出去，已跳过：${item.preview}（打开原来的会话失败）';
+        notice = '排队的问题发不出去，已跳过：${item.shortPreview()}（打开原来的会话失败）';
         notifyListeners();
         return;
       }
@@ -3179,11 +3197,11 @@ class AiWorkspaceStore extends ChangeNotifier {
     if (blocked != null) {
       // 排队的这条**发不出去**：如实说并跳过，不能悄悄消失。
       attachments.clear();
-      notice = '排队的问题发不出去，已跳过：${item.preview}（$blocked）';
+      notice = '排队的问题发不出去，已跳过：${item.shortPreview()}（$blocked）';
       notifyListeners();
       return;
     }
-    notice = '正在回答排队的问题：${item.preview}';
+    notice = '正在回答排队的问题：${item.shortPreview()}';
     await _sendNow(item.message);
   }
 
@@ -3199,11 +3217,11 @@ class AiWorkspaceStore extends ChangeNotifier {
     queuedMessages.insert(0, item);
     if (sending) {
       await stop(atActionEnd: true);
-      notice = '当前这一轮结束就回答：${item.preview}';
+      notice = '当前这一轮结束就回答：${item.shortPreview()}';
       notifyListeners();
       return;
     }
-    notice = '正在回答：${item.preview}';
+    notice = '正在回答：${item.shortPreview()}';
     notifyListeners();
     unawaited(_pumpQueue());
   }
@@ -3657,7 +3675,12 @@ class AiWorkspaceStore extends ChangeNotifier {
               status: 'failed',
             );
             failure = event.message ?? '运行失败';
-            error = '[${event.code ?? 'ERROR'}] $failure';
+            // 原因挂在**这条气泡**上（与「重试」同一行），不再往输入框上方那条
+            // 关不掉的横幅里塞一份 —— 那是两处显示同一件事，而且那处关不掉。
+            _replyFailures[assistantMessageId] = AiReplyFailure(
+              code: event.code,
+              message: failure,
+            );
           case 'run.cancelled':
             cancelled = true;
             _replaceMessage(
@@ -3689,8 +3712,9 @@ class AiWorkspaceStore extends ChangeNotifier {
         }
       }
     } catch (e) {
-      error = '事件流中断，$e';
+      // 事件流断了也是"这条回复失败"：原因同样挂在气泡上（同 run.failed 一处）
       if (failure.isEmpty) failure = '事件流中断，$e';
+      _replyFailures[assistantMessageId] = AiReplyFailure(message: failure);
     } finally {
       _activeRunId = null;
       sending = false;
@@ -3900,6 +3924,7 @@ class AiWorkspaceStore extends ChangeNotifier {
 
       if (freshAssistantId == assistantMessageId) {
         // 后端**就地复用**了那条失败气泡（它是空的）→ 同样就地换成流式占位，不新增气泡
+        _replyFailures.remove(assistantMessageId);
         messages = [
           for (final msg in messages)
             if (msg.id == assistantMessageId)
@@ -3934,8 +3959,22 @@ class AiWorkspaceStore extends ChangeNotifier {
 
   /// 这次 Run 的 id（由 `run.started` 事件记下），重试时作为 `retryOfRunId` 带回去。
   final Map<String, String> _runIds = {};
-
   String? _runIdOf(String assistantMessageId) => _runIds[assistantMessageId];
+
+  /// 本轮**刚拿到的**失败原因（助手消息 id → 原因）。
+  ///
+  /// 为什么不只靠消息里的 `failure`：`run.failed` 事件先发、Run 的终态后落库
+  /// （见 `run_lifecycle::finish_run` 的注释），所以事件到达后紧跟着的那次
+  /// `_reloadMessages` 可能还读不到 `ai_runs.error_message`。这份内存副本保证
+  /// **失败的那一帧**气泡里就有原因；下一次从库里读到了同样的字段，两边说法一致。
+  ///
+  /// 界面从这里取，不再把它写进 `error`（那是输入框上方的横幅 —— 用户明确说
+  /// 回复失败的原因要和「重试」一起放在气泡里，2026-11-18）。
+  final Map<String, AiReplyFailure> _replyFailures = {};
+
+  /// 一条助手消息**该显示**的失败原因：内存里刚收到的那份优先，其次用库里挂上来的。
+  AiReplyFailure? replyFailureOf(AiMessage message) =>
+      _replyFailures[message.id] ?? message.failure;
 
   /// **正在流式**的那条助手消息 id（`send()` / `retry()` 记下，整轮收尾时清掉）。
   String? _activeAssistantId;
@@ -4366,6 +4405,11 @@ class AiWorkspaceStore extends ChangeNotifier {
       ]);
       _pruneLiveState();
       _pruneQuestionAnswers();
+      // 失败原因只跟着"仍然失败"的那条：重试成功 / 状态被改写之后，
+      // 内存里那份原因必须一起丢掉（否则气泡上会挂着上一次的原因）。
+      _replyFailures.removeWhere(
+        (id, _) => !messages.any((m) => m.id == id && m.status == 'failed'),
+      );
       _syncConversationStats();
     } catch (_) {
       // 保留本地已有的流式内容，别因为一次刷新失败把回复擦掉
@@ -4382,6 +4426,16 @@ class AiWorkspaceStore extends ChangeNotifier {
 
   void clearNotice() {
     notice = null;
+    notifyListeners();
+  }
+
+  /// 关掉输入区上方那条错误提示。
+  ///
+  /// 以前它没有关闭按钮：一旦发生"启动失败 / 停止失败"这类**没有对应气泡**的错误，
+  /// 那一行就一直挂在输入框上方直到下一次发送。回复本身失败的原因已经改到气泡里
+  /// （与「重试」同一行），这里只剩操作类错误，能自己关掉才对。
+  void clearError() {
+    error = null;
     notifyListeners();
   }
 }

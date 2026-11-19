@@ -51,6 +51,13 @@ pub struct WorkflowFile {
     pub bytes: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modified_at: Option<String>,
+    /// **从哪儿读到的**：`user\<账号>\workflows` 的目录。
+    ///
+    /// 界面要如实标明来源（用户 2026-11-18 要求）：只写"已入库"看不出这份文件
+    /// 是 ComfyUI 哪个账号目录里的。`source` 是稳定的小写来源码，`source_dir`
+    /// 是完整目录（界面按最后两段缩略显示，悬停看全路径）。
+    pub source: String,
+    pub source_dir: String,
     /// `ui` = 界面格式（nodes/links）；`api` =「导出（API）」的节点图；`unknown` = 读不出来
     pub format: String,
     #[serde(skip)]
@@ -58,6 +65,11 @@ pub struct WorkflowFile {
     /// 已经在本项目库里的话，这是那份提示词的 id（可以直接 `comfy_submit(promptId=…)`）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_id: Option<i64>,
+    /// 这份工作流已经**绑定到画廊产物**多少张（`media_assets.prompt_id` 数）。
+    ///
+    /// 非 0 表示它不是"一份还没跑过的文件"，而是历史产物的来源：蓝图只读，
+    /// 免得把"那张图当时是怎么跑的"改掉。0 = 还没绑定，可编辑。
+    pub gallery_media_count: i64,
 }
 
 // ---------------------------------------------------------------------------
@@ -770,9 +782,12 @@ pub fn scan(dirs: &[PathBuf], query: Option<&str>, limit: usize) -> Vec<Workflow
                 path: path.to_string_lossy().to_string(),
                 bytes: size,
                 modified_at,
+                source: "comfyui".into(),
+                source_dir: dir.to_string_lossy().to_string(),
                 format,
                 sha256: sha256_hex(&bytes),
                 prompt_id: None,
+                gallery_media_count: 0,
             });
         }
     }
@@ -843,11 +858,36 @@ pub fn workflows_json(
 
     let dirs = workflow_dirs(&state.project_root(), output_dir.as_deref());
     let limit = query.limit.unwrap_or(50);
-    Ok(list_json(&dirs, query.q.as_deref(), limit, |sha| {
-        // 库里已有的对应关系：`comfy_load_workflow` 用的是**同一把钥匙** `file:<sha256>`，
-        // 因此这里天然幂等（查库失败按"未入库"处理，一次查询失败不应使整个列表失败）
-        library_prompt_id(state, sha)
-    }))
+    Ok(list_json(
+        &dirs,
+        query.q.as_deref(),
+        limit,
+        |sha| {
+            // 库里已有的对应关系：`comfy_load_workflow` 用的是**同一把钥匙** `file:<sha256>`，
+            // 因此这里天然幂等（查库失败按"未入库"处理，一次查询失败不应使整个列表失败）
+            library_prompt_id(state, sha)
+        },
+        |prompt_id| {
+            // "这份工作流已经绑定了几张画廊产物"：非 0 时蓝图只读（历史不能改）。
+            // 与上面同一条纪律：查库失败按 0 处理，不让整个列表挂掉。
+            gallery_media_count(state, prompt_id)
+        },
+    ))
+}
+
+/// 拿 `promptId` 问库："这份工作流绑定了多少张画廊产物"。
+pub(crate) fn gallery_media_count(state: &crate::web::routes::AppState, prompt_id: i64) -> i64 {
+    state
+        .with(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT COUNT(*) FROM media_assets WHERE prompt_id = ?1",
+                    rusqlite::params![prompt_id],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap_or(0))
+        })
+        .unwrap_or(0)
 }
 
 /// 拿 `file:<sha256>` 问库："这份文件已经在库里了吗"。
@@ -877,10 +917,14 @@ pub fn list_json(
     query: Option<&str>,
     limit: usize,
     library_prompt_id: impl Fn(&str) -> Option<i64>,
+    gallery_media_count: impl Fn(i64) -> i64,
 ) -> serde_json::Value {
     let mut files = scan(dirs, query, MAX_FILES);
     for f in files.iter_mut() {
         f.prompt_id = library_prompt_id(&f.sha256);
+        if let Some(id) = f.prompt_id {
+            f.gallery_media_count = gallery_media_count(id);
+        }
     }
     let total = files.len();
     let shown: Vec<&WorkflowFile> = files.iter().take(limit.clamp(1, MAX_FILES)).collect();
@@ -905,8 +949,18 @@ pub fn list_json(
                 m.insert("path".into(), serde_json::json!(f.path));
                 m.insert("bytes".into(), serde_json::json!(f.bytes));
                 m.insert("modifiedAt".into(), serde_json::json!(f.modified_at));
+                m.insert("source".into(), serde_json::json!(f.source));
+                m.insert("sourceDir".into(), serde_json::json!(f.source_dir));
                 m.insert("format".into(), serde_json::json!(f.format));
                 m.insert("inLibrary".into(), serde_json::json!(f.prompt_id.is_some()));
+                // 只有真的绑定过画廊产物才给这个键（0 不出现 = "还没跑过"，
+                // 与 `promptId` 的可空键规矩一致；界面缺省按 0 处理）。
+                if f.gallery_media_count > 0 {
+                    m.insert(
+                        "galleryMediaCount".into(),
+                        serde_json::json!(f.gallery_media_count),
+                    );
+                }
                 if let Some(id) = f.prompt_id {
                     m.insert("promptId".into(), serde_json::json!(id));
                 }

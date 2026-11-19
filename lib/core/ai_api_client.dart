@@ -772,6 +772,25 @@ class AiApiClient {
     }) as Map,
   );
 
+  /// 读一个**文本附件**（`.json` 工作流）的正文。
+  ///
+  /// 与 `readWorkflowFile` 的区别：那条走的是**本机 ComfyUI 路径**，这条走附件 id。
+  /// 工作台里"点 JSON 附件 → 进蓝图编辑"必须有它 —— 否则只能预览文本。
+  Future<String> readAttachmentText(String attachmentId) async {
+    final token = tokenProvider?.call();
+    final res = await _client.get(
+      _uri('/api/ai/attachments/$attachmentId/file'),
+      headers: {
+        'Accept': 'text/plain, application/json',
+        if (token != null && token.isNotEmpty) 'X-ComfyHub-Token': token,
+      },
+    );
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw AiApiException(res.statusCode, '读取附件正文失败（HTTP ${res.statusCode}）');
+    }
+    return utf8.decode(res.bodyBytes, allowMalformed: true);
+  }
+
   /// 本机 ComfyUI 已保存的工作流文件（「选择现有工作流」用，只读）。
   Future<ComfyWorkflowList> listWorkflowFiles({
     String? q,

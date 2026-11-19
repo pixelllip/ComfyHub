@@ -85,6 +85,9 @@ fn 文件不在时跳过但要写进没附上的那一句() {
     assert_eq!(batch.images.len(), 1);
     assert!(batch.text.contains("没附上的"), "{}", batch.text);
     assert!(batch.text.contains("gone.png"), "{}", batch.text);
+    // 落库清单**只记真的附上了的那几条**：没通过准入的图不能变成"重试时再附一次"
+    assert_eq!(batch.entries.len(), 1);
+    assert_eq!(batch.entries[0]["path"], path.as_str());
     testpaths::cleanup(&root);
 }
 

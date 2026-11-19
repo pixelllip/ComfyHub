@@ -24,19 +24,27 @@ async fn capture_workflows_lists_files_with_the_same_keys() {
         vec![
             "bytes",
             "format",
+            "galleryMediaCount",
             "inLibrary",
             "modifiedAt",
             "name",
             "path",
-            "promptId"
+            "promptId",
+            "source",
+            "sourceDir"
         ],
         "file 的键集合"
     );
     assert_eq!(file["name"], "krea2_hd.json");
     assert_eq!(file["format"], "ui");
+    // 来源与修改时间都是界面必须显示的（2026-11-18 用户要求）
+    assert_eq!(file["source"], "comfyui");
+    assert!(!file["sourceDir"].as_str().unwrap().is_empty());
     // `file:<sha256>` 是**同一把钥匙**：在库里就得如实说，并且给出可以直接提交的 promptId
     assert_eq!(file["inLibrary"], true);
     assert_eq!(file["promptId"], 10);
+    // 这份工作流绑定了 1 张画廊产物 → 界面据此挂只读锁
+    assert_eq!(file["galleryMediaCount"], 1, "body={body}");
     assert!(
         !body["dirs"].as_array().unwrap().is_empty(),
         "三份来源里的项目内 comfyui 必须被认出来"

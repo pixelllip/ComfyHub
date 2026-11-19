@@ -506,6 +506,9 @@ pub fn start(
             unique_ids.push(id.clone());
         }
     }
+    // 附件块要带上**原始文件名**：界面靠它认出 `.json` 工作流并画成只读快照卡；
+    // 以前只存 id，气泡里只能显示"附件"（用户 2026-11-18 反馈）。
+    let mut attachment_names: Vec<(String, String)> = Vec::new();
     if !unique_ids.is_empty() {
         // 准入要的是模型的**能力声明**（模态 / 传输 / 白名单 / 上限），
         // 那是 `AiModelDto` 才有的字段（`ModelRow` 只带执行要用的那几个）。
@@ -521,6 +524,7 @@ pub fn start(
             let dto = crate::media::attachments::get(state, id)?.ok_or_else(|| {
                 ApiError::ai("CONFIG_ERROR", format!("附件不存在或已被删除: {id}"))
             })?;
+            attachment_names.push((id.clone(), dto.name.clone()));
             let fact = crate::media::strict_intake::AttachmentFact {
                 name: dto.name.clone(),
                 modality: Some(dto.modality.clone()),
@@ -617,7 +621,12 @@ pub fn start(
             for id in unique_ids.iter() {
                 parts.push(crate::ai::conversations::AiMessagePartDto {
                     r#type: "attachment".into(),
-                    text: None,
+                    // 名字给界面显示（并让 `.json` 工作流能进只读蓝图快照）；
+                    // 执行器只读 `attachment_id`，不会把它拼进模型上下文。
+                    text: attachment_names
+                        .iter()
+                        .find(|(attachment_id, _)| attachment_id == id)
+                        .map(|(_, name)| name.clone()),
                     attachment_id: Some(id.clone()),
                     tool_call_id: None,
                     json_payload: None,

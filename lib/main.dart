@@ -11,11 +11,16 @@ import 'core/inbound_auth_api.dart';
 import 'core/portable_paths.dart';
 import 'core/settings_store.dart';
 import 'core/system_accent.dart';
+import 'core/system_notifications.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // 前台 / 后台的唯一判据：界面正被看着时不发系统通知（见 core/system_notifications.dart）。
   AppPresence.install();
+  // Windows 的系统通知在发第一条之前要先登记 toast 的 AUMID
+  // （`local_notifier.setup`，见 core/system_notifications.dart 的 init）。
+  // 失败只留日志：通知是顺带提醒，不能拦住启动。
+  await SystemNotifications.init();
   // ⚠ **只在有 libmpv 的平台上初始化**（Windows）。
   //
   // 安卓 / iOS 的内嵌播放走官方 `video_player`（见 `widgets/video_view.dart` 的

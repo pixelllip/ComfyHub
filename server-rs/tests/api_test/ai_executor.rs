@@ -1566,18 +1566,12 @@ async fn start_run_validates_then_creates_messages_and_run() {
     assert_eq!(assistant["role"], "assistant");
     assert_eq!(assistant["seq"], 3);
 
-    // 执行器是**后台任务**：真实上游是 `127.0.0.1:9`（没人监听），所以它很快会失败。
-    // 这条断言钉的是**语义**：Run 绝不会永远停在 running（那会让界面一直转圈）
-    let mut run = serde_json::Value::Null;
-    for _ in 0..60 {
-        let (_, value) =
-            get_json(router_for(state.clone()), &format!("/api/ai/runs/{run_id}")).await;
-        run = value;
-        if run["status"] != "running" {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
+    // 执行器是**后台任务**：真实上游是 `127.0.0.1:9`（没人监听），所以它一定会失败。
+    // 这条断言钉的是**语义**：Run 绝不会永远停在 running（那会让界面一直转圈）。
+    // ⚠ 别再用"3 秒内必失败"的短循环：建连失败现在会**退避重试**
+    //   （`CONNECT_ATTEMPTS`，见 `provider::upstream`），本机连一个关闭的端口
+    //   实测单次就要 ~2 秒（2026-11-18），3 秒会误报成"卡住"。
+    let run = wait_for_run(&state, &run_id).await;
     assert_eq!(run["status"], "failed", "连不上上游要如实失败：{run}");
     assert_eq!(run["errorCode"], "PROVIDER_UNREACHABLE");
     assert_eq!(run["reasoningEffort"], "off");

@@ -224,6 +224,8 @@ class _PromptDetailPageState extends State<PromptDetailPage> {
                     title: p.title.isEmpty ? '未命名提示词' : p.title,
                     load: () => store.api.promptWorkflow(p.id),
                     blueprint: store.api.workflowBlueprint,
+                    // 这条提示词已经产出过画廊产物 → 工作流是历史，蓝图只读。
+                    readOnly: p.mediaCount > 0,
                     saveBlueprint: (raw, name) =>
                         store.api.saveWorkflow(raw: raw, name: name),
                   ),

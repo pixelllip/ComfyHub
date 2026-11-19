@@ -69,6 +69,14 @@ dependencies:
   webview_all: ^1.5.0
   material_ui: ^1.11.0
 
+  # --- AI 回复的系统通知 ---
+  # Windows 用 `local_notifier`（WinToast）发真正的系统 toast：点通知的
+  # `Activated` 事件在本进程里就能收到。**别再自己调 `Shell_NotifyIcon` 发气泡** ——
+  # 气泡被点开时系统只回 `NIN_BALLOONUSERCLICK`，不把"切前台"的权限交过来，
+  # 后台进程的 `SetForegroundWindow` 一律被拒（2026-11-18 用户报的
+  # "点通知回不到前台"）。点开后的窗口动作由 `comfyhub/window` 通道（runner 侧，
+  # windows/runner/window_channel.cpp）负责：还原 / 显示 / 切前台 + 收起通知中心浮层。
+  local_notifier: ^0.1.6
 dev_dependencies:
   flutter_test:
     sdk: flutter
