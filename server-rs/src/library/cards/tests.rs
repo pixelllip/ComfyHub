@@ -465,11 +465,12 @@ fn 工具_view_examples_把示例图交给执行器附给模型() {
     .unwrap();
     assert!(out.content.contains("画风卡"), "{}", out.content);
     assert!(
-        out.content.contains(&format!("示例 #{media_id}")),
-        "{}",
+        out.content.contains(&format!("example.png（#{media_id}）")),
+        "示例要用文件名在前（用户只认文件名）：{}",
         out.content
     );
     assert_eq!(out.payload["count"], 1);
+    assert_eq!(out.payload["items"][0]["fileName"], "example.png");
     assert_eq!(
         out.payload["referenceImages"][0]["nodeId"],
         media_id.to_string()
@@ -545,8 +546,8 @@ fn 正文形状把正文与示例都画出来() {
     assert!(text.contains("正面提示词: A quiet girl"), "{text}");
     assert!(text.contains("负面提示词: blurry, low quality"), "{text}");
     assert!(
-        text.contains(&format!("示例产物（1）: #{sample}「sample.png」")),
-        "{text}"
+        text.contains(&format!("示例产物（1）: sample.png（#{sample}）")),
+        "示例要用文件名在前（用户只认文件名）：{text}"
     );
     assert!(!text.contains("tag"), "卡片正文不许再出现 tag 版：{text}");
 
@@ -588,4 +589,157 @@ fn 删除与不存在的行为() {
     );
     assert!(get(&conn, CardKind::Character, id).unwrap().is_none());
     assert!(!update(&conn, CardKind::Character, id, &input("Shinku")).unwrap());
+}
+
+// ---------------------------------------------------------------------------
+//  按名字找卡（2026-11-20：中文名查到 v1、看不见英文名建的 v2 / v3）
+// ---------------------------------------------------------------------------
+
+#[test]
+fn 名字片段按中英文与版本号切() {
+    assert_eq!(
+        name_tokens("御崎澪（Misaki Mio）"),
+        vec!["御崎澪", "misaki", "mio"]
+    );
+    assert_eq!(name_tokens("Misaki Mio v3"), vec!["misaki", "mio"]);
+    assert!(
+        name_tokens("DeepSeek娘——Q 版大肥鱼")
+            .iter()
+            .any(|t| t == "deepseek"),
+        "拉丁片段与汉字要分开切：{:?}",
+        name_tokens("DeepSeek娘——Q 版大肥鱼")
+    );
+}
+
+/// 用户嘴里说的是「御崎澪」，卡名是「御崎澪（Misaki Mio）」：必须对得上。
+#[test]
+fn 工具_view_examples_按部分卡名也能找到那张卡() {
+    let conn = conn();
+    let id = create(&conn, CardKind::Character, &input("御崎澪（Misaki Mio）")).unwrap();
+    let state = AppState::new(
+        conn,
+        ":memory:",
+        crate::infra::testpaths::scratch("cards-partial-name"),
+    );
+    let out = tool_view_examples(
+        &state,
+        &serde_json::json!({ "kind": "character", "name": "御崎澪" }),
+    )
+    .unwrap();
+    assert_eq!(out.payload["card"]["id"], id, "{}", out.content);
+}
+
+/// 名字对上多张：如实报多张，并把每张的 id 摆出来让模型挑，不许自己挑一张糊弄过去。
+#[test]
+fn 工具_view_examples_名字对上多张时给候选而不是乱选一张() {
+    let conn = conn();
+    let v1 = create(&conn, CardKind::Character, &input("御崎澪（Misaki Mio）")).unwrap();
+    let v2 = create(&conn, CardKind::Character, &input("Misaki Mio v2")).unwrap();
+    let v3 = create(&conn, CardKind::Character, &input("Misaki Mio v3")).unwrap();
+    let state = AppState::new(
+        conn,
+        ":memory:",
+        crate::infra::testpaths::scratch("cards-ambiguous-name"),
+    );
+    let err = tool_view_examples(
+        &state,
+        &serde_json::json!({ "kind": "character", "name": "Misaki Mio" }),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "INVALID_ARGUMENT");
+    for id in [v1, v2, v3] {
+        assert!(
+            err.message.contains(&format!("#{id}")),
+            "候选里要有 #{id}：{}",
+            err.message
+        );
+    }
+    assert!(err.message.contains("cardId"), "{}", err.message);
+}
+
+/// 搜中文名只命中 v1 时，必须把英文名建的 v2 / v3 一起摆出来（附它们的示例文件名）。
+#[test]
+fn 搜索命中一张时把同一个人物的其它版本卡也列出来() {
+    let conn = conn();
+    let sample = media(&conn, "test_01715_.png");
+    let v1 = create(&conn, CardKind::Character, &input("御崎澪（Misaki Mio）")).unwrap();
+    replace_examples(&conn, CardKind::Character, v1, &[sample]).unwrap();
+    let v3 = create(&conn, CardKind::Character, &input("Misaki Mio v3")).unwrap();
+    let v3_sample = media(&conn, "test_01745_.png");
+    replace_examples(&conn, CardKind::Character, v3, &[v3_sample]).unwrap();
+    let state = AppState::new(
+        conn,
+        ":memory:",
+        crate::infra::testpaths::scratch("cards-siblings-search"),
+    );
+
+    let out = tool_search(
+        &state,
+        CardKind::Character,
+        &serde_json::json!({ "query": "御崎澪" }),
+    )
+    .unwrap();
+    assert_eq!(out.payload["count"], 1, "中文名只命中 v1：{}", out.content);
+    assert!(
+        out.content.contains(&format!("#{v3}「Misaki Mio v3」")),
+        "同一个人物的 v3 卡要出现在搜索结果里：{}",
+        out.content
+    );
+    assert!(
+        out.content.contains("test_01745_.png"),
+        "示例文件名要一起给，不然模型还要再查一轮：{}",
+        out.content
+    );
+    assert_eq!(out.payload["related"][0]["id"], v3);
+}
+
+/// 这张卡没有示例时，回答里要给出**兄弟卡**的示例 —— 否则模型会对用户说"本机没有参考图"。
+#[test]
+fn 这张卡没示例时把兄弟卡的示例也说出来() {
+    let conn = conn();
+    let blank = create(&conn, CardKind::Character, &input("御崎澪（Misaki Mio）")).unwrap();
+    let v3 = create(&conn, CardKind::Character, &input("Misaki Mio v3")).unwrap();
+    let sample = media(&conn, "test_01745_.png");
+    replace_examples(&conn, CardKind::Character, v3, &[sample]).unwrap();
+    let state = AppState::new(
+        conn,
+        ":memory:",
+        crate::infra::testpaths::scratch("cards-siblings-empty"),
+    );
+
+    let out = tool_view_examples(
+        &state,
+        &serde_json::json!({ "kind": "character", "cardId": blank }),
+    )
+    .unwrap();
+    assert!(out.content.contains("还没有挂示例图"), "{}", out.content);
+    assert!(
+        out.content.contains("同一个人物还有这些卡"),
+        "{}",
+        out.content
+    );
+    assert!(out.content.contains("test_01745_.png"), "{}", out.content);
+}
+
+/// 一张都对不上时，名字沾边的卡要列出来，模型据此换 cardId 就行。
+#[test]
+fn 找不到卡时列出名字相近的() {
+    let conn = conn();
+    create(&conn, CardKind::Character, &input("御崎澪（Misaki Mio）")).unwrap();
+    let state = AppState::new(
+        conn,
+        ":memory:",
+        crate::infra::testpaths::scratch("cards-near-name"),
+    );
+    let err = tool_view_examples(
+        &state,
+        &serde_json::json!({ "kind": "character", "name": "御崎澪 v9" }),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "NOT_FOUND");
+    assert!(
+        err.message.contains("Misaki Mio"),
+        "名字相近的卡要摆出来：{}",
+        err.message
+    );
 }

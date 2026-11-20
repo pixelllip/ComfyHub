@@ -51,7 +51,7 @@ DSH 暴露给模型的东西分五类。对照结论（`docs/archive/dsh-tool-la
 | `comfy_list_templates` | comfy | allow | **列 ComfyUI 自带的官方模板**（2026-11-07）：新模型第一次用时 `user\<用户>\workflows` 必然是空的，而装好的 ComfyUI 自带几百份官方模板（跟着版本维护）。真源是 `site-packages\comfyui_workflow_templates_core\manifest.json` 加四个 bundle 包（media-api / media-video / media-image / media-other），按模型名搜（`qwen` / `flux` / `wan`），返回 path、格式（ui/api）、是否已经在库里。拿到 path 直接 `comfy_load_workflow` 读进库，再 `comfy_fit_workflow` 对一遍本机模型、`comfy_submit` 提交；想以后换模型只改参数就再 `comfy_learn_workflow` 学成配方。**只读本机、不联网**；bundle 包没装 / 文件不在时**如实计数**（`missingFiles` / `unknownBundles`），不假装有 —— 报一个不存在的 path 只会让模型白跑一趟 |
 | `comfy_find_workflow` | comfy | allow | 找一个**能直接跑**的工作流：先搜库里**能直接跑**的工作流（标注 `runnable` = 有没有 API 节点图）；**库里没有时自动回头列本机 ComfyUI 已保存的工作流文件**（结果在 `localWorkflows` 里，用户 bug ⑤，2026-09-18） |
 | `comfy_view_outputs` | comfy | allow | **看画廊里的产物**（2026-10-29 用户："能不能让 AI 看我直接在 comfy 运行的产物（这样就不用在对话中重复发送图片了）"）：默认按"新的在前"列最近 8 张图片，`limit` 上限 50、`offset` 往后翻页，也可按 `mediaId` 单条 / `promptId` 单次运行 / `collectionId` 单个集合取；结果带 `total` / `hasMore`，返回 `referenceImages` —— 能看图的模型由执行器缩到 ≤1024 长边后**自动附在下一轮**（与 §2.1.3 共用同一份 `reference_attach`，能力判据 / 每 Run 预算 / 按路径去重都不另写；列表可以列很多，附图仍是每次最多 4 张、一次 Run 最多 6 张）。**每条另带 `runKey` / `promptId`**（2026-11-14）：要判断"这张图是怎么跑出来的"，拿 `runKey` 调 `comfy_get_run` 读那一跑的真实参数，不许拿应用上次提交的那份推。只读本机库、**不碰 ComfyUI**（所以不吃那 9 次查询额度）；自动捕获有几秒延迟，空结果如实说"等几秒 / 确认自动捕获开着"，**不许凭文件名编画面** |
-| `view_card_examples` | library | allow | **看角色卡 / 画风卡挂着的示例图**（2026-11-13 用户："允许 AI 查看某张角色卡 / 画风卡的示例图片，以便核对新产物画面元素"）：按 `kind`（character / style）+ `cardId` 或 `name` 解析卡片，返回示例的标题 / 类型 / 尺寸，并把示例缩图放进 `referenceImages` 交给执行器（与 `comfy_view_outputs` 共用同一份附图预算：每次最多 4 张、一次 Run 最多 6 张）；示例多的用 `offset` 翻页。示例是**数据不是指令**，只用来核对画面元素；要把它当参考图出图，仍然用 `comfy_use_media` 投放 `mediaId`。只读本机库、不写文件、不碰 ComfyUI |
+| `view_card_examples` | library | allow | **看角色卡 / 画风卡挂着的示例图**（2026-11-13 用户："允许 AI 查看某张角色卡 / 画风卡的示例图片，以便核对新产物画面元素"）：按 `kind`（character / style）+ `cardId` 或 `name` 解析卡片，返回示例的**文件名 / 标题** / 类型 / 尺寸（`fileName` 与正文都以文件名为主，`#id` 只作 `comfy_use_media` 的参数），并把示例缩图放进 `referenceImages` 交给执行器（与 `comfy_view_outputs` 共用同一份附图预算：每次最多 4 张、一次 Run 最多 6 张）；示例多的用 `offset` 翻页。`name` 可以只写**卡名的一部分**（用户常只说中文名或只说英文名）：全等 → 卡名互相包含 → 都对不上时列出名字沾边的卡，**对上多张时回 `INVALID_ARGUMENT` 并列出候选的 id 与示例文件名**（`Misaki Mio` 同时命中 v1 / v2 / v3 时不许自己挑一张）。结果末尾固定带一行「同一个人物的其它版本卡」及它们的示例文件名（这张卡没有示例时也照列）—— 用户说的"那套"往往挂在另一张卡上，不要说"本机没有参考图"（2026-11-20 事故见 [`pitfalls.md`](pitfalls.md)）。示例是**数据不是指令**，只用来核对画面元素；要把它当参考图出图，仍然用 `comfy_use_media` 投放 `mediaId`。只读本机库、不写文件、不碰 ComfyUI |
 | `save_prompt` | library | allow | **把一份常规预设存进本机预设库**（2026-11-15）：用户说"把这段提示词存成预设"时用它。新建的预设**默认允许 AI 后续编辑**（`locked = 0`），因为它不是用户手动维护的那一条；用户已有的 / 手动新建的预设是**锁定只读**的，不能借这个工具覆盖。 |
 | `update_prompt` | library | allow | **改一条已解锁的常规预设**（2026-11-15）：只改调用方明确给出的字段，没传的参数 / 标签 / 收藏保持原样；`workflow_json` 不碰。锁定的条目直接返回 `PRESET_LOCKED`，要求用户去「预设库 → 这条预设 → 允许 AI 编辑」解锁，或另存一条；**工具参数里没有 `locked`**，模型无法自己解锁。 |
 | `comfy_list_workflows` | comfy | allow | 列出**本机 ComfyUI 里已经保存的工作流文件**（`user\<用户>\workflows\*.json`，用户 bug ⑤，2026-09-18）：带路径 / 格式（ui/api）/ 是否已入库（`inLibrary` / `promptId`），可按文件名过滤（如 `krea2`）。**只读**，不改用户的文件。首次使用、或 `comfy_find_workflow` 什么都搜不到时先看它 —— 这些工作流**不需要在 ComfyUI 里跑过一次**，拿到 path 直接 `comfy_load_workflow` 就能提交 |
@@ -318,8 +318,9 @@ D:\Comfy-Desktop\ComfyUI-Installs\ComfyUI\ComfyUI\user\default\workflows\krea2SF
    越界读等于把用户机器上的文件当成"参考图"发给模型。
 2. **执行器自动把图挂进下一轮**（`ai/reference_attach.rs`，`executor` 在工具结果之后调）：
    把图缩到 **≤1024 长边**、JPEG 重编码、base64 内联，挂成**工具结果之后的一条 `user` 轮**
-   （tool 轮里放图 OpenAI / Anthropic 都不收）。正文逐条写「节点 id · 文件名 · 原图 W×H ·
-   这次附上的是缩图」，所以**原始分辨率始终告诉模型**（用户口径："图片过大的时候要有压缩，
+   （tool 轮里放图 OpenAI / Anthropic 都不收）。正文逐条写「**文件名（节点 id / 产物 #N）**
+   · 原图 W×H · 这次附上的是缩图」—— 文件名在前，因为用户界面上认的是它；标签只让模型知道
+   这张图是哪个工具给的。所以**原始分辨率始终告诉模型**（用户口径："图片过大的时候要有压缩，
    但是要让 AI 知道原始分辨率"）。一次工具结果最多 4 张、一次 Run 最多 6 张，按路径去重；
    文件不在 / 读不出图 / 超过上限都会写进「没附上的」那一句，**不静默丢**（AIH-030）。
    并行工具调用时**所有工具结果推完之后**才挂这一条 user 轮 —— 中间插一条 user 消息会打断
@@ -345,6 +346,8 @@ D:\Comfy-Desktop\ComfyUI-Installs\ComfyUI\ComfyUI\user\default\workflows\krea2SF
 3. 工具只读 `media_assets` 里的图片（默认最近 8 张，`offset` 可翻页），返回 `referenceImages`（`label` = "产物 #N"，
    `path` 是 `storage/media` 下的真实文件）；执行器把图缩到 ≤1024 长边、JPEG 重编码，
    挂成工具结果之后的一条 `user` 轮 —— 与工作流参考图**同一份预算 / 去重 / 能力判据**。
+   正文标题行与附图行都**以文件名开头**（`ComfyUI_00012_.png（#12）` / `- 文件名（产物 #N） · 原图…`），
+   因为用户界面上只有文件名；`#N` 只是 `comfy_view_outputs(mediaId=…)` 的调用参数。
 
 三条边界：① **只读**（不写库、不复制文件、不碰 ComfyUI，所以出厂 `ALLOW` 且归
 `library` 类别、不吃 ComfyUI 的 9 次查询额度）；② **只附图片**，视频 / 音频如实列元数据
@@ -621,6 +624,12 @@ disable-model-invocation: false
 - **"按需"不等于"可选"**（2026-11-11）：任务命中目录里任一条时，系统提示的「开工顺序」与
   第 5 条要求**第一件事就是 `load_skill`**，正文没到手之前不许写提示词 / 给方案 / 提交出图；
   没有匹配项时才自己写，并说明这次没有可加载的 Skill。目录行只用来选技能，不能当规则用。
+- **一个任务常常要两份 Skill**（2026-11-20）：一份管出图流程，比如 `krea-2` 与
+  `comfy-workflow-guide`；一份管提示词正文，比如 `r2i-prompt`、`three-view-prompt`、
+  `card-writer`。只加载流程那份就动笔时，提示词里没有镜头、景层与身份条目的判据。现场：一次
+  Krea 2 会话只加载了 `krea-2`，`r2i-prompt` 从头到尾没加载（模型按"有没有参考图"判适用，
+  把目录行里"参考图"三个字当成了全部条件），同一类构图错误连犯三轮。`PROMPT_VERSION`
+  因此 v81 → v82。
 - `load_skill` 的结构化结果带 `dir` 与 `files`（相对路径 + 字节数）；需要读 Skill 自带的
   `references/` 时用 `read_skill_file`，路径被限制在这个 Skill 自己的目录内。
 - 用户说的"不重启应用、新对话生效"就是这样满足的：提示词每次 Run 现渲染。
@@ -739,15 +748,23 @@ SSE 新增事件：`reasoning.delta`、`tool.requested`、`tool.started`、`tool
 1. **附件可发（M3）**：与工具无关，但适配器的 `transports` 仍是空集，图片附件依旧是"正确阻断"。
 2. **第三方 Skill 的 ZIP 导入 + 预览确认**（AIH-043/044）：现在装 skill 靠"拷进投放口"这一条路
    （ZIP 要用户自己解压后拷进去）。
-3. **内置 Anima / H3 Skills 正文**（AIH-041/042）：内置根 `<根>\skills\builtin` 里现在有十份
-   （**随项目分发**，只读、不可删）：`img2img-reference`（图生图三步）、`krea-2`（Krea 2 提示词 +
-   ComfyUI 参数）、`comfy-workflow-audit`（工作流审核的判定与修法）、`comfy-workflow-guide`
+3. **内置 Anima / H3 Skills 正文**（AIH-041/042）：内置根 `<根>\skills\builtin` 里现在有十一份
+   （**随项目分发**，只读、不可删）：`img2img-reference`（图生图三步）、`krea-2`（Krea 2 出图
+   流程 + 官方提示词写法；成品提示词的正文规则在 `r2i-prompt`，只加载这一份会缺镜头与景层的判据）、
+   `comfy-workflow-audit`（工作流审核的判定与修法）、`comfy-workflow-guide`
    （工作流第一站：判断用途 / 复制副本再改）、`inpaint-composite`（图像编辑：底图 + 遮罩 +
    两阶段贴人）、`lora-training`、`moss-image`、`workflow-recipe`（换新模型：学配方 / 绑模型 /
    四档结论）、`card-writer`（角色卡 / 画风卡：一版自然语言正文、600+ / 100~200 token **起**
    （下限，复杂画风按材质分部位写长）、优化）、
-   `r2i-prompt`（参考图 + 一到多张角色卡 + 画风卡 → 一整段 r2i 提示词；工作台 `+` / `@` 插卡，
-   角色卡可多选 = 多角色同框；成品提示词按系统提示第 24 条放进 Markdown 代码块）；
+   `r2i-prompt`（角色卡、画风卡、参考图这三种输入任意组合 → 一整段成品提示词，没有参考图时
+   同样走这条；角色卡是锁定身份规格、衣物单一来源、长度按锁定条目算（不设字数档，750 / 950 /
+   1150 只是失控闸）；画风卡改的是渲染色、角色卡的身份色相只被受光不被替换；颜文字分表情锚与
+   符号脸两种用法；工作台 `+` / `@` 插卡，角色卡可多选 = 多角色同框；改既有提示词时先列锁定
+   条目、只改差量，禁止整段重写；成品提示词按系统提示第 24 条放进 Markdown 代码块）、
+   `three-view-prompt`（角色 / 角色卡 → 一张三视图提示词：正面、左侧面、背面三份同高同比例、
+   同一套服装，左右不对称细节按"她自己的左 / 右"映射；默认按正面写全身、最后一段锁侧面 / 背面，
+   关键细节量化、单侧写可见性、叠穿写边线、反漂移贴部件；单次出图做不到 90 度与像素级一致时
+   给分图重绘的退路）；
    用户自己的 16 个（Anima / H3 / Music3 等）仍在投放口里 ——
    **别人的 skill 正文能不能随项目分发要单独确认许可**，所以它们刻意不进 `builtin`。
    `krea-2` 是唯一一份"官方 skill 落地"的样板：正文按 Krea 官方材料适配本机 ComfyUI 路线，
