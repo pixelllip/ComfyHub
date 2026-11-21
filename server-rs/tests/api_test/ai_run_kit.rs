@@ -58,7 +58,15 @@ async fn run_kit_ships_every_rule_the_phone_needs() {
     // v81（2026-11-20）：表达风格新增"对用户说产物用文件名、不用入库编号 #id"。
     // v82（2026-11-20）：技能分工写死 —— 写提示词要两份 Skill（流程一份、正文一份），
     //   「开工顺序」第一条从"那一条"改成"那几条"；系统提示正文变了 → bump。
-    assert_eq!(body["promptVersion"], "v83");
+    // v84（2026-11-21）：看图可以裁局部 —— `comfy_view_outputs` 多 `region`、
+    //   `view_card_examples` 多 `region` / `exampleId`；工具 schema 与描述变了 → bump。
+    // v85（2026-11-21）：`r2i-prompt` 升到 v10 —— 颜文字改成"眼睛 + 嘴 + 神态词三件配齐"，
+    //   目录行同步改；目录行随系统提示逐字下发 → bump。
+    // v86（2026-11-21）：`r2i-prompt` 升到 v11 —— 颜文字补 8 类眼符 / 10 类嘴符与成立搭配的
+    //   记号表；目录行同步改 → bump。
+    // v87（2026-11-22）：`r2i-prompt` 定版 v13 —— 七段固定骨架、三档分数取景、姿势四要素、
+    //   示例产物优先；目录行同步改 → bump。
+    assert_eq!(body["promptVersion"], "v87");
     assert_eq!(body["nsfwEnabled"], false, "夹具里没开 NSFW");
     assert_eq!(body["inlineBudget"]["perImageBytes"], 8388608, "单图 8MB");
     assert_eq!(body["inlineBudget"]["totalBytes"], 20971520, "合计 20MB");

@@ -612,6 +612,35 @@ async fn view_outputs_returns_recent_media_as_reference_images() {
     assert_eq!(one.payload["count"], 1);
     assert_eq!(one.payload["items"][0]["id"], 101);
 
+    // 局部裁切（2026-11-21）：只附这一条产物的那一块 —— 框交给执行器的附图链路，
+    // 由它从原文件按原始分辨率裁（工具层不解码、不落盘）。
+    let crop = call_tool(
+        &state,
+        "comfy_view_outputs",
+        serde_json::json!({ "mediaId": 101, "region": "0.25,0.5,0.25,0.25" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(crop.payload["count"], 1);
+    assert_eq!(crop.payload["region"], "0.250,0.500,0.250,0.250");
+    let crop_refs = crop.payload["referenceImages"].as_array().unwrap();
+    assert_eq!(crop_refs.len(), 1, "裁切只附一块：{}", crop.content);
+    assert_eq!(crop_refs[0]["nodeId"], "101");
+    assert_eq!(crop_refs[0]["region"], "0.250,0.500,0.250,0.250");
+    assert!(
+        crop.content.contains("局部") && crop.content.contains("不是整张"),
+        "正文要说清附的是局部：{}",
+        crop.content
+    );
+    // region 单独给：一页里裁哪张说不清，**报错**而不是静默裁第一张
+    let no_media = call_tool(
+        &state,
+        "comfy_view_outputs",
+        serde_json::json!({ "region": "0.1,0.1,0.2,0.2" }),
+    )
+    .await;
+    assert!(no_media.is_err(), "region 必须和 mediaId 一起给");
+
     // 不存在：**空结果 + 一句下一步**，不要报成工具错误让模型反复重试
     let none = call_tool(
         &state,

@@ -16,6 +16,17 @@
 //!    但写明"这条看不了" —— 不许假装看到了。
 //! 3. **自动捕获有延迟**：刚在 ComfyUI 里跑完的那一两张可能还没轮询入库。空结果要如实说
 //!    "等几秒再试 / 确认自动捕获开着"，**绝不许**凭文件名编画面。
+//!
+//! # 局部裁切（`mediaId` + `region`，2026-11-21）
+//!
+//! 附给模型的缩图长边只有 1024，原图里只占一小块的元素（瞳色 / 发饰 / 花纹 / 手）在缩图里
+//! 可能只剩几十像素，核对"这张卡的元素画出来没有"时只能猜。所以单看一条产物时可以带
+//! `region`（归一化 `"x,y,w,h"`，0~1，左上角原点）：裁切在
+//! [`crate::ai::reference_attach`] 的附图链路上做 —— **从原文件按原始分辨率裁**，那一块
+//! 自己再缩到 ≤1024，等于让模型"放大看"。
+//!
+//! 裁图**不落盘**（只在内存里裁、附完就没了），所以这条工具仍然是只读的；框写错时报错，
+//! **绝不退回整张图**（那会让模型以为自己看的是局部）。
 
 use serde_json::{json, Value};
 
@@ -79,6 +90,37 @@ pub fn tool_view_outputs(state: &AppState, arguments: &Value) -> Result<ToolOutc
         .and_then(Value::as_i64)
         .filter(|id| *id > 0);
 
+    // 局部裁切：只有"单看一条"才有意义（一页里裁哪张说不清），所以必须和 mediaId 一起给。
+    // 归一化框在这里先校验一次：**框写错要当场报错**，不能等附图时静默不附。
+    let region = match arguments
+        .get("region")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|raw| !raw.is_empty())
+    {
+        Some(raw) => {
+            if media_id.is_none() {
+                return Err(ToolFailure::new(
+                    "INVALID_ARGUMENT",
+                    "region 必须和 mediaId 一起给：先不带 region 看一眼这一页，\
+                     记下要细看的那张 mediaId，再只传 mediaId + region 裁那一块。",
+                ));
+            }
+            let Some((x, y, w, h)) = crate::media::attachments::parse_region(raw) else {
+                return Err(ToolFailure::new(
+                    "INVALID_ARGUMENT",
+                    format!(
+                        "region 必须是 \"x,y,w,h\" 四个 0~1 的数（左上角原点，归一化）：收到「{raw}」\
+                         —— 例如 0.4,0.1,0.2,0.15 表示从宽 40% / 高 10% 处裁 20%×15% 的一块。"
+                    ),
+                ));
+            };
+            Some((x, y, w, h))
+        }
+        None => None,
+    };
+    let region_text = region.map(|(x, y, w, h)| format!("{x:.3},{y:.3},{w:.3},{h:.3}"));
+
     let (rows, total) = load(state, media_id, prompt_id, collection_id, limit, offset)
         .map_err(|error| ToolFailure::new("INTERNAL", format!("读取画廊产物失败：{error:?}")))?;
 
@@ -119,6 +161,7 @@ pub fn tool_view_outputs(state: &AppState, arguments: &Value) -> Result<ToolOutc
                 "offset": offset,
                 "limit": limit,
                 "hasMore": false,
+                "region": region_text,
                 "items": [],
                 "referenceImages": [],
             }),
@@ -205,7 +248,9 @@ pub fn tool_view_outputs(state: &AppState, arguments: &Value) -> Result<ToolOutc
                     let path_text = path.to_string_lossy().to_string();
                     // 与 `comfy_load_workflow` 的 `referenceImages` 同一个形状；
                     // `label` 让执行器写"产物 #N"而不是"节点 N"。
-                    references.push(json!({
+                    // 带 `region` 时执行器**从原文件按原始分辨率裁那一块**再缩到 ≤1024 ——
+                    // 缩过的整图里几十像素的细节，裁出来就能看清。
+                    let mut reference = json!({
                         "nodeId": row.id.to_string(),
                         "label": format!("产物 #{}", row.id),
                         "file": row.original_name,
@@ -213,16 +258,46 @@ pub fn tool_view_outputs(state: &AppState, arguments: &Value) -> Result<ToolOutc
                         "exists": true,
                         "width": row.width,
                         "height": row.height,
-                    }));
+                    });
+                    if let Some(region) = &region_text {
+                        reference["region"] = json!(region);
+                        reference["label"] = json!(format!("产物 #{} 局部", row.id));
+                    }
+                    references.push(reference);
                     text.push_str("   路径：");
                     text.push_str(&path_text);
                     text.push('\n');
+                    if let Some(region) = &region_text {
+                        text.push_str(&format!(
+                            "   这次附上的是这张图的**局部** x,y,w,h={region}（从原图裁，\
+                             不是整张）：核对小元素更清楚；要看整体就不带 region 再调一次。\n"
+                        ));
+                    }
                 }
                 None => {
+                    if region.is_some() {
+                        return Err(ToolFailure::new(
+                            "NOT_FOUND",
+                            format!(
+                                "{} 的文件已不在 storage 里，没法裁切；请用户重新导入这张图，\
+                                 或者换一条还能看到的产物。",
+                                row.original_name
+                            ),
+                        ));
+                    }
                     text.push_str("   （文件已不在 storage 里，没法附给模型）\n");
                 }
             }
         } else {
+            if region.is_some() {
+                return Err(ToolFailure::new(
+                    "INVALID_ARGUMENT",
+                    format!(
+                        "「{}」是 {}，不是图片，没法裁切；材料库里的视频 / 音频只能看元数据。",
+                        row.original_name, row.kind
+                    ),
+                ));
+            }
             text.push_str("   （视频 / 音频看不了画面，这里只有元数据）\n");
         }
 
@@ -249,11 +324,20 @@ pub fn tool_view_outputs(state: &AppState, arguments: &Value) -> Result<ToolOutc
         .min(crate::ai::reference_attach::MAX_PER_RESULT);
     text.push('\n');
     if attachable > 0 {
-        text.push_str(&format!(
-            "（能研究图片的模型会自动收到其中最多 {attachable} 张的缩图 —— 原图尺寸见上；要逐张细看就传 mediaId 单独调一次，一次回复最多附 {} 张。\
-             看不到图时按路径请用户确认，**不要**凭文件名编画面内容。）",
-            crate::ai::reference_attach::MAX_PER_RUN
-        ));
+        if region_text.is_some() {
+            text.push_str(&format!(
+                "（能研究图片的模型会收到上面那一块**局部**的图；一次回复最多附 {} 张整图 + {} 块局部。\
+                 还看不清就换一个更小的 region 再裁一次，**不要**凭文件名或缩图猜画面内容。）",
+                crate::ai::reference_attach::MAX_PER_RUN,
+                crate::ai::reference_attach::MAX_CROPS_PER_RUN,
+            ));
+        } else {
+            text.push_str(&format!(
+                "（能研究图片的模型会自动收到其中最多 {attachable} 张的缩图 —— 原图尺寸见上；要逐张细看就传 mediaId 单独调一次，元素太小看不清就再带 region 把那一块裁出来看，一次回复最多附 {} 张。\
+                 看不到图时按路径请用户确认，**不要**凭文件名编画面内容。）",
+                crate::ai::reference_attach::MAX_PER_RUN
+            ));
+        }
     } else {
         text.push_str(
             "（这些产物里没有可以直接附上的图片；要我看画面，请把图拖进对话，\
@@ -276,6 +360,7 @@ pub fn tool_view_outputs(state: &AppState, arguments: &Value) -> Result<ToolOutc
         "offset": offset,
         "limit": limit,
         "hasMore": has_more,
+        "region": region_text,
         "items": items,
         "referenceImages": references,
     });
@@ -499,6 +584,70 @@ mod tests {
             "正文要告诉模型怎么查这一跑的参数：{}",
             out.content
         );
+
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// 2026-11-21：单看一条产物时可以只附**局部**（`mediaId` + `region`）——
+    /// 裁切本身在 `reference_attach` 里从原图按原始分辨率做，这里只负责把框交过去，
+    /// 并且把"框写错"挡在工具层（不能静默附整张，那会让模型以为看的是局部）。
+    #[test]
+    fn 单条产物可以只附局部_框写错要报错() {
+        let dir = crate::infra::testpaths::scratch("media-view-crop");
+        let media_dir = dir.join("media");
+        std::fs::create_dir_all(&media_dir).unwrap();
+        let conn = crate::infra::db::open_memory().unwrap();
+        let schema = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("db")
+                .join("schema.sqlite.sql"),
+        )
+        .unwrap();
+        conn.execute_batch(&schema).unwrap();
+        conn.execute(
+            "INSERT INTO media_assets (id, kind, original_name, stored_name, width, height) \
+             VALUES (5, 'IMAGE', 'shot.png', 'shot.png', 1600, 900)",
+            [],
+        )
+        .unwrap();
+        image::RgbImage::from_pixel(1600, 900, image::Rgb([10, 20, 30]))
+            .save(media_dir.join("shot.png"))
+            .unwrap();
+        let state = AppState::new(conn, ":memory:", media_dir);
+
+        // ① 带 region：只附这一块，形状与整图那一条一致（多一个 region）
+        let out = tool_view_outputs(
+            &state,
+            &json!({"mediaId": 5, "region": "0.25,0.5,0.25,0.25"}),
+        )
+        .unwrap();
+        assert_eq!(out.payload["region"], "0.250,0.500,0.250,0.250");
+        let references = out.payload["referenceImages"].as_array().unwrap();
+        assert_eq!(references.len(), 1);
+        assert_eq!(references[0]["nodeId"], "5");
+        assert_eq!(references[0]["region"], "0.250,0.500,0.250,0.250");
+        assert!(
+            references[0]["label"].as_str().unwrap().contains("局部"),
+            "标签要说清这是局部：{}",
+            references[0]["label"]
+        );
+        assert!(
+            out.content.contains("局部") && out.content.contains("不是整张"),
+            "正文要说清附的是局部：{}",
+            out.content
+        );
+
+        // ② region 不带 mediaId：一页里裁哪张说不清 → 报错（不静默裁第一张）
+        let err = tool_view_outputs(&state, &json!({"region": "0.1,0.1,0.2,0.2"})).unwrap_err();
+        assert_eq!(err.code, "INVALID_ARGUMENT");
+        assert!(err.message.contains("mediaId"), "{}", err.message);
+
+        // ③ 框不是 4 个 0~1 的数：报错，并说清怎么写
+        let err =
+            tool_view_outputs(&state, &json!({"mediaId": 5, "region": "左半边"})).unwrap_err();
+        assert_eq!(err.code, "INVALID_ARGUMENT");
+        assert!(err.message.contains("x,y,w,h"), "{}", err.message);
 
         std::fs::remove_dir_all(dir).ok();
     }

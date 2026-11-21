@@ -506,6 +506,92 @@ fn 工具_view_examples_把示例图交给执行器附给模型() {
     assert_eq!(err.code, "INVALID_ARGUMENT");
 }
 
+/// 2026-11-21：对答案看不清细节时可以只附**某一张示例的局部**（`exampleId` + `region`）。
+/// 裁切在 `reference_attach` 里从原图按原始分辨率做；这里要守住两件事：
+/// ① 一页有多张时必须点名裁哪张（不许自己挑一张）；② `exampleId` 不裁切就没意义，要说出来。
+#[test]
+fn 工具_view_examples_可以只附某一张的局部() {
+    let conn = conn();
+    let first = media(&conn, "first.png");
+    let second = media(&conn, "second.png");
+    let dir = crate::infra::testpaths::scratch("cards-view-examples-crop");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("first.png"), b"fake-image-bytes").unwrap();
+    std::fs::write(dir.join("second.png"), b"fake-image-bytes").unwrap();
+    let state = AppState::new(conn, ":memory:", dir.clone());
+
+    let saved = tool_save(
+        &state,
+        CardKind::Character,
+        &serde_json::json!({
+            "name": "Shinku",
+            "prompt": "A girl with red eyes.",
+            "exampleMediaIds": [first, second]
+        }),
+    )
+    .unwrap();
+    let card_id = saved.payload["id"].as_i64().unwrap();
+
+    // ① 点名裁第一张：只附这一张的局部（不是两张整图）
+    let out = tool_view_examples(
+        &state,
+        &serde_json::json!({
+            "kind": "character", "cardId": card_id,
+            "exampleId": first, "region": "0.1,0.2,0.3,0.4"
+        }),
+    )
+    .unwrap();
+    let references = out.payload["referenceImages"].as_array().unwrap();
+    assert_eq!(references.len(), 1, "裁切只附那一张：{}", out.content);
+    assert_eq!(references[0]["nodeId"], first.to_string());
+    assert_eq!(references[0]["region"], "0.100,0.200,0.300,0.400");
+    assert!(
+        references[0]["label"].as_str().unwrap().contains("局部"),
+        "标签要说清是局部：{}",
+        references[0]["label"]
+    );
+    assert!(
+        out.content.contains("局部") && out.content.contains("不是整张"),
+        "正文要说清这次附的是局部：{}",
+        out.content
+    );
+
+    // ② 一页两张、不给 exampleId：报错并列出候选（不许自己挑一张）
+    let err = tool_view_examples(
+        &state,
+        &serde_json::json!({ "kind": "character", "cardId": card_id, "region": "0.1,0.2,0.3,0.4" }),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "INVALID_ARGUMENT");
+    assert!(
+        err.message.contains(&format!("#{first}")) && err.message.contains(&format!("#{second}")),
+        "要列出这一页的候选：{}",
+        err.message
+    );
+
+    // ③ exampleId 不配 region：说清它只在裁切时用
+    let err = tool_view_examples(
+        &state,
+        &serde_json::json!({ "kind": "character", "cardId": card_id, "exampleId": first }),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "INVALID_ARGUMENT");
+    assert!(err.message.contains("region"), "{}", err.message);
+
+    // ④ 这一页只有一张时可以省 exampleId
+    let only = tool_view_examples(
+        &state,
+        &serde_json::json!({
+            "kind": "character", "cardId": card_id,
+            "limit": 1, "region": "0.1,0.2,0.3,0.4"
+        }),
+    )
+    .unwrap();
+    assert_eq!(only.payload["referenceImages"].as_array().unwrap().len(), 1);
+
+    std::fs::remove_dir_all(dir).ok();
+}
+
 #[test]
 fn 工具_搜索查不到时给对下一步() {
     let state = test_state();

@@ -1251,7 +1251,41 @@ pub fn tool_view_examples(
         .with(|conn| siblings(conn, kind, &card, 6))
         .map_err(api_failure)?;
     let page: Vec<&CardExampleDto> = card.examples.iter().skip(offset).take(limit).collect();
+    // 局部裁切（2026-11-21）：核对"新图有没有把卡上的元素画出来"时，缩到 1024 的示例图里
+    // 瞳色 / 发饰 / 花纹只剩几十像素。带 `region` 就让附图链路从**原图**裁那一块再附。
+    // 要指定裁哪一张示例：`exampleId`；这一页只有一张时可以省。
+    let region = match arg_str(arguments, "region")
+        .map(|raw| raw.trim().to_string())
+        .filter(|raw| !raw.is_empty())
+    {
+        Some(raw) => Some(
+            crate::media::attachments::parse_region(&raw).ok_or_else(|| {
+                crate::tools::tools::ToolFailure::new(
+                    "INVALID_ARGUMENT",
+                    format!(
+                        "region 必须是 \"x,y,w,h\" 四个 0~1 的数（左上角原点，归一化）：收到「{raw}」"
+                    ),
+                )
+            })?,
+        ),
+        None => None,
+    };
+    let region_text = region.map(|(x, y, w, h)| format!("{x:.3},{y:.3},{w:.3},{h:.3}"));
+    let example_id = arg_i64(arguments, "exampleId").filter(|id| *id > 0);
+    if region.is_none() && example_id.is_some() {
+        return Err(crate::tools::tools::ToolFailure::new(
+            "INVALID_ARGUMENT",
+            "exampleId 只在裁切时用（要裁哪一张示例，必须和 region 一起给）；\
+             不裁切就按 offset / limit 看这一页的示例。",
+        ));
+    }
     if page.is_empty() {
+        if region.is_some() {
+            return Err(crate::tools::tools::ToolFailure::new(
+                "INVALID_ARGUMENT",
+                "这张卡这一页没有示例图可裁：先不带 region 调一次，或者给它加示例图。",
+            ));
+        }
         let reason = if total == 0 {
             "还没有挂示例图。要在界面上给它加示例（先出一张符合这张卡的图，再挂上去）；\
              这里没有画面可以核对。"
@@ -1273,6 +1307,7 @@ pub fn tool_view_examples(
                 "offset": offset,
                 "limit": limit,
                 "hasMore": false,
+                "region": region_text,
                 "items": [],
                 "referenceImages": [],
                 "related": related.iter().map(card_json).collect::<Vec<_>>(),
@@ -1280,12 +1315,66 @@ pub fn tool_view_examples(
         ));
     }
 
+    // 裁哪一张：给了 exampleId 就按它（必须挂在这张卡上），否则只认"这一页只有一张"。
+    let crop_target: Option<i64> = if region.is_some() {
+        match example_id {
+            Some(id) => {
+                if !card.examples.iter().any(|example| example.id == id) {
+                    return Err(crate::tools::tools::ToolFailure::new(
+                        "INVALID_ARGUMENT",
+                        format!(
+                            "这张卡的示例里没有 #{id}；先不带 region 调一次，看这一页示例的 #mediaId。"
+                        ),
+                    ));
+                }
+                Some(id)
+            }
+            None if page.len() == 1 => Some(page[0].id),
+            None => {
+                return Err(crate::tools::tools::ToolFailure::new(
+                    "INVALID_ARGUMENT",
+                    format!(
+                        "要裁切先指定 exampleId —— 这一页有 {} 条示例：{}。",
+                        page.len(),
+                        page.iter()
+                            .map(|example| format!("{}（#{}）", example.original_name, example.id))
+                            .collect::<Vec<_>>()
+                            .join("、")
+                    ),
+                ));
+            }
+        }
+    } else {
+        None
+    };
+
     let ids: Vec<i64> = page.iter().map(|example| example.id).collect();
-    let references = crate::comfy::media_view::references_for_media_ids_labeled(
-        state,
-        &ids,
-        &format!("{}示例", kind.label()),
-    );
+    let references = match crop_target {
+        Some(id) => {
+            let mut refs = crate::comfy::media_view::references_for_media_ids_labeled(
+                state,
+                &[id],
+                &format!("{}示例", kind.label()),
+            );
+            if refs.is_empty() {
+                return Err(crate::tools::tools::ToolFailure::new(
+                    "NOT_FOUND",
+                    format!("示例 #{id} 不是图片、或文件已不在 storage 里，没法裁切。"),
+                ));
+            }
+            for reference in &mut refs {
+                reference["region"] = serde_json::json!(region_text.clone().unwrap_or_default());
+                reference["label"] =
+                    serde_json::json!(format!("{}示例 #{} 局部", kind.label(), id));
+            }
+            refs
+        }
+        None => crate::comfy::media_view::references_for_media_ids_labeled(
+            state,
+            &ids,
+            &format!("{}示例", kind.label()),
+        ),
+    };
     let attached: std::collections::HashSet<String> = references
         .iter()
         .filter_map(|reference| reference["nodeId"].as_str().map(str::to_string))
@@ -1317,14 +1406,25 @@ pub fn tool_view_examples(
             text.push_str(&format!("   标题：{}\n", example.title));
         }
         let is_attached = attached.contains(&example.id.to_string());
+        let is_crop_target = crop_target == Some(example.id);
         if example.kind.eq_ignore_ascii_case("IMAGE") {
-            if is_attached {
+            if is_crop_target {
+                text.push_str("   已裁好这一张的局部（能看图的模型会收到；长边 ≤1024）\n");
+            } else if crop_target.is_some() {
+                text.push_str(
+                    "   （这次只附了另一张的局部；要看这一张整体就不带 region 再调一次）\n",
+                );
+            } else if is_attached {
                 text.push_str("   已备好缩图（能看图的模型会收到；长边 ≤1024）\n");
             } else {
                 text.push_str("   （文件已不在 storage 里，没法附给模型）\n");
             }
         } else {
-            text.push_str("   （视频 / 音频看不了画面，这里只有元数据）\n");
+            if is_crop_target {
+                text.push_str("   （视频 / 音频看不了画面，裁不了）\n");
+            } else {
+                text.push_str("   （视频 / 音频看不了画面，这里只有元数据）\n");
+            }
         }
         items.push(serde_json::json!({
             "mediaId": example.id,
@@ -1333,8 +1433,15 @@ pub fn tool_view_examples(
             "kind": example.kind,
             "width": example.width,
             "height": example.height,
-            "attached": is_attached,
+            "attached": is_attached || is_crop_target,
+            "cropped": is_crop_target,
         }));
+    }
+    if let (Some(id), Some(region)) = (crop_target, region_text.as_deref()) {
+        text.push_str(&format!(
+            "\n（这次附上的是示例 #{id} 的**局部** x,y,w,h={region}（从原图裁，不是整张）；\
+             还看不清就换一个更小的 region 再裁一次。要看整张就不带 region 再调一次。）\n"
+        ));
     }
     text.push_str(&siblings_line(kind, &related));
     text.push_str(
@@ -1356,6 +1463,7 @@ pub fn tool_view_examples(
             "offset": offset,
             "limit": limit,
             "hasMore": has_more,
+            "region": region_text,
             "items": items,
             "referenceImages": references,
             "related": related.iter().map(card_json).collect::<Vec<_>>(),

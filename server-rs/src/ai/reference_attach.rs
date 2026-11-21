@@ -23,6 +23,22 @@
 //! 竖幅还是横幅 / 构图宽不宽"需要的是**原图尺寸** —— 所以缩归缩，`width`/`height`
 //! 原样写入那一句（并标明附上的是缩图）。需求原文："图片过大的时候应该有压缩，
 //! 但是要让 AI 知道图片的原始分辨率。"
+//!
+//! # 局部裁切（`region`，2026-11-21）
+//!
+//! 缩到 1024 之后，原图里只占一小块的元素（瞳色、发饰、花纹、手）可能只剩几十像素，
+//! 模型只能猜。条目上带一个归一化 `region`（`"x,y,w,h"`，0~1）时，这里**从原文件按
+//! 原始分辨率裁出那一块**再缩（裁出来的那块自己吃满 1024 长边）—— 等于让模型"放大看"。
+//! 需求："允许它裁切某个部分查看。"
+//!
+//! 几条纪律：
+//!
+//! - **框坏了不退回整张图**：解析失败就写进"没附上的"那一句（显示的区域与要看的地方
+//!   不一致，比直接报错更难排查）；
+//! - **裁切不占整图的额度**，单独一份 [`MAX_CROPS_PER_RUN`] —— 它是"看不清再放大"的补充
+//!   手段，不该把"看清整张"的 6 张挤掉；总额也因此有硬上限（6 + 4 张，都是 ≤1024 的 JPEG）；
+//! - **去重键 = 路径 + 框**：同一张图裁两个不同位置是两张不同的图，都要能看到；
+//! - 裁图只在内存里做，**不落盘、不复制文件**（所以那两条只读工具仍然是只读）。
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -39,6 +55,12 @@ pub const MAX_PER_RESULT: usize = 4;
 
 /// 一次 Run 最多附几张（历史附件 + 参考图一起也不能把请求撑爆）。
 pub const MAX_PER_RUN: usize = 6;
+
+/// 一次 Run 最多裁几块局部（**单独一份**，不占 [`MAX_PER_RUN`]）。
+///
+/// 为什么分开：裁图是"看不清再放大"的补充手段 —— 看完 6 张整图之后仍该允许它把
+/// 某一块裁出来核对；但也要单独封顶，否则一张图连裁十块同样会把请求撑大。
+pub const MAX_CROPS_PER_RUN: usize = 4;
 
 /// JPEG 质量：够看清表情与构图，体积又只有 PNG 的零头。
 const JPEG_QUALITY: u8 = 85;
@@ -57,11 +79,17 @@ const MAX_SOURCE_PIXELS: u64 = 40_000_000;
 #[derive(Debug, Default)]
 pub struct Budget {
     attached: usize,
+    crops: usize,
 }
 
 impl Budget {
     pub fn attached(&self) -> usize {
         self.attached
+    }
+
+    /// 已经裁过几块局部（与 [`Budget::attached`] 分开记，见 [`MAX_CROPS_PER_RUN`]）。
+    pub fn crops(&self) -> usize {
+        self.crops
     }
 }
 
@@ -87,8 +115,8 @@ pub fn supports_images(model_takes_image: bool, api: &str) -> bool {
 
 /// 从一次工具结果里取 `referenceImages`，把能发的那几张做成一批。
 ///
-/// `already` 是**整个 Run** 里已经附过的路径（小写）：同一张参考图不重复占上下文
-/// （模型会调两次 `comfy_load_workflow` 看不同参数，图还是那张）。
+/// `already` 是**整个 Run** 里已经附过的图（小写路径；带 `region` 的按"路径 + 框"记）：
+/// 同一张参考图不重复占上下文（模型会调两次 `comfy_load_workflow` 看不同参数，图还是那张）。
 pub fn plan(
     result: &Value,
     can_inline: bool,
@@ -109,10 +137,6 @@ pub fn plan(
     let mut attached: Vec<Value> = Vec::new();
 
     for entry in refs.iter().take(MAX_PER_RESULT) {
-        if budget.attached >= MAX_PER_RUN {
-            skipped.push("这次 Run 附的参考图已达上限".to_string());
-            break;
-        }
         let node = entry.get("nodeId").and_then(Value::as_str).unwrap_or("?");
         // 界面 / 模型侧的称呼：工作流参考图是"节点 N"，画廊产物是"产物 #N"。
         let label = entry
@@ -126,14 +150,48 @@ pub fn plan(
             skipped.push(format!("{label} 的 {file} 不在磁盘上"));
             continue;
         }
-        let key = path.to_lowercase();
+        // 局部框：**解析失败就报错，绝不退回整张图**（显示的区域与要看的地方不一致，
+        // 比直接报错更难排查）。解析成功才继续。
+        let region = match entry
+            .get("region")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|raw| !raw.is_empty())
+        {
+            Some(raw) => match crate::media::attachments::parse_region(raw) {
+                Some(parsed) => Some(parsed),
+                None => {
+                    skipped.push(format!(
+                        "{label} 的局部框「{raw}」不是 4 个 0~1 的数（x,y,w,h）"
+                    ));
+                    continue;
+                }
+            },
+            None => None,
+        };
+        if region.is_some() {
+            if budget.crops >= MAX_CROPS_PER_RUN {
+                skipped.push(format!(
+                    "{label} 的局部：这次 Run 裁的局部已达上限（{MAX_CROPS_PER_RUN} 张）"
+                ));
+                continue;
+            }
+        } else if budget.attached >= MAX_PER_RUN {
+            skipped.push("这次 Run 附的参考图已达上限".to_string());
+            break;
+        }
+        let key = dedupe_key(path, region);
         if already.contains(&key) {
             continue;
         }
-        match prepare(path) {
+        match prepare(path, region) {
             Some(prepared) => {
                 already.insert(key);
-                budget.attached += 1;
+                if region.is_some() {
+                    budget.crops += 1;
+                } else {
+                    budget.attached += 1;
+                }
                 // **文件名在前**（用户只认这个名字），标签（"产物 #31" / "节点 89"）
                 // 只用来让模型知道这张图是哪个工具给的 —— 2026-11-20 之前这里是
                 // "- 产物 #31 · x.png · …"，模型就照着对用户说"产物 #31"。
@@ -142,23 +200,18 @@ pub fn plan(
                 } else {
                     format!("{file}（{label}）")
                 };
-                lines.push(format!(
-                    "- {who} · 原图 {}×{} · {}",
-                    prepared.original_width,
-                    prepared.original_height,
-                    if prepared.resized {
-                        format!(
-                            "这次附上的是 {}×{} 的等比缩图",
-                            prepared.width, prepared.height
-                        )
-                    } else {
-                        "原尺寸附上".to_string()
-                    }
-                ));
+                lines.push(describe_line(&who, &prepared, region));
                 images.push(prepared.image);
                 attached.push(entry.clone());
             }
-            None => skipped.push(format!("{label} 的 {file} 读不出图")),
+            None => skipped.push(format!(
+                "{label} 的 {file} {}",
+                if region.is_some() {
+                    "这块局部裁不出图"
+                } else {
+                    "读不出图"
+                }
+            )),
         }
     }
 
@@ -176,7 +229,10 @@ pub fn plan(
         text.push_str(&skipped.join("；"));
         text.push('）');
     }
-    text.push_str("\n（看不清细节时按 path 请用户确认或重新附图；不要凭文件名编画面内容。）");
+    text.push_str(
+        "\n（看不清细节时：产物与卡示例图可以带 `region` 把那一块裁出来再调一次，\
+         不要放大猜；其它图按 path 请用户确认。不要凭文件名编画面内容。）",
+    );
     Some(Batch {
         text,
         images,
@@ -184,7 +240,50 @@ pub fn plan(
     })
 }
 
-/// 一张准备好的图（缩过的尺寸 + 原图尺寸，正文里两个都要说）。
+/// 去重键：整图按路径；局部按"路径 + 框"（同一张图裁两个位置是两张不同的图）。
+fn dedupe_key(path: &str, region: Option<(f64, f64, f64, f64)>) -> String {
+    let base = path.to_lowercase();
+    match region {
+        Some((x, y, w, h)) => format!("{base}#crop:{x:.4},{y:.4},{w:.4},{h:.4}"),
+        None => base,
+    }
+}
+
+/// 附图正文的一行（文件名在前；局部图要写清裁的是哪一块、原始分辨率是多少）。
+fn describe_line(who: &str, prepared: &Prepared, region: Option<(f64, f64, f64, f64)>) -> String {
+    let mut line = format!(
+        "- {who} · 原图 {}×{}",
+        prepared.original_width, prepared.original_height
+    );
+    if let Some((x, y, w, h)) = region {
+        line.push_str(&format!(" · 局部 x,y,w,h={x:.3},{y:.3},{w:.3},{h:.3}"));
+        if let Some(crop) = &prepared.crop {
+            line.push_str(&format!(
+                "（原图像素 {}×{}，左上角 ({},{})）",
+                crop.width, crop.height, crop.left, crop.top
+            ));
+        }
+    }
+    line.push_str(" · ");
+    line.push_str(&match (region.is_some(), prepared.resized) {
+        (true, true) => format!(
+            "这次附上的是 {}×{} 的局部缩图",
+            prepared.width, prepared.height
+        ),
+        (true, false) => format!(
+            "这次附上的是 {}×{} 的局部原尺寸",
+            prepared.width, prepared.height
+        ),
+        (false, true) => format!(
+            "这次附上的是 {}×{} 的等比缩图",
+            prepared.width, prepared.height
+        ),
+        (false, false) => "原尺寸附上".to_string(),
+    });
+    line
+}
+
+/// 一张准备好的图（附上的尺寸 + 原图尺寸，正文里两个都要说）。
 struct Prepared {
     image: ChatImage,
     width: u32,
@@ -192,10 +291,23 @@ struct Prepared {
     original_width: u32,
     original_height: u32,
     resized: bool,
+    /// 这次附的是原图上裁出来的那一块（整图时为 `None`）。
+    crop: Option<CropBox>,
 }
 
-/// 读一张图 → 缩到 ≤[`MAX_LONG_SIDE`] 长边 → JPEG → base64。
-fn prepare(path_str: &str) -> Option<Prepared> {
+/// 裁出来的那一块在原图上的像素位置（正文里告诉模型"你看的是哪一块"）。
+struct CropBox {
+    left: u32,
+    top: u32,
+    width: u32,
+    height: u32,
+}
+
+/// 读一张图 →（按 `region` 从原图裁一块）→ 缩到 ≤[`MAX_LONG_SIDE`] 长边 → JPEG → base64。
+///
+/// 裁切先于缩放：这样局部自己也能吃满 1024 长边（缩过的整图里那一块往往只剩几十像素）。
+/// 小图不放大 —— 放大不增加信息，只会多花 token。
+fn prepare(path_str: &str, region: Option<(f64, f64, f64, f64)>) -> Option<Prepared> {
     let path = Path::new(path_str);
     let meta = std::fs::metadata(path).ok()?;
     if meta.len() == 0 || meta.len() > MAX_SOURCE_BYTES {
@@ -211,17 +323,38 @@ fn prepare(path_str: &str) -> Option<Prepared> {
     }
     let decoded = image::open(path).ok()?;
 
-    let long_side = original_width.max(original_height);
+    // 归一化框 → 像素框（与 `attachments::crop_image` 同一套取整口径：左上 floor、
+    // 右下 ceil、至少一像素，越界夹回图内）。
+    let (source, crop) = match region {
+        Some((x, y, w, h)) => {
+            let (iw, ih) = (original_width as f64, original_height as f64);
+            let left = (x * iw).floor().clamp(0.0, iw - 1.0) as u32;
+            let top = (y * ih).floor().clamp(0.0, ih - 1.0) as u32;
+            let right = ((x + w) * iw).ceil().clamp((left + 1) as f64, iw) as u32;
+            let bottom = ((y + h) * ih).ceil().clamp((top + 1) as f64, ih) as u32;
+            let cropped = decoded.crop_imm(left, top, right - left, bottom - top);
+            let boxed = CropBox {
+                left,
+                top,
+                width: right - left,
+                height: bottom - top,
+            };
+            (cropped, Some(boxed))
+        }
+        None => (decoded, None),
+    };
+
+    let long_side = source.width().max(source.height());
     let scale = (MAX_LONG_SIDE as f64 / long_side as f64).min(1.0);
-    let width = ((original_width as f64 * scale).round() as u32).max(1);
-    let height = ((original_height as f64 * scale).round() as u32).max(1);
+    let width = ((source.width() as f64 * scale).round() as u32).max(1);
+    let height = ((source.height() as f64 * scale).round() as u32).max(1);
     let resized = scale < 1.0;
     let rgb = if resized {
-        decoded
+        source
             .resize_exact(width, height, image::imageops::FilterType::Triangle)
             .to_rgb8()
     } else {
-        decoded.to_rgb8()
+        source.to_rgb8()
     };
     let mut bytes: Vec<u8> = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, JPEG_QUALITY)
@@ -245,6 +378,7 @@ fn prepare(path_str: &str) -> Option<Prepared> {
         original_width,
         original_height,
         resized,
+        crop,
     })
 }
 

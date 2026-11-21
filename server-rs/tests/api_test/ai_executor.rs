@@ -2038,6 +2038,86 @@ async fn view_outputs_auto_attaches_the_gallery_image_to_the_next_round() {
     gateway.abort();
 }
 
+/// **只附局部**（2026-11-21）：`comfy_view_outputs(mediaId, region)` 让执行器从**原图**
+/// 按原始分辨率裁那一块再附 —— 缩到 1024 的整图里几十像素的细节，裁出来就能看清。
+/// 判据落在第二轮请求体上：正文写明裁的是哪一块、附的是那一块的原尺寸。
+#[tokio::test]
+async fn view_outputs_region_attaches_a_cropped_image() {
+    let state = state();
+    seed_provider_and_model(&state);
+    state
+        .write(|tx| {
+            tx.execute(
+                "UPDATE ai_models SET input_modalities = '[\"text\",\"image\"]' WHERE model_id = 'm1'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    write_test_png(&state.media_dir().join("gallery.png"), 1600, 900);
+    state
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO media_assets
+                   (id, kind, original_name, stored_name, width, height, created_at, source)
+                 VALUES (202, 'IMAGE', 'gallery.png', 'gallery.png', 1600, 900,
+                         '2026-11-21T10:00:00.000Z', 'capture')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let (base_url, gateway, seen) = tool_call_then_reply_gateway(
+        "comfy_view_outputs",
+        serde_json::json!({ "mediaId": 202, "region": "0.0,0.0,0.25,0.5" }).to_string(),
+    )
+    .await;
+    point_at_gateway(&state, &base_url);
+
+    let (run_id, _assistant_id, run) = start_run_and_wait(&state, "把左上角那块放大看看").await;
+    assert_eq!(run["status"], "completed", "{run}");
+
+    let bodies = seen.lock().unwrap().clone();
+    assert_eq!(bodies.len(), 2, "两轮：看局部 → 附图 → 收口");
+    let second = &bodies[1];
+    assert!(
+        second.contains(r#""type":"image_url""#),
+        "第二轮必须把裁出来的局部挂上：{second}"
+    );
+    assert!(
+        second.contains("局部 x,y,w,h=0.000,0.000,0.250,0.500"),
+        "正文要写清裁的是哪一块：{second}"
+    );
+    // 1600×900 的左上四分之一 = 400×450 像素，小图不放大 → 按原尺寸附
+    assert!(
+        second.contains("400×450 的局部原尺寸"),
+        "附的必须是那块原尺寸裁图（不是整张缩图）：{second}"
+    );
+    assert!(
+        second.contains("原图 1600×900"),
+        "原始分辨率照样要告诉模型：{second}"
+    );
+
+    let result_json: String = state
+        .with(|conn| {
+            conn.query_row(
+                "SELECT result_json FROM ai_tool_calls
+                  WHERE run_id = ?1 AND name = 'comfy_view_outputs'",
+                rusqlite::params![run_id],
+                |row| row.get::<_, String>(0),
+            )
+        })
+        .unwrap();
+    let payload: serde_json::Value = serde_json::from_str(&result_json).unwrap();
+    assert_eq!(
+        payload["referenceImages"][0]["region"], "0.000,0.000,0.250,0.500",
+        "落库的条目要带框：重试时按它重新裁（{payload}）"
+    );
+
+    gateway.abort();
+}
+
 /// **看卡片示例时自动带图**（2026-11-13）：`view_card_examples` 把角色卡 / 画风卡挂着的
 /// 示例图放进 `referenceImages`，执行器按与 `comfy_view_outputs` 同一条链路附到下一轮 ——
 /// 这样模型才能拿"卡上的示例"去核对新产物的画面元素。
