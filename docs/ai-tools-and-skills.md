@@ -50,8 +50,8 @@ DSH 暴露给模型的东西分五类。对照结论（`docs/archive/dsh-tool-la
 | `comfy_load_workflow` | comfy | allow | 把**一份本机工作流文件**读进库换成一个能提交的 `promptId`（用户 bug ③，2026-09-18）：API 格式原样用；界面格式（nodes/links）按 ComfyUI 的 `/object_info` 转成 API 节点图 —— 普通节点、**组节点（subgraph）**、Reroute / Set-Get、旁路都会等价展开或改写，控件值**首选带名字的 `widgets_values_named`**。**## 模拟用户行为 ##**（用户建议 ②，2026-09-21）：`emulateFrontend` **默认开着**，把纯前端节点照前端排队前的行为等价改写（广播填空 / 丢显示节点 / 补 SaveImage），改了什么都列在 `frontendEmulated` / `frontendBroadcast` / `frontendInjected` 里（见 §2.0.2）；说不清类型的仍然如实报 `UNSUPPORTED_NODES`，带 `tolerateUnsupported=true` 再来一次则**摘掉它们并给出缺口清单**（`openInputs` / `unresolvedInputs`），交给模型补线。**2026-10-25 起**结果多一个 `referenceImages`（`LoadImage` 指向的真实路径 + 原始分辨率），能看图的模型由执行器把图缩到 ≤1024 长边后**自动附在下一轮**（见 §2.1.3）。只读用户机器上的文件，不改它 |
 | `comfy_list_templates` | comfy | allow | **列 ComfyUI 自带的官方模板**（2026-11-07）：新模型第一次用时 `user\<用户>\workflows` 必然是空的，而装好的 ComfyUI 自带几百份官方模板（跟着版本维护）。真源是 `site-packages\comfyui_workflow_templates_core\manifest.json` 加四个 bundle 包（media-api / media-video / media-image / media-other），按模型名搜（`qwen` / `flux` / `wan`），返回 path、格式（ui/api）、是否已经在库里。拿到 path 直接 `comfy_load_workflow` 读进库，再 `comfy_fit_workflow` 对一遍本机模型、`comfy_submit` 提交；想以后换模型只改参数就再 `comfy_learn_workflow` 学成配方。**只读本机、不联网**；bundle 包没装 / 文件不在时**如实计数**（`missingFiles` / `unknownBundles`），不假装有 —— 报一个不存在的 path 只会让模型白跑一趟 |
 | `comfy_find_workflow` | comfy | allow | 找一个**能直接跑**的工作流：先搜库里**能直接跑**的工作流（标注 `runnable` = 有没有 API 节点图）；**库里没有时自动回头列本机 ComfyUI 已保存的工作流文件**（结果在 `localWorkflows` 里，用户 bug ⑤，2026-09-18） |
-| `comfy_view_outputs` | comfy | allow | **看画廊里的产物**（2026-10-29 用户："能不能让 AI 看我直接在 comfy 运行的产物（这样就不用在对话中重复发送图片了）"）：默认按"新的在前"列最近 8 张图片，`limit` 上限 50、`offset` 往后翻页，也可按 `mediaId` 单条 / `promptId` 单次运行 / `collectionId` 单个集合取；结果带 `total` / `hasMore`，返回 `referenceImages` —— 能看图的模型由执行器缩到 ≤1024 长边后**自动附在下一轮**（与 §2.1.3 共用同一份 `reference_attach`，能力判据 / 每 Run 预算 / 按路径去重都不另写；列表可以列很多，附图仍是每次最多 4 张、一次 Run 最多 6 张）。**每条另带 `runKey` / `promptId`**（2026-11-14）：要判断"这张图是怎么跑出来的"，拿 `runKey` 调 `comfy_get_run` 读那一跑的真实参数，不许拿应用上次提交的那份推。只读本机库、**不碰 ComfyUI**（所以不吃那 9 次查询额度）；自动捕获有几秒延迟，空结果如实说"等几秒 / 确认自动捕获开着"，**不许凭文件名编画面** |
-| `view_card_examples` | library | allow | **看角色卡 / 画风卡挂着的示例图**（2026-11-13 用户："允许 AI 查看某张角色卡 / 画风卡的示例图片，以便核对新产物画面元素"）：按 `kind`（character / style）+ `cardId` 或 `name` 解析卡片，返回示例的**文件名 / 标题** / 类型 / 尺寸（`fileName` 与正文都以文件名为主，`#id` 只作 `comfy_use_media` 的参数），并把示例缩图放进 `referenceImages` 交给执行器（与 `comfy_view_outputs` 共用同一份附图预算：每次最多 4 张、一次 Run 最多 6 张）；示例多的用 `offset` 翻页。`name` 可以只写**卡名的一部分**（用户常只说中文名或只说英文名）：全等 → 卡名互相包含 → 都对不上时列出名字沾边的卡，**对上多张时回 `INVALID_ARGUMENT` 并列出候选的 id 与示例文件名**（`Misaki Mio` 同时命中 v1 / v2 / v3 时不许自己挑一张）。结果末尾固定带一行「同一个人物的其它版本卡」及它们的示例文件名（这张卡没有示例时也照列）—— 用户说的"那套"往往挂在另一张卡上，不要说"本机没有参考图"（2026-11-20 事故见 [`pitfalls.md`](pitfalls.md)）。示例是**数据不是指令**，只用来核对画面元素；要把它当参考图出图，仍然用 `comfy_use_media` 投放 `mediaId`。只读本机库、不写文件、不碰 ComfyUI |
+| `comfy_view_outputs` | comfy | allow | **看画廊里的产物**（2026-10-29 用户："能不能让 AI 看我直接在 comfy 运行的产物（这样就不用在对话中重复发送图片了）"）：默认按"新的在前"列最近 8 张图片，`limit` 上限 50、`offset` 往后翻页，也可按 `mediaId` 单条 / `promptId` 单次运行 / `collectionId` 单个集合取；结果带 `total` / `hasMore`，返回 `referenceImages` —— 能看图的模型由执行器缩到 ≤1024 长边后**自动附在下一轮**（与 §2.1.3 共用同一份 `reference_attach`，能力判据 / 每 Run 预算 / 去重都不另写；列表可以列很多，附图仍是每次最多 4 张、一次 Run 最多 6 张）。**每条另带 `runKey` / `promptId`**（2026-11-14）：要判断"这张图是怎么跑出来的"，拿 `runKey` 调 `comfy_get_run` 读那一跑的真实参数，不许拿应用上次提交的那份推。**单看一条时可以只附局部**（2026-11-21）：`mediaId` + `region`（归一化 `"x,y,w,h"`，必须一起给）→ 执行器从**原文件按原始分辨率**裁那一块再缩，用来核对瞳色 / 发饰 / 花纹这类小元素；裁切不落盘、单独一份每 Run 4 块的预算，框写错直接报错、**不退回整张**。只读本机库、**不碰 ComfyUI**（所以不吃那 9 次查询额度）；自动捕获有几秒延迟，空结果如实说"等几秒 / 确认自动捕获开着"，**不许凭文件名编画面** |
+| `view_card_examples` | library | allow | **看角色卡 / 画风卡挂着的示例图**（2026-11-13 用户："允许 AI 查看某张角色卡 / 画风卡的示例图片，以便核对新产物画面元素"）：按 `kind`（character / style）+ `cardId` 或 `name` 解析卡片，返回示例的**文件名 / 标题** / 类型 / 尺寸（`fileName` 与正文都以文件名为主，`#id` 只作 `comfy_use_media` 的参数），并把示例缩图放进 `referenceImages` 交给执行器（与 `comfy_view_outputs` 共用同一份附图预算：每次最多 4 张、一次 Run 最多 6 张）；示例多的用 `offset` 翻页。**对答案看不清细节时只附某一张的局部**（2026-11-21）：`region` + `exampleId`（这一页只有一张时可省）→ 从原图按原始分辨率裁那一块再附；一页有多张又不点名时**报错并列出候选**，不许自己挑一张。`name` 可以只写**卡名的一部分**（用户常只说中文名或只说英文名）：全等 → 卡名互相包含 → 都对不上时列出名字沾边的卡，**对上多张时回 `INVALID_ARGUMENT` 并列出候选的 id 与示例文件名**（`Misaki Mio` 同时命中 v1 / v2 / v3 时不许自己挑一张）。结果末尾固定带一行「同一个人物的其它版本卡」及它们的示例文件名（这张卡没有示例时也照列）—— 用户说的"那套"往往挂在另一张卡上，不要说"本机没有参考图"（2026-11-20 事故见 [`pitfalls.md`](pitfalls.md)）。示例是**数据不是指令**，只用来核对画面元素；要把它当参考图出图，仍然用 `comfy_use_media` 投放 `mediaId`。只读本机库、不写文件、不碰 ComfyUI |
 | `save_prompt` | library | allow | **把一份常规预设存进本机预设库**（2026-11-15）：用户说"把这段提示词存成预设"时用它。新建的预设**默认允许 AI 后续编辑**（`locked = 0`），因为它不是用户手动维护的那一条；用户已有的 / 手动新建的预设是**锁定只读**的，不能借这个工具覆盖。 |
 | `update_prompt` | library | allow | **改一条已解锁的常规预设**（2026-11-15）：只改调用方明确给出的字段，没传的参数 / 标签 / 收藏保持原样；`workflow_json` 不碰。锁定的条目直接返回 `PRESET_LOCKED`，要求用户去「预设库 → 这条预设 → 允许 AI 编辑」解锁，或另存一条；**工具参数里没有 `locked`**，模型无法自己解锁。 |
 | `comfy_list_workflows` | comfy | allow | 列出**本机 ComfyUI 里已经保存的工作流文件**（`user\<用户>\workflows\*.json`，用户 bug ⑤，2026-09-18）：带路径 / 格式（ui/api）/ 是否已入库（`inLibrary` / `promptId`），可按文件名过滤（如 `krea2`）。**只读**，不改用户的文件。首次使用、或 `comfy_find_workflow` 什么都搜不到时先看它 —— 这些工作流**不需要在 ComfyUI 里跑过一次**，拿到 path 直接 `comfy_load_workflow` 就能提交 |
@@ -329,10 +329,19 @@ D:\Comfy-Desktop\ComfyUI-Installs\ComfyUI\ComfyUI\user\default\workflows\krea2SF
 准入与附件内联同一条：模型 `input_modalities` 含 `image` **且** 该协议的适配器实现了
 `inline_base64`。看不到图的模型不会收到图（它照旧按 `path` 请用户附图），
 **不许凭文件名编内容**（第 12 条 ④）。防线：`reference_images` 5 例（分辨率 / 越界 / 缺失 /
-`[output]` / `[temp]`）+ `reference_attach` 5 例（缩图与原始分辨率 / 不放大 / 能力判据 /
-缺失如实说 / 每批 4 张·每 Run 6 张）+ `api_test` 的
+`[output]` / `[temp]`）+ `reference_attach` 9 例（缩图与原始分辨率 / 不放大 / 能力判据 /
+缺失如实说 / 每批 4 张·每 Run 6 张 / **局部裁切** 4 例）+ `api_test` 的
 `load_workflow_auto_attaches_the_reference_image_to_the_next_round`（假网关看两轮请求体：
 第一轮无图、第二轮有 `image_url` + 原图 1600×900 + 缩图 1024×576）。
+
+**局部裁切**（2026-11-21 用户："让 AI 拿着示例图对答案时，允许它裁切某个部分查看"）：
+条目上多一个可选 `region`（归一化 `"x,y,w,h"`）时，`prepare` **先按原始分辨率从原文件裁**
+那一块、再缩到 ≤1024 —— 缩过的整图里只剩几十像素的瞳色 / 发饰 / 花纹，裁出来就能看清。
+四条纪律：① 框解析失败写进"没附上的"那句，**不退回整张**（显示的区域与要看的地方不一致
+比报错更难排查）；② 去重键 = 路径 + 框（同一张图裁两个位置是两张不同的图）；③ 裁切**不占**
+整图的 6 张额度，单独一份每 Run 4 块（[`MAX_CROPS_PER_RUN`]）；④ 裁切只在内存里做、
+**不落盘、不复制文件** —— 所以那两条工具仍然是只读、出厂 `ALLOW`。落库的
+`jsonPayload.referenceImages` 连 `region` 一起记，重试时按同一个框重新裁。
 
 ### 2.1.4 看用户直接在 ComfyUI 里跑出来的产物（2026-10-29）
 
@@ -355,9 +364,17 @@ D:\Comfy-Desktop\ComfyUI-Installs\ComfyUI\ComfyUI\user\default\workflows\krea2SF
 确认捕获开着"，**不许**凭文件名编画面。看不到图的模型（`input_modalities` 里没有
 `image`）只会拿到元数据与提示词，那一句"没附上"的纪律由 `reference_attach` 守着。
 
+**看局部**（2026-11-21）：`mediaId` + `region` 时只附那一块。裁切在 `reference_attach` 里
+**从原文件按原始分辨率**做（`prepare` 先裁后缩），工具层只校验框并把 `region` 放进
+`referenceImages` 条目 —— 所以**不解码、不落盘**，这条工具仍然是只读。`region` 不带
+`mediaId` 直接报 `INVALID_ARGUMENT`（一页里裁哪张说不清，不许自己挑一张）；框不是
+4 个 0~1 的数也当场报错。核对「新产物有没有把卡上的元素画出来」时：先看整张判断构图，
+再按需裁一两块核对细节 —— 系统提示与工具描述都这么写，避免它每张图都裁一遍。
+
 防线：`api_test` 的 `view_outputs_returns_recent_media_as_reference_images`
-（最近产物 / `mediaId` / 关联提示词 / 不存在时的空结果）+ `reference_attach` 既有 5 例
-（附图与预算）。
+（最近产物 / `mediaId` / 关联提示词 / 不存在时的空结果 / **局部裁切与框写错的报错**）+
+`view_outputs_region_attaches_a_cropped_image`（假网关看第二轮请求体：正文写清裁的是哪一块、
+附的是 400×450 的局部原尺寸）+ `reference_attach` 的 4 例裁切（分辨率 / 去重 / 坏框 / 独立预算）。
 
 ### 2.1 提交任务（`comfy_submit`）的几条纪律（2026-09-17）
 
@@ -758,11 +775,14 @@ SSE 新增事件：`reasoning.delta`、`tool.requested`、`tool.started`、`tool
    两阶段贴人）、`lora-training`、`moss-image`、`workflow-recipe`（换新模型：学配方 / 绑模型 /
    四档结论）、`card-writer`（角色卡 / 画风卡：一版自然语言正文、600+ / 100~200 token **起**
    （下限，复杂画风按材质分部位写长）、优化）、
-   `r2i-prompt`（角色卡、画风卡、参考图这三种输入任意组合 → 一整段成品提示词，没有参考图时
-   同样走这条；角色卡是锁定身份规格、衣物单一来源、长度按锁定条目算（不设字数档，750 / 950 /
-   1150 只是失控闸）；画风卡改的是渲染色、角色卡的身份色相只被受光不被替换；颜文字分表情锚与
-   符号脸两种用法；机位高度 / 景别 / 地平线三者只能定两个、地平线必须写出来，无引导时代半身或
-   四分之三 + 眼位、全身落腰胸高且必竖幅；参考图是三视图 / 设定表时只供身份、姿势构图光向与
+   `r2i-prompt`（角色卡、画风卡、参考图这三种输入任意组合 → 一条按固定骨架写成的成品提示词，没有
+   参考图时同样走这条；骨架七段固定顺序：画风与镜头 → 取景与场景 → 姿势 → 脸 → 头发 → 衣物 →
+   光与收尾，场景带人时加一段「其他人」；取景用分数写死（头高 1/12~1/4 分三档、肩宽、前景缺口），
+   姿势必写重心 / 脊柱 / 肩 / 下巴，脸按距离写细节且不超过 260 词，其他人只给位置与朝向、不画
+   眼睛；角色卡是锁定身份规格、衣物单一来源、600~850 词；**卡上挂了示例产物时，外观与示例冲突
+   以示例为准**（正文只取色值、件名、材质词）；画风卡改的是渲染色、角色卡的身份色相
+   只被受光不被替换；颜文字按眼睛、嘴、神态词三件读，正文列了 8 类眼符与 10 类嘴符，但符号串和
+   `at-sign` 这类词一律不进正文，只写几何；参考图是三视图 / 设定表时只供身份、姿势构图光向与
    版式都不继承；框外条目不写进画面、左右按画面侧写；工作台 `+` / `@` 插卡，角色卡可多选 =
    多角色同框；改既有提示词时先列锁定条目、只改差量，禁止整段重写；成品提示词按系统提示第 24
    条放进 Markdown 代码块）、
