@@ -150,6 +150,38 @@ void main() {
     expect(received, isEmpty);
   });
 
+  test('★ 有页面接管时只给接管者，广播流收不到（同一份 JSON 不会被挂成聊天附件）', () async {
+    final streamed = <List<String>>[];
+    addTearDown(FileDrop.stream.listen(streamed.add).cancel);
+    final claimed = <List<String>>[];
+    final token = FileDrop.claim(claimed.add);
+    addTearDown(() => FileDrop.release(token));
+
+    _expectSuccessReply(
+      await _push(<String, Object?>{
+        'paths': [r'C:\workflows\夜景.json'],
+      }),
+    );
+    await pumpEventQueue();
+
+    expect(claimed, [
+      [r'C:\workflows\夜景.json'],
+    ]);
+    expect(streamed, isEmpty, reason: '接管期间广播流不许再收到同一批');
+
+    // 释放之后恢复广播：页面关掉后 AI 工作台照常收附件
+    FileDrop.release(token);
+    _expectSuccessReply(
+      await _push(<String, Object?>{
+        'paths': [r'C:\a.png'],
+      }),
+    );
+    await pumpEventQueue();
+    expect(streamed, [
+      [r'C:\a.png'],
+    ]);
+  });
+
   test('★ 非 Windows：supported == false，消息真打进来也不推', () async {
     FileDrop.platformProbe = () => false;
     expect(FileDrop.supported, isFalse);

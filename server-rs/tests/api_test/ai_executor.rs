@@ -2137,7 +2137,18 @@ async fn run_mentions_persist_card_snapshots_and_load_skills_server_side() {
                     "modelText": "[CHARACTER CARD]\n凛\n银发",
                     "snapshot": { "prompt": "银发", "negative": "低质量" }
                 },
-                { "kind": "skill", "name": "demo-skill" }
+                { "kind": "skill", "name": "demo-skill" },
+                {
+                    "kind": "regular_preset",
+                    "name": "夜景底稿",
+                    "modelText": "[REGULAR PRESET]\n夜景底稿\ncyberpunk night",
+                    "snapshot": {
+                        "id": 9,
+                        "mode": "workflow",
+                        "hasWorkflow": true,
+                        "prompt": "cyberpunk night"
+                    }
+                }
             ]
         }),
     )
@@ -2175,8 +2186,17 @@ async fn run_mentions_persist_card_snapshots_and_load_skills_server_side() {
             .contains("第一步"),
         "技能正文必须由后端从磁盘读出来"
     );
-    assert_eq!(parts[2]["type"], "text");
-    assert_eq!(parts[2]["text"], "照这个做");
+    // 常规预设：以前只认卡片与技能，带 preset 时整轮直接报
+    // "不认识的引用类型：regular_preset"（启动失败），这条钉住它被接收。
+    assert_eq!(parts[2]["type"], "mention");
+    assert_eq!(parts[2]["jsonPayload"]["kind"], "regular_preset");
+    assert_eq!(parts[2]["jsonPayload"]["snapshot"]["mode"], "workflow");
+    assert_eq!(
+        parts[2]["jsonPayload"]["snapshot"]["hasWorkflow"], true,
+        "发送时的快照要原样留下"
+    );
+    assert_eq!(parts[3]["type"], "text");
+    assert_eq!(parts[3]["text"], "照这个做");
 
     // Run DTO 能查到这次生效的 skill 快照（以前只写库、谁都不读）
     let (_, run) = get_json(router_for(state.clone()), &format!("/api/ai/runs/{run_id}")).await;

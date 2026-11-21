@@ -177,6 +177,17 @@ fn 全权限档多一段而白名单一个字都不放宽() {
 }
 
 #[test]
+fn 对用户称呼库里的东西用名字不用入库编号() {
+    let text = render_with(&policy("{}"), false, "");
+    assert!(
+        text.contains("对用户说库里的东西，用名字，不用入库编号"),
+        "缺了这条口径，模型会照着工具结果里的 #id 对用户说话：\n{text}"
+    );
+    assert!(text.contains("产物文件名"));
+    assert!(text.contains("不要把\"产物 #12\"\"预设 #436\""));
+}
+
+#[test]
 fn 工具清单按名字拼一行且描述截断到三百字() {
     let text = render_with(&policy("{}"), false, "");
     assert!(text.contains("- 可调用的工具（参数结构见接口定义）：ask_user_question、civitai_search、comfy_queue_submit、list_skills、load_skill、remember、save_character_card、web_fetch、web_search\n"));
@@ -273,6 +284,11 @@ fn 开工顺序先加载技能再动笔() {
     let text = render_with_skills(&[skill("demo-skill", "写生图提示词")]);
     assert!(text.contains("开工顺序"), "{}", text);
     assert!(text.contains("命中就先 `load_skill` 取正文"));
+    assert!(
+        text.contains("一个任务常常要两份 Skills"),
+        "写提示词要两份 Skill（流程一份、正文一份），开工顺序里必须点名：\n{text}"
+    );
+    assert!(text.contains("管流程的那份不能替管正文的那份"));
     assert!(
         text.contains("没拿到正文之前不写提示词"),
         "目录摘要不能当规则用，必须先把加载正文写成硬步骤"

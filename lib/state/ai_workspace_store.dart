@@ -38,6 +38,46 @@ class AiReplyNotice {
   final bool failed;
 }
 
+/// 一条「有条操作在等你确认」通知的内容。
+///
+/// 与 [AiReplyNotice] 同一条分工：Store 只负责**组装**（说清"等几项、在等什么"），
+/// 发不发、发到哪个平台由界面层决定（见 `core/system_notifications.dart`）。
+class AiApprovalNotice {
+  const AiApprovalNotice({required this.title, required this.body});
+
+  /// 主标题：固定一句。待批清单里可能是工具调用，也可能是手机排队的提交，
+  /// 而"有一件事停下来等你点头"对两者是同一件事。
+  final String title;
+
+  /// 摘要：条数 + 最该知道的那一句（批准后会发生什么）。
+  final String body;
+
+  static const String defaultTitle = '有条操作在等你确认';
+
+  /// 从**这一次新出现**的待批项组装。
+  ///
+  /// [fresh] 里不含已经在清单里挂过的那些：5 秒一轮的轮询会把同一条反复拿回来，
+  /// 每次都弹等于每 5 秒骚扰一次（见 `AiWorkspaceStore._notifyNewApprovals`）。
+  factory AiApprovalNotice.forNewApprovals(List<AiPendingApproval> fresh) {
+    assert(fresh.isNotEmpty, '没有新出现的待批项就不该组装通知');
+    final queued = fresh.where((a) => a.isQueuedSubmit).length;
+    if (fresh.length > 1) {
+      final extra = queued > 0 ? '，其中 $queued 项是手机排队的提交' : '';
+      return AiApprovalNotice(
+        title: defaultTitle,
+        body: '有 ${fresh.length} 项操作等你确认$extra。批准后才会执行，没人处理会按拒绝处理。',
+      );
+    }
+    final one = fresh.first;
+    return AiApprovalNotice(
+      title: defaultTitle,
+      body: one.isQueuedSubmit
+          ? '手机排队的提交等你确认，批准后才会开始生成。'
+          : 'AI 想执行「${one.name}」，批准后才会继续。',
+    );
+  }
+}
+
 /// 排队中的一条提问。
 ///
 /// 生成过程中提交的新问题**不再被拒绝**：正文与附件在提交那一刻定下来
@@ -104,6 +144,7 @@ class AiWorkspaceStore extends ChangeNotifier {
     InboundAuthApi Function(String baseUrl)? authApiFactory,
     this.backendReady,
     this.notifyReply,
+    this.notifyApproval,
   }) : _injected = api,
        _injectedPrefs = prefs,
        _injectedSource = source,
@@ -122,6 +163,12 @@ class AiWorkspaceStore extends ChangeNotifier {
   ///
   /// **只在一轮真的结束（成功 / 失败）时调用**：用户主动停止不算失败，不发通知。
   final void Function(AiReplyNotice notice)? notifyReply;
+
+  /// 出现"需要你确认的操作"时的通知出口（见 [AiApprovalNotice]）。
+  ///
+  /// **只对这次新出现的待批项调用**：轮询把同一条反复拿回来时不重复提醒。
+  /// 不注入 = 只组装不发（用例直接断言"该发什么"）。
+  final void Function(AiApprovalNotice notice)? notifyApproval;
 
   /// 页面在**打后端的初始化动作**之前先 `await` 它（转发 [backendReady]）。
   ///
@@ -1231,6 +1278,13 @@ class AiWorkspaceStore extends ChangeNotifier {
   /// （见 [refreshPending]），别的设备之后真再排上同号也不会被吞。
   final Set<String> _resolvedPending = {};
 
+  /// 已经为哪些待批号发过「等你确认」通知。**同一个号只提醒一次** ——
+  /// 5 秒一轮的轮询会把同一条一直拿回来，每次都弹等于每 5 秒骚扰一次。
+  ///
+  /// 从清单里消失（被批准 / 拒绝 / 超时）时丢掉：一个号只对应一次调用，
+  /// 丢掉只是为了不让它随使用时长无界增长。
+  final Set<String> _notifiedApprovals = {};
+
   /// 这台设备是不是"手机那一端"（本机 harness + 本机密钥库）。
   ///
   /// 审批一律归桌面，界面据此决定
@@ -1287,12 +1341,36 @@ class AiWorkspaceStore extends ChangeNotifier {
             .toList(),
       );
       pendingError = null;
+      // 有新出现的待批项 → 提醒一次（"只在软件不在前台时弹"的判据在
+      // `SystemNotifications.showApproval` 里，不在这一层）。
+      _notifyNewApprovals(pendingOverview.approvals);
     } catch (e) {
       pendingError = '$e';
     } finally {
       _pendingInFlight = false;
       notifyListeners();
     }
+  }
+
+  /// 待批清单刷新之后的提醒：**只认这一次新出现的号**。
+  ///
+  /// 轮询是 5 秒一轮，同一项会一直躺在清单里 —— 每次都弹等于每 5 秒骚扰一次，
+  /// 而"有人等你点一下"这件事只该在它**第一次出现**时提醒。
+  /// 已经离开清单的号当场丢掉：一个号只对应一次调用，不会"同一个号再来一次"。
+  void _notifyNewApprovals(List<AiPendingApproval> approvals) {
+    final notify = notifyApproval;
+    if (notify == null) return;
+    _notifiedApprovals.removeWhere(
+      (id) => !approvals.any((a) => a.callId == id),
+    );
+    final fresh = <AiPendingApproval>[];
+    for (final a in approvals) {
+      // 没有号就没法去重（也会让"摘掉它"永远对不上）：宁可不提醒
+      if (a.callId.isEmpty) continue;
+      if (_notifiedApprovals.add(a.callId)) fresh.add(a);
+    }
+    if (fresh.isEmpty) return;
+    notify(AiApprovalNotice.forNewApprovals(fresh));
   }
 
   /// 批准 / 拒绝一条待批（工具调用与手机排队的提交**同一条通道**）。
@@ -3599,6 +3677,12 @@ class AiWorkspaceStore extends ChangeNotifier {
                         elapsedMs: event.elapsedMs ?? prev?.elapsedMs,
                         // 结构化结果中的产物 id：回复末尾的「画廊入口卡」使用它
                         mediaIds: AiToolCallState.mediaIdsOf(
+                          event.data['result'],
+                        ),
+                        // 模型声明为成人内容的产物 id：产物卡只糊这几张。
+                        // 缺了这一句时 `producedNsfwMediaIds` 永远为空 ——
+                        // 模糊开关开着也一张都不糊（AI 说过 nsfw=true 也不生效）。
+                        nsfwMediaIds: AiToolCallState.nsfwMediaIdsOf(
                           event.data['result'],
                         ),
                         // 入库的提示词 id：该卡还需能打开"生成这些图的工作流"

@@ -282,7 +282,7 @@ class PromptsPageState extends State<PromptsPage>
     );
   }
 
-  /// 新建按钮跟着页签走：常规预设新建提示词，两个卡片页签新建对应种类的卡。
+  /// 新建按钮跟着页签走：常规预设新建预设，两个卡片页签新建对应种类的卡。
   Widget? _buildFab() {
     if (_selectionMode && _selected.isNotEmpty) return null;
     switch (_section) {
@@ -297,7 +297,7 @@ class PromptsPageState extends State<PromptsPage>
             }
           },
           icon: const Icon(Icons.add),
-          label: const Text('新建提示词'),
+          label: const Text('新建预设'),
         );
       case PresetSection.characters:
       case PresetSection.styles:

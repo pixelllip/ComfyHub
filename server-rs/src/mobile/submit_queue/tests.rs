@@ -425,6 +425,12 @@ async fn 回执消息是助手消息加一个工具结果块() {
                 "INSERT INTO ai_conversations (id, title) VALUES ('c1','会话')",
                 [],
             )?;
+            // 产物行：回执要带文件名（用户只认界面上的名字），不能只给 #42
+            tx.execute(
+                "INSERT INTO media_assets (id, kind, original_name, stored_name)
+                 VALUES (42, 'IMAGE', 'gen.png', 'gen.png')",
+                [],
+            )?;
             Ok(())
         })
         .unwrap();
@@ -460,6 +466,20 @@ async fn 回执消息是助手消息加一个工具结果块() {
         .expect("要有结构化负载");
     assert_eq!(result["ok"], json!(true));
     assert_eq!(result["mediaIds"], json!([42]));
+    assert_eq!(
+        result["mediaFiles"],
+        json!([{"id": 42, "fileName": "gen.png"}]),
+        "回执要带文件名：用户只认界面上的名字，`#id` 只是参数"
+    );
+    assert!(
+        message.parts[2]
+            .text
+            .as_deref()
+            .unwrap_or_default()
+            .contains("gen.png"),
+        "历史回放读的是工具结果正文，文件名也要在里面：{:?}",
+        message.parts[2].text
+    );
     assert_eq!(result["name"], json!("comfy_submit"));
     assert_eq!(result["queueId"], json!("q1"));
     assert!(message.parts[2].tool_call_id.as_deref() == Some("submit:q1"));

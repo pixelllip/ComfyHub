@@ -1,4 +1,4 @@
-// 「新建 / 编辑提示词」页（`lib/pages/prompt_edit_page.dart`）的回归。
+// 「新建 / 编辑预设」页（`lib/pages/prompt_edit_page.dart`）的回归。
 //
 // 这一页最容易出的两类事：
 //   1) **数字框**：留空 / 只填一个减号或点号，`int.tryParse` / `double.tryParse`
@@ -11,6 +11,7 @@
 // 丢失即静默修改数据）。
 
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -24,6 +25,8 @@ import 'package:viewer/core/settings_store.dart';
 import 'package:viewer/models/models.dart';
 import 'package:viewer/pages/prompt_edit_page.dart';
 import 'package:viewer/state/library_store.dart';
+
+import 'support/fake_file_picker.dart';
 
 class _PromptBackend {
   final List<String> calls = [];
@@ -191,7 +194,7 @@ void main() {
     expect(body['width'], isNull, reason: '只有减号 = 解析不了，存 null');
     expect(body['height'], isNull, reason: '留空 = 没填，存 null 而不是 0');
     expect(body['batchSize'], 4);
-    expect(find.text('新建提示词'), findsNothing, reason: '保存成功要关掉编辑页');
+    expect(find.text('新建预设'), findsNothing, reason: '保存成功要关掉编辑页');
   });
 
   testWidgets('数字框只填点号：解析不了就存 null，不抛异常', (tester) async {
@@ -228,7 +231,7 @@ void main() {
       backend.calls.where((c) => c.startsWith('POST /api/prompts')),
       isEmpty,
     );
-    expect(find.text('新建提示词'), findsOneWidget, reason: '没存成就别关页面');
+    expect(find.text('新建预设'), findsOneWidget, reason: '没存成就别关页面');
   });
 
   testWidgets('保存失败：说人话、页面不关、改好之后能重试成功', (tester) async {
@@ -242,7 +245,7 @@ void main() {
 
     expect(find.textContaining('保存失败'), findsOneWidget);
     expect(find.textContaining('磁盘空间不够'), findsOneWidget);
-    expect(find.text('新建提示词'), findsOneWidget);
+    expect(find.text('新建预设'), findsOneWidget);
     expect(saved, isNull);
 
     // 后端恢复之后重试：同一页、同一份输入，能存成并带结果回来
@@ -250,7 +253,7 @@ void main() {
     await save(tester);
 
     expect(saved?.id, 7);
-    expect(find.text('新建提示词'), findsNothing);
+    expect(find.text('新建预设'), findsNothing);
   });
 
   testWidgets('LoRA 权重解析不了 → 这一条留着、权重回落 1.0', (tester) async {
@@ -373,5 +376,87 @@ void main() {
     await save(tester);
 
     expect(backend.lastBody!['tags'], ['夜景', '人像']);
+  });
+
+  /// 一个真实存在的 `.json` 文件（页面会读它的内容，不是只拿路径）。
+  ///
+  /// 用**同步** IO 建文件：`testWidgets` 的 fake async 不驱动 `dart:io` 的
+  /// Future，`await Directory.createTemp()` 会一直挂着（而且不报错，只超时）。
+  File workflowFile(String content) {
+    final dir = Directory.systemTemp.createTempSync('prompt-workflow-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final file = File('${dir.path}${Platform.pathSeparator}flow.json');
+    file.writeAsStringSync(content);
+    return file;
+  }
+
+  testWidgets('新建预设：选中的工作流 JSON 随创建请求一起提交', (tester) async {
+    const workflow = '{"nodes":[],"links":[]}';
+    final file = workflowFile(workflow);
+    final picker = FakeFilePicker(
+      files: [FakePlatformFile.local(file.path, size: workflow.length)],
+    )..install();
+    addTearDown(picker.restore);
+
+    await openEditor(tester);
+    await tester.enterText(field('标题'), '带工作流的预设');
+    await tester.enterText(field('正向提示词 *'), 'night city');
+    // 页面会真的读文件；fake async 不驱动 dart:io，让出到真实事件循环。
+    await tester.runAsync(() async {
+      await tester.tap(find.byIcon(Icons.upload_file_outlined));
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    });
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('保存时绑定'), findsOneWidget);
+    await save(tester);
+
+    expect(backend.lastMethodPath, 'POST /api/prompts');
+    expect(backend.lastBody!['workflowJson'], workflow);
+    expect(
+      backend.lastBody!.containsKey('clearWorkflow'),
+      isFalse,
+      reason: '新选文件时不该同时传"解绑"',
+    );
+  });
+
+  testWidgets('编辑已有工作流：普通保存不带工作流字段（后端会保持原绑定）', (tester) async {
+    const prompt = Prompt(
+      id: 8,
+      title: '带工作流的老预设',
+      kind: PromptKind.image,
+      positivePrompt: 'night city',
+      hasWorkflow: true,
+    );
+    await openEditor(tester, prompt: prompt);
+
+    expect(find.text('已绑定工作流'), findsOneWidget);
+    await save(tester);
+
+    expect(backend.lastMethodPath, 'PUT /api/prompts/8');
+    expect(backend.lastBody!.containsKey('workflowJson'), isFalse);
+    expect(backend.lastBody!.containsKey('clearWorkflow'), isFalse);
+  });
+
+  testWidgets('移除工作流：保存时明确传 clearWorkflow', (tester) async {
+    const prompt = Prompt(
+      id: 9,
+      title: '要解绑的预设',
+      kind: PromptKind.image,
+      positivePrompt: 'x',
+      hasWorkflow: true,
+    );
+    await openEditor(tester, prompt: prompt);
+
+    await tester.ensureVisible(find.text('移除'));
+    await tester.tap(find.text('移除'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('保存后会移除'), findsOneWidget);
+
+    await save(tester);
+
+    expect(backend.lastMethodPath, 'PUT /api/prompts/9');
+    expect(backend.lastBody!['clearWorkflow'], isTrue);
+    expect(backend.lastBody!.containsKey('workflowJson'), isFalse);
   });
 }

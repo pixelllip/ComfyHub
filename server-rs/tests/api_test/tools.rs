@@ -266,6 +266,11 @@ async fn search_prompts_搜得到库里的那一条并带够照抄需要的东�
     assert!(out.content.contains("anima@0.8"), "{}", out.content);
     assert!(out.content.contains("cfg=3.5"), "{}", out.content);
     assert!(out.content.contains("产物 1 张"), "{}", out.content);
+    assert!(
+        out.content.contains("a.png（#100）"),
+        "关联产物要用文件名（用户只认它）：{}",
+        out.content
+    );
     assert_eq!(out.payload["count"], 1);
     assert_eq!(out.payload["items"][0]["id"], 10);
     assert_eq!(out.payload["items"][0]["mediaCount"], 1);
@@ -589,6 +594,12 @@ async fn view_outputs_returns_recent_media_as_reference_images() {
     assert!(shot["path"].as_str().unwrap().ends_with("shot.png"));
     // 正文要带上关联提示词：模型看到图之后还得知道"这张是按什么提示词跑的"
     assert!(out.content.contains("1girl, cyberpunk"), "{}", out.content);
+    // 正文标题行以文件名开头（用户只认它），#id 只放括号里
+    assert!(
+        out.content.contains("shot.png（#101）"),
+        "产物标题要用文件名在前：{}",
+        out.content
+    );
 
     // 指定 mediaId：只看这一条
     let one = call_tool(

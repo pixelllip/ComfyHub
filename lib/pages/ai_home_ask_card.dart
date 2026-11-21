@@ -1194,6 +1194,10 @@ class _AskQuestionImage extends StatelessWidget {
 }
 
 /// 选项前面的小示意图（示例款式 / 局部裁图）。
+///
+/// 只有 56 见方，脸和款式细节都看不清，所以**点图看大图**（与题目配图同一条路）。
+/// 这一层自己吃掉点击：选项行那层收不到，**看大图不会被当成作答**。
+/// 右下角那个小放大镜就是"图能点"的唯一提示 —— 不加 Tooltip，悬浮提示会盖住图。
 class _AskOptionThumb extends StatelessWidget {
   final String url;
 
@@ -1202,27 +1206,57 @@ class _AskOptionThumb extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return ClipRRect(
+    return Material(
+      // 与题目配图同一档底色：破图 / 加载中都是 fill，不闪白
+      color: AppSurfaces.fill(theme.colorScheme),
       borderRadius: BorderRadius.circular(6),
-      child: SizedBox(
-        width: 56,
-        height: 56,
-        child: Image.network(
-          url,
-          // 与题目配图同一条纪律：手机从局域网取桌面附件要带配对令牌
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => showImagePreview(
+          context,
+          url: url,
           headers: attachmentPreviewHeaders(),
-          fit: BoxFit.cover,
-          cacheWidth: 168,
-          filterQuality: FilterQuality.low,
-          errorBuilder: (_, _, _) => Container(
-            // 破图占位：fill 角色（与题图占位同一档）
-            color: AppSurfaces.fill(theme.colorScheme),
-            alignment: Alignment.center,
-            child: Icon(
-              Icons.image_not_supported_outlined,
-              size: 18,
-              color: theme.colorScheme.outline,
-            ),
+        ),
+        child: SizedBox(
+          width: 56,
+          height: 56,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Image.network(
+                url,
+                // 与题目配图同一条纪律：手机从局域网取桌面附件要带配对令牌
+                headers: attachmentPreviewHeaders(),
+                fit: BoxFit.cover,
+                cacheWidth: 168,
+                filterQuality: FilterQuality.low,
+                errorBuilder: (_, _, _) => Center(
+                  child: Icon(
+                    Icons.image_not_supported_outlined,
+                    size: 18,
+                    color: theme.colorScheme.outline,
+                  ),
+                ),
+              ),
+              Positioned(
+                right: 2,
+                bottom: 2,
+                child: IgnorePointer(
+                  child: Container(
+                    padding: const EdgeInsets.all(2),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.5),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: const Icon(
+                      Icons.zoom_in,
+                      size: 10,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       ),

@@ -162,6 +162,13 @@ List<SettingsSearchEntry> buildSettingsSearchIndex({
     destination: (_) => homePageBuilder('notifications'),
   );
   add(
+    title: '待确认通知',
+    location: _where(['设置', '偏好', '通知']),
+    keywords: const ['通知', '系统通知', '确认', '批准', '审批', '提醒', '超时'],
+    icon: Icons.notification_important_outlined,
+    destination: (_) => homePageBuilder('notifications'),
+  );
+  add(
     title: 'NSFW 模式',
     location: _where(['设置', '偏好', 'NSFW 内容']),
     keywords: const ['成人内容', '越狱', '提示词', 'NSFW', '开关'],
@@ -186,6 +193,13 @@ List<SettingsSearchEntry> buildSettingsSearchIndex({
   }
 
   // ---- AI 工具权限 -------------------------------------------------------
+  add(
+    title: '审批等待时长',
+    location: _where(['设置', 'AI 工具权限', '审批等待']),
+    keywords: const ['审批', '等待', '超时', '拒绝', '确认', '批准', '分钟'],
+    icon: Icons.hourglass_bottom,
+    destination: (_) => const AiToolsSettingsPage(initialSectionId: 'approval'),
+  );
   add(
     title: '自动提交工作流次数',
     location: _where(['设置', 'AI 工具权限', '预算']),

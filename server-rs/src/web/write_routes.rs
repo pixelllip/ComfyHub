@@ -23,12 +23,13 @@
 //! 顺带：同一个事务也让 `_sync_log` 的触发器行与业务行**一起提交**（同步不会看到半截）。
 
 use axum::{
-    extract::State,
+    extract::{DefaultBodyLimit, State},
     http::StatusCode,
     routing::{delete, patch, post, put},
     Json, Router,
 };
 use rusqlite::{params, OptionalExtension};
+use serde::Deserialize;
 
 use crate::library::repo::{self, WriteError};
 use crate::web::inputs::{
@@ -37,16 +38,29 @@ use crate::web::inputs::{
 use crate::web::models::{prompt_from_row, tag_from_row, PromptDto, TagDto};
 use crate::web::routes::{ApiError, AppState, Id, IdPair};
 
+/// 预设写端点允许的请求体上限：工作流 JSON 可能几十 MB（`prompt_workflow` 同一档）。
+///
+/// axum 的 `Json` 默认只收 2 MB —— 不放开的话，导入一份稍大的工作流会得到
+/// 一个与"工作流格式不对"毫不相干的 413，用户完全不知道发生了什么。
+/// 留两倍余量：工作流原文是塞在 JSON 字符串里的，引号 / 换行会被转义。
+const MAX_PROMPT_BODY_BYTES: usize =
+    crate::library::prompt_workflow::MAX_WORKFLOW_TEXT_BYTES * 2 + 2 * 1024 * 1024;
+
 /// 写端点的路由表（**不在这里 `with_state`**：要和读端点那份 merge 之后再统一上状态，
 /// 否则两份 `Router` 的状态类型对不上 —— axum 的 `merge` 要求两侧同状态）。
 pub fn write_router() -> Router<AppState> {
     Router::new()
         .route("/api/tags", post(create_tag))
         .route("/api/tags/{id}", put(update_tag).delete(delete_tag))
-        .route("/api/prompts", post(create_prompt))
+        .route(
+            "/api/prompts",
+            post(create_prompt).layer(DefaultBodyLimit::max(MAX_PROMPT_BODY_BYTES)),
+        )
         .route(
             "/api/prompts/{id}",
-            put(update_prompt).delete(delete_prompt),
+            put(update_prompt)
+                .layer(DefaultBodyLimit::max(MAX_PROMPT_BODY_BYTES))
+                .delete(delete_prompt),
         )
         .route("/api/prompts/{id}/favorite", post(favorite))
         .route("/api/prompts/{id}/duplicate", post(duplicate))
@@ -312,11 +326,68 @@ async fn delete_tag(State(state): State<AppState>, Id(id): Id) -> Result<Json<De
 //  提示词
 // ---------------------------------------------------------------------------
 
+/// `POST /api/prompts` 与 `PUT /api/prompts/{id}` 的请求体。
+///
+/// `PromptInput` 之外多三个**只用于工作流绑定**的键（2026-11-19）：
+/// * `workflowJson`：一份 `.json` 原文（界面格式或 API 格式）。界面在桌面 / 手机上
+///   都先读成文本再发，后端不碰路径 —— 用户从「下载」目录拖进来的文件也能导入；
+/// * `workflowFromPromptId`：从产物「存为预设」时，把原提示词的工作流一起带过来；
+/// * `clearWorkflow`：明确解绑（不传 ≠ 清空，与 `clearPrompt` 同一条语义）。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PromptWriteBody {
+    #[serde(flatten)]
+    input: PromptInput,
+    #[serde(default)]
+    workflow_json: Option<String>,
+    #[serde(default)]
+    workflow_from_prompt_id: Option<i64>,
+    #[serde(default)]
+    clear_workflow: bool,
+}
+
+/// 把请求体里的工作流意图解析成一份可写入的绑定。
+///
+/// 优先级：`workflowFromPromptId` > `workflowJson`。两者同时给时以"从预设复制"为准
+/// （它带着源已经验证过的 `source_ref`，比重新转换更可靠）。
+async fn resolve_workflow(
+    state: &AppState,
+    body: &PromptWriteBody,
+) -> Result<Option<crate::library::prompt_workflow::Binding>, ApiError> {
+    if let Some(source_id) = body.workflow_from_prompt_id {
+        return crate::library::prompt_workflow::from_prompt(state, source_id).await;
+    }
+    if let Some(text) = body
+        .workflow_json
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        return Ok(Some(
+            crate::library::prompt_workflow::from_text(state, text).await?,
+        ));
+    }
+    Ok(None)
+}
+
 async fn create_prompt(
     State(state): State<AppState>,
-    Json(input): Json<PromptInput>,
+    Json(body): Json<PromptWriteBody>,
 ) -> Result<(StatusCode, Json<PromptDto>), ApiError> {
-    let id = state.write(|tx| repo::create_prompt(tx, &input))?;
+    let binding = resolve_workflow(&state, &body).await?;
+    let id = state.write(|tx| {
+        let id = repo::create_prompt(tx, &body.input)?;
+        if let Some(binding) = &binding {
+            binding.ensure_run(tx)?;
+            repo::attach_workflow(
+                tx,
+                id,
+                &binding.workflow_json,
+                Some(binding.source_ref.as_str()),
+            )?;
+        }
+        Ok(id)
+    })?;
     let dto = read_prompt(&state, id)?;
     Ok((StatusCode::CREATED, dto))
 }
@@ -324,9 +395,27 @@ async fn create_prompt(
 async fn update_prompt(
     State(state): State<AppState>,
     Id(id): Id,
-    Json(input): Json<PromptInput>,
+    Json(body): Json<PromptWriteBody>,
 ) -> Result<Json<PromptDto>, ApiError> {
-    let ok = state.write(|tx| repo::update_prompt(tx, id, &input))?;
+    let binding = resolve_workflow(&state, &body).await?;
+    let ok = state.write(|tx| {
+        let ok = repo::update_prompt(tx, id, &body.input)?;
+        if !ok {
+            return Ok(false);
+        }
+        if let Some(binding) = &binding {
+            binding.ensure_run(tx)?;
+            repo::attach_workflow(
+                tx,
+                id,
+                &binding.workflow_json,
+                Some(binding.source_ref.as_str()),
+            )?;
+        } else if body.clear_workflow {
+            repo::clear_workflow(tx, id)?;
+        }
+        Ok(true)
+    })?;
     if !ok {
         return Err(ApiError::not_found(format!("提示词 {id} 不存在")));
     }
@@ -378,9 +467,17 @@ async fn duplicate(
         let Some(mut p) = prompt else { return Ok(None) };
         p.tags = crate::web::routes::tags_of(conn, p.id)?;
         p.media_count = crate::web::routes::media_count_matching(conn, p.id)?;
-        Ok(Some(p))
+        let workflow_json: Option<String> = conn
+            .query_row(
+                "SELECT workflow_json FROM prompts WHERE id = ?1",
+                params![p.id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(Some((p, workflow_json)))
     })?;
-    let Some(prompt) = source else {
+    let Some((prompt, workflow_json)) = source else {
         return Err(ApiError::not_found(format!("提示词 {id} 不存在")));
     };
     let tags = prompt.tags.clone();
@@ -391,6 +488,7 @@ async fn duplicate(
             &repo::PromptWithTags {
                 prompt: prompt.clone(),
                 tags: tags.clone(),
+                workflow_json: workflow_json.clone(),
             },
         )
     })?;

@@ -108,6 +108,46 @@ fn 工具预算的出厂值与_kotlin_一致() {
     assert_eq!(custom.config.max_auto_submits_per_run, 3);
 }
 
+/// 审批等待：出厂 5 分钟；配置写坏（0 / 负数 / 几小时）一律夹到 1 ~ 30 分钟。
+///
+/// 这条盯的是"值写坏了会不会把审批卡死"：等待上限只有超时才算拒绝，
+/// 0 会让卡一闪而过，几小时等于永远不超时 —— 两种都不能流到执行器那一步。
+#[test]
+fn 审批等待时长有出厂值也会夹回合法区间() {
+    let p = policy("{}");
+    assert_eq!(p.config.approval_timeout_seconds, 300, "出厂 5 分钟");
+    assert_eq!(p.approval_timeout().as_secs(), 300);
+
+    // 老库里的配置没有这个键 → 走默认（不是 0 秒）
+    let legacy = policy(r#"{"maxToolSteps":8,"permissionMode":"full"}"#);
+    assert_eq!(legacy.approval_timeout().as_secs(), 300);
+
+    // 手动调整过的值要生效
+    let custom = policy(r#"{"approvalTimeoutSeconds":600}"#);
+    assert_eq!(custom.approval_timeout().as_secs(), 600);
+
+    // 越界值夹到边界（与 `PUT /api/ai/tools/policy` 同一套判据）
+    assert_eq!(
+        clamp_approval_timeout_seconds(0),
+        MIN_APPROVAL_TIMEOUT_SECONDS
+    );
+    assert_eq!(
+        clamp_approval_timeout_seconds(-5),
+        MIN_APPROVAL_TIMEOUT_SECONDS
+    );
+    assert_eq!(
+        clamp_approval_timeout_seconds(999_999),
+        MAX_APPROVAL_TIMEOUT_SECONDS
+    );
+    assert_eq!(
+        policy(r#"{"approvalTimeoutSeconds":1}"#)
+            .approval_timeout()
+            .as_secs(),
+        MIN_APPROVAL_TIMEOUT_SECONDS as u64,
+        "配置里的 1 秒不许原样生效"
+    );
+}
+
 /// 自动提交工作流用满之后退回询问，不直接拒绝；别的工具与 `deny` 不受影响。
 #[test]
 fn 自动提交次数用满后只有提交退回询问() {

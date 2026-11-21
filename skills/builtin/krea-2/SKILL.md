@@ -1,8 +1,8 @@
 ---
 name: krea-2
-description: 写 Krea 2（K2）生图提示词，并用**用户自己在 ComfyUI 里存出来的 krea2 工作流**出图（官方推荐参数：RAW 52 步 cfg 3.5 ≤1K，Turbo 8 步 cfg 0 mu 1.15 1K~2K）。含 Krea 官方 prompting 规则、提示词扩写纪律、风格参考（Srefs）与风格 LoRA 用法，以及"先找用户工作流 → 读 apiGraph 认节点 → 只覆盖真实存在的输入 → 带 TextGenerate 时由 AI 服从其 system prompt 写终稿再 `positivePrompt` 摘线"的完整流程。**不依赖随包模板**：模板只作结构样例，出图起点必须是用户自己存出来的那一份。
+description: 写 Krea 2 生图提示词，并用用户自己在 ComfyUI 里存出来的 krea2 工作流出图。这份管出图流程与 Krea 官方的提示词写法，包括先找用户的工作流、读 apiGraph 认节点、只覆盖真实存在的输入、带 TextGenerate 时先按它的 system prompt 写终稿再摘线。成品提示词的正文规则在 r2i-prompt 里，角色卡和画风卡怎么锁身份与镜头都按那一份。官方参数是 RAW 52 步、cfg 3.5、1K 以内，Turbo 8 步、cfg 0、mu 1.15、1K 到 2K。不依赖随包模板，出图起点是用户自己存出来的那一份。
 whenToUse: 用户提到 Krea 2 / K2 / krea2，要写 Krea 2 提示词，要调 Krea 2 的步数 / CFG / mu / 分辨率 / 种子，要用 Krea 2 的风格参考或风格 LoRA，问"Krea 2 在 ComfyUI 里怎么配/怎么出图"，或者要用他自己 ComfyUI 里保存的 krea2 工作流出图时。
-version: 5
+version: 6
 ---
 
 ## 版本记录
@@ -17,6 +17,8 @@ version: 5
   模板只作为结构样例，**不许拿它当"现成工作流"直接跑**。
 - **version 5（2026-10-28）**：本软件**不再随包带模板**（两份 `comfyhub_*_krea2.json` 已删除，
   §6 的结构样例一并移除）。起点只有两个：**官方 Krea-2 模板**、**用户自己另存的那份**。
+- **version 6（2026-11-20）**：目录行写清分工。这份管出图流程与 Krea 官方的提示词写法，
+  成品提示词的正文规则在 `r2i-prompt` 里；只加载这一份就动笔时，提示词会缺镜头与景层的判据。
 
 > **⚠ 唯一默认起点：用户自己的 krea2 工作流（或官方 Krea-2 模板）。**
 > 本软件**没有**任何随包模板可拿。用户还没有自己的工作流时，教他：

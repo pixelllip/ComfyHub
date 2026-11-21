@@ -84,7 +84,7 @@ pub struct RunStartRequest {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunMention {
-    /// character_card / style_card / skill
+    /// character_card / style_card / regular_preset / skill
     pub kind: String,
     pub name: String,
     /// 卡片正文块（给模型看的原文）；skill 不需要，后端现读磁盘
@@ -376,14 +376,19 @@ fn prepare_mentions(
     if mentions.len() > MAX_MENTIONS {
         return Err(ApiError::ai(
             "INVALID_ARGUMENT",
-            format!("一条消息最多带 {MAX_MENTIONS} 个卡片或技能引用"),
+            format!("一条消息最多带 {MAX_MENTIONS} 个卡片、预设或技能引用"),
         ));
     }
     let mut disabled: Option<std::collections::HashSet<String>> = None;
     let mut out = Vec::with_capacity(mentions.len());
     for mention in mentions {
         let kind = mention.kind.trim();
-        if !matches!(kind, "character_card" | "style_card" | "skill") {
+        // `regular_preset` 是 `@` 面板第三个页签（常规预设）：与卡片同样是
+        // "发送时的快照 + 给模型的正文"，后端不需要现读磁盘，只做形状与大小校验。
+        if !matches!(
+            kind,
+            "character_card" | "style_card" | "regular_preset" | "skill"
+        ) {
             return Err(ApiError::ai(
                 "INVALID_ARGUMENT",
                 format!("不认识的引用类型：{kind}"),
@@ -391,10 +396,7 @@ fn prepare_mentions(
         }
         let name = mention.name.trim();
         if name.is_empty() || name.chars().count() > 200 {
-            return Err(ApiError::ai(
-                "INVALID_ARGUMENT",
-                "卡片或技能的名字为空或太长",
-            ));
+            return Err(ApiError::ai("INVALID_ARGUMENT", "引用的名字为空或太长"));
         }
         let mut payload = json!({ "kind": kind, "name": name });
         if kind == "skill" {
@@ -439,17 +441,17 @@ fn prepare_mentions(
                 if model_text.len() > MAX_MENTION_TEXT {
                     return Err(ApiError::ai(
                         "INVALID_ARGUMENT",
-                        format!("卡片正文太长（超过 {MAX_MENTION_TEXT} 字节）"),
+                        format!("引用的正文太长（超过 {MAX_MENTION_TEXT} 字节）"),
                     ));
                 }
                 payload["modelText"] = json!(model_text);
             }
             if let Some(snapshot) = &mention.snapshot {
                 if !snapshot.is_object() {
-                    return Err(ApiError::ai("INVALID_ARGUMENT", "卡片快照必须是一个对象"));
+                    return Err(ApiError::ai("INVALID_ARGUMENT", "引用的快照必须是一个对象"));
                 }
                 if snapshot.to_string().len() > MAX_MENTION_SNAPSHOT {
-                    return Err(ApiError::ai("INVALID_ARGUMENT", "卡片快照太大"));
+                    return Err(ApiError::ai("INVALID_ARGUMENT", "引用的快照太大"));
                 }
                 payload["snapshot"] = snapshot.clone();
             }

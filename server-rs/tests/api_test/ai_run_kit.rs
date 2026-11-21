@@ -51,7 +51,14 @@ async fn run_kit_ships_every_rule_the_phone_needs() {
     //   `comfy_get_run` 新增 `includeGraph`，`comfy_view_outputs` 每条带 `runKey` / `promptId`。
     // v78（2026-11-15）：常规预设的 AI 读写两件（`save_prompt` / `update_prompt`），
     //   工具清单与描述都变了，签名必须跟着走。
-    assert_eq!(body["promptVersion"], "v78");
+    // v79（2026-11-20）：`r2i-prompt` 升到 v6 —— 角色卡 = 锁定身份规格、衣物单一来源、
+    //   长度随锁定条目增长；目录行逐字进系统提示 → bump。
+    // v80（2026-11-20）：`r2i-prompt` 升到 v7 —— 长度改条目驱动、画风卡调色板与身份色相
+    //   分离、新增 KAOMOJI 两种用法；目录行逐字进系统提示 → bump。
+    // v81（2026-11-20）：表达风格新增"对用户说产物用文件名、不用入库编号 #id"。
+    // v82（2026-11-20）：技能分工写死 —— 写提示词要两份 Skill（流程一份、正文一份），
+    //   「开工顺序」第一条从"那一条"改成"那几条"；系统提示正文变了 → bump。
+    assert_eq!(body["promptVersion"], "v83");
     assert_eq!(body["nsfwEnabled"], false, "夹具里没开 NSFW");
     assert_eq!(body["inlineBudget"]["perImageBytes"], 8388608, "单图 8MB");
     assert_eq!(body["inlineBudget"]["totalBytes"], 20971520, "合计 20MB");
@@ -357,7 +364,7 @@ async fn run_kit_nsfw_switch_decides_whether_the_block_is_injected() {
 /// **权限档与 NSFW 开关**（P4 第 33 步，界面端点第一批）：设置页那两张卡的地基。
 ///
 /// 这一条盯四件事：① `GET /api/ai/tools/policy` 的键集合就是 Kotlin 那 11 个，
-/// 另加本版新增的 `maxAutoSubmitsPerRun`；
+/// 另加本版新增的 `maxAutoSubmitsPerRun` 与 `approvalTimeoutSeconds`；
 /// ② `PUT` **只改传了的字段**、并把权限档真的写进库（下一轮 Run 读的就是它）；
 /// ③ 非法权限档 **400**（不静默回落 —— 否则会把配置意图改为另一种行为）；
 /// ④ NSFW 的 `effectiveBlur` 是"两个都开"的结论，**不是**前端再算一遍。
@@ -371,6 +378,7 @@ async fn tool_policy_and_nsfw_endpoints() {
     assert_eq!(
         keys(&policy),
         vec![
+            "approvalTimeoutSeconds",
             "autoReadRoots",
             "defaultWriteRoot",
             "maxAutoSubmitsPerRun",
@@ -389,6 +397,10 @@ async fn tool_policy_and_nsfw_endpoints() {
     assert_eq!(policy["maxToolSteps"], 25);
     assert_eq!(policy["maxCallsPerRun"], 48);
     assert_eq!(policy["maxAutoSubmitsPerRun"], 0, "默认不限制自动提交");
+    assert_eq!(
+        policy["approvalTimeoutSeconds"], 300,
+        "审批等待出厂 5 分钟（超时 = 拒绝）"
+    );
     assert!(
         policy["writeRoots"][0]
             .as_str()
@@ -479,6 +491,36 @@ async fn tool_policy_and_nsfw_endpoints() {
         negative["maxAutoSubmitsPerRun"], 0,
         "负数按「不限制」处理，不许让整页保存失败"
     );
+
+    // ②c 审批等待时长：写入、回读，越界值夹回 1 ~ 30 分钟
+    //（这个数同时管工具审批与手机排队提交 —— 超时一律按拒绝处理）
+    let (status, saved) = send_json(
+        router_for(state.clone()),
+        "PUT",
+        "/api/ai/tools/policy",
+        serde_json::json!({ "approvalTimeoutSeconds": 600 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["approvalTimeoutSeconds"], 600);
+    let (status, clamped) = send_json(
+        router_for(state.clone()),
+        "PUT",
+        "/api/ai/tools/policy",
+        serde_json::json!({ "approvalTimeoutSeconds": 999_999 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{clamped}");
+    assert_eq!(clamped["approvalTimeoutSeconds"], 1800, "上界是 30 分钟");
+    let (status, floor) = send_json(
+        router_for(state.clone()),
+        "PUT",
+        "/api/ai/tools/policy",
+        serde_json::json!({ "approvalTimeoutSeconds": 0 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{floor}");
+    assert_eq!(floor["approvalTimeoutSeconds"], 60, "下限是 1 分钟");
     // ④ 工具清单：只列这台后端能跑的（条数不写死，按下面这份名单逐条对），六个键与 `AiToolInfo` 对齐
     let (status, tools) = get_json(router_for(state.clone()), "/api/ai/tools").await;
     assert_eq!(status, StatusCode::OK);

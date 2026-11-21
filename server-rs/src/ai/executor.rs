@@ -1165,9 +1165,6 @@ async fn run_once(
     Ok(())
 }
 
-/// 审批等待的上限（秒）。超时 = 拒绝（与 Kotlin 的 `ToolApprovalGate` 同语义）。
-pub const APPROVAL_TIMEOUT_SECONDS: u64 = 300;
-
 /// "接着写"最多来几轮（Kotlin `HarnessRunner.MAX_CONTINUATIONS`）。
 pub const MAX_CONTINUATIONS: usize = 3;
 
@@ -1625,12 +1622,14 @@ async fn handle_call(
     }
     .to_string();
     if needs_approval {
-        if !wait_for_approval(state, run_id, call_id).await? {
+        // 这次生效的等待上限：策略在 Run 开始时读了一次（见 `wait_for_approval` 的注释）
+        let approval_timeout = policy.approval_timeout();
+        if !wait_for_approval(state, run_id, call_id, approval_timeout).await? {
             let outcome = CallOutcome::failure(
                 "APPROVAL_DENIED",
                 "用户没有批准这次工具调用（或等待超时）；不要重试同一件事，如实说明即可",
                 "denied",
-                APPROVAL_TIMEOUT_SECONDS as i64 * 1000,
+                approval_timeout.as_secs() as i64 * 1000,
             );
             return finish_failure(state, run_id, assistant_id, call_id, &call, sink, outcome)
                 .await;
@@ -1862,6 +1861,11 @@ fn push_note(
 
 /// 等一次审批：读**库**（跨端可见），超时 → `false`（按拒绝）。
 ///
+/// [timeout] 是**这次生效**的等待上限（`ToolPolicy::approval_timeout`，
+/// 用户在「AI 工具权限 → 审批等待」里设，出厂 300 秒）。为什么由调用方传进来：
+/// 策略在 Run 开始时读一次，同一轮里所有工具调用看到的是**同一份**策略 ——
+/// 中途改设置不该让同一轮里两张审批卡用两个时长。
+///
 /// 为什么轮询库而不是等在内存的通道上：这个仓库的既有纪律是
 /// **"内存里活着但库里没有"这种状态不许存在**（M1）。读库顺带买到"另一台设备
 /// （手机 / 第二个窗口）点的批准也算数"，以及**不需要在进程里维护第二个真源**。
@@ -1872,9 +1876,9 @@ async fn wait_for_approval(
     state: &AppState,
     run_id: &str,
     call_id: &str,
+    timeout: std::time::Duration,
 ) -> Result<bool, ApiError> {
-    let deadline =
-        std::time::Instant::now() + std::time::Duration::from_secs(APPROVAL_TIMEOUT_SECONDS);
+    let deadline = std::time::Instant::now() + timeout;
     loop {
         if state.executor.is_cancelled(run_id) {
             return Ok(false);
@@ -1886,7 +1890,10 @@ async fn wait_for_approval(
             Some(crate::ai::runs::ApprovalState::Pending) | None => {}
         }
         if std::time::Instant::now() >= deadline {
-            eprintln!("审批等待超时（{APPROVAL_TIMEOUT_SECONDS}s），按拒绝处理：{call_id}");
+            eprintln!(
+                "审批等待超时（{}s），按拒绝处理：{call_id}",
+                timeout.as_secs()
+            );
             return Ok(false);
         }
         tokio::time::sleep(std::time::Duration::from_millis(APPROVAL_POLL_MS)).await;
@@ -1968,7 +1975,8 @@ impl Sink {
 
     /// 工具结果块。payload 的键集合**就是契约**（Kotlin `HarnessRunner:762`）：
     /// `name` / `ok` / `code` / `elapsedMs` / `approval`（+ 有产物时 `mediaIds`、
-    /// 有提问时 `question`）。历史回放（重开 App）时界面读的就是这几个键 ——
+    /// `capturedPromptId`、`nsfwMediaIds`，有提问时 `question`）。
+    /// 历史回放（重开 App）时界面读的就是这几个键 ——
     /// 少了 `ok`，一条成功的调用会被画成失败。
     fn push_tool_result(&mut self, call_id: &str, name: &str, outcome: &CallOutcome) {
         self.seal_text();
@@ -1983,6 +1991,19 @@ impl Sink {
             // 产物 id 一起落进块：重开 App 之后回复末尾的「画廊入口卡」才能照样贴出来
             if let Some(media_ids) = outcome.result.get("mediaIds") {
                 map.insert("mediaIds".into(), media_ids.clone());
+            }
+            // **本次入库的那份工作流**：入口卡上的「查看工作流」按钮只认它
+            // （`AiToolCallState.promptIdOf` 刻意不回落到 `promptId`）。
+            // 以前这里只抄了 `mediaIds`：真库抽样 212 条带 `mediaIds` 的块里，
+            // 带 `capturedPromptId` 的是 0 条 —— 于是卡上的工作流入口在定稿 /
+            // 重开会话之后就消失了，只有流式那几秒看得到。
+            if let Some(captured) = outcome.result.get("capturedPromptId") {
+                map.insert("capturedPromptId".into(), captured.clone());
+            }
+            // **被模型声明为成人内容**的产物 id：产物卡只糊这几张。
+            // 同样只活在实时事件里、没落库的话，重开之后整批图都不打码。
+            if let Some(nsfw_ids) = outcome.result.get("nsfwMediaIds") {
+                map.insert("nsfwMediaIds".into(), nsfw_ids.clone());
             }
             // 提问卡：问题与作答内容一并落库
             if let Some(asked) = outcome.result.get("asked") {

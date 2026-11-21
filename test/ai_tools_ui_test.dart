@@ -32,6 +32,7 @@ import 'package:viewer/pages/ai_tools_settings_page.dart';
 import 'package:viewer/pages/media_detail_page.dart';
 import 'package:viewer/state/ai_workspace_store.dart';
 import 'package:viewer/state/library_store.dart';
+import 'package:viewer/widgets/nsfw_blur.dart';
 
 /// 记录这次用例里后端收到的请求，用来断言"界面上的动作真的打到了对的接口"。
 class _Recorder {
@@ -442,6 +443,8 @@ Map<String, dynamic> _defaultPolicy() => {
   'maxCallsPerRun': 16,
   // 自动提交工作流次数：0 = 不限制（与后端 ToolPolicyConfig 的出厂值一致）
   'maxAutoSubmitsPerRun': 0,
+  // 审批等待时长：300 秒 = 5 分钟（与后端 ToolPolicyConfig 的出厂值一致）
+  'approvalTimeoutSeconds': 300,
   // 与后端 ToolPolicyConfig 的出厂值保持一致（2026-09-19 上调成 2MB / 4MB）
   'maxReadBytes': 2 * 1024 * 1024,
   'maxWriteBytes': 4 * 1024 * 1024,
@@ -1873,8 +1876,8 @@ void main() {
     expect(find.text('自动提交工作流次数'), findsOneWidget);
     expect(find.text('不限制'), findsOneWidget, reason: '出厂值是不限制');
 
-    // 第三个数字下拉就是自动提交次数（前两个是轮数与调用总数）
-    final dropdown = find.byType(DropdownButton<int>).at(2);
+    // 第四个数字下拉才是自动提交次数（前三个是审批等待、轮数与调用总数）
+    final dropdown = find.byType(DropdownButton<int>).at(3);
     await tester.ensureVisible(dropdown);
     await tester.pumpAndSettle();
     await tester.tap(dropdown);
@@ -1888,14 +1891,52 @@ void main() {
     expect(find.text('不限制'), findsNothing);
   });
 
+  testWidgets('(e1d) 审批等待时长可设置，写入 approvalTimeoutSeconds', (tester) async {
+    tester.view.physicalSize = const Size(1400, 1600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final rec = _Recorder();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AiToolsSettingsPage(
+          api: AiApiClient('http://127.0.0.1:8080', client: _backend(rec)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('审批等待'), findsOneWidget);
+    expect(find.text('等待时长'), findsOneWidget);
+    // 出厂 300 秒 = 5 分钟；界面上要说得出来"等多久没人点就按拒绝"
+    expect(find.text('5 分钟'), findsOneWidget);
+    expect(find.textContaining('等够这个时长就按拒绝处理'), findsOneWidget);
+
+    // 审批卡排在预算之前 → 第一个数字下拉就是等待时长
+    final dropdown = find.byType(DropdownButton<int>).first;
+    await tester.ensureVisible(dropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(dropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('30 分钟').last);
+    await tester.pumpAndSettle();
+
+    expect(rec.policyPuts, isNotEmpty);
+    expect(rec.policyPuts.last['approvalTimeoutSeconds'], 1800);
+    expect(find.text('30 分钟'), findsOneWidget);
+    expect(find.text('5 分钟'), findsNothing);
+  });
+
   testWidgets('(e1c) 旧后端没有这个键：如实说不支持，不画一个假的「不限制」', (tester) async {
     tester.view.physicalSize = const Size(1400, 1600);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
     final rec = _Recorder();
+    // 旧后端两样新键都没有：自动提交次数与审批等待都不该画一个假的下拉
     final legacy = Map<String, dynamic>.of(_defaultPolicy())
-      ..remove('maxAutoSubmitsPerRun');
+      ..remove('maxAutoSubmitsPerRun')
+      ..remove('approvalTimeoutSeconds');
     await tester.pumpWidget(
       MaterialApp(
         home: AiToolsSettingsPage(
@@ -1908,8 +1949,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('版本较旧'), findsOneWidget);
+    expect(find.textContaining('版本较旧'), findsNWidgets(2));
     expect(find.text('自动提交工作流次数'), findsNothing);
+    expect(find.text('等待时长'), findsNothing, reason: '不许画一个点了没用、也读不回来的下拉');
     expect(find.byType(DropdownButton<int>), findsNWidgets(2));
   });
 
@@ -2574,6 +2616,169 @@ void main() {
       reason: '必须打开**本次入库**的那份工作流（capturedPromptId），实际：${rec.calls}',
     );
     expect(find.textContaining('本次生成的工作流'), findsOneWidget);
+  });
+
+  // 真实后端的 `message.completed` **一定带 parts**（工具结果就在 parts 里），
+  // 而上面那条用例的 parts 是空的 —— 只覆盖了"回落到实时状态"的写法。
+  // 真库抽样（2026-11-20）：212 条带 mediaIds 的块里 0 条带 capturedPromptId，
+  // 于是定稿之后「查看工作流」消失。这里把**落库后的真实形状**固定住。
+  testWidgets('定稿 / 重开后的真实 parts 形状：工作流入口照样在', (tester) async {
+    tester.view.physicalSize = const Size(1200, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final rec = _Recorder();
+    final parts = [
+      {'type': 'text', 'text': '跑好了。'},
+      {
+        'type': 'tool_call',
+        'toolCallId': 'call-s',
+        'jsonPayload': {'name': 'comfy_submit', 'arguments': '{}'},
+      },
+      {
+        'type': 'tool_result',
+        'toolCallId': 'call-s',
+        'text': '完成',
+        'jsonPayload': {
+          'name': 'comfy_submit',
+          'ok': true,
+          'code': null,
+          'elapsedMs': 900,
+          'approval': 'not_required',
+          'mediaIds': [31],
+          // 后端 `push_tool_result` 现在会一起落这两个键
+          'capturedPromptId': 42,
+          'nsfwMediaIds': <int>[],
+        },
+      },
+    ];
+    final sse =
+        _sse(1, 'run.started', '{"runId":"r1"}') +
+        _sse(2, 'message.started', '{"messageId":"a1"}') +
+        _sse(
+          3,
+          'tool.completed',
+          '{"callId":"call-s","name":"comfy_submit","elapsedMs":900,"preview":"完成",'
+              '"result":{"promptId":7,"capturedPromptId":42,"status":"success",'
+              '"mediaIds":[31],"mediaCount":1}}',
+        ) +
+        _sse(
+          4,
+          'message.completed',
+          '{"messageId":"a1","text":"跑好了。","steps":1,'
+              '"parts":${jsonEncode(parts)}}',
+        ) +
+        _sse(5, 'run.completed', '{"runId":"r1"}');
+
+    await tester.pumpWidget(
+      await _homePage(rec, sse: sse, assistantParts: parts, assistantText: '跑好了。'),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, '帮我跑一张');
+    await tester.tap(find.text('发送'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('生成的产物（1 个 · 含 1 份工作流）'), findsOneWidget);
+    await tester.tap(find.text('查看工作流'));
+    await tester.pumpAndSettle();
+    expect(
+      rec.calls.any((c) => c.contains('/api/prompts/42/workflow')),
+      isTrue,
+      reason: 'parts 里给了 capturedPromptId，就必须能打开本次入库的工作流',
+    );
+  });
+
+  // AI 声明了 nsfw=true 的那几张才该糊。以前 `tool.completed` 只抄了 mediaIds，
+  // `nsfwMediaIds` 从来没进过界面状态：模糊开关开着也一张都不糊（2026-11-20）。
+  testWidgets('产物卡只糊 AI 声明为成人内容的那几张（实时事件）', (tester) async {
+    tester.view.physicalSize = const Size(1200, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final rec = _Recorder();
+    final sse =
+        _sse(1, 'run.started', '{"runId":"r1"}') +
+        _sse(2, 'message.started', '{"messageId":"a1"}') +
+        _sse(
+          3,
+          'tool.completed',
+          '{"callId":"call-s","name":"comfy_submit","elapsedMs":900,"preview":"完成",'
+              '"result":{"promptId":7,"status":"success","mediaIds":[31,32],'
+              '"nsfwMediaIds":[32],"mediaCount":2}}',
+        ) +
+        _sse(4, 'message.completed', '{"messageId":"a1","text":"跑好了。","steps":1}') +
+        _sse(5, 'run.completed', '{"runId":"r1"}');
+
+    await tester.pumpWidget(await _homePage(rec, sse: sse));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, '帮我跑两张');
+    await tester.tap(find.text('发送'));
+    await tester.pumpAndSettle();
+
+    bool nsfwOf(int id) => tester
+        .widget<NsfwBlur>(
+          find.descendant(
+            of: find.byKey(ValueKey('produced-media-$id')),
+            matching: find.byType(NsfwBlur),
+          ),
+        )
+        .nsfw;
+
+    expect(nsfwOf(32), isTrue, reason: 'AI 说了 nsfw=true 的那张要糊');
+    expect(nsfwOf(31), isFalse, reason: '没声明的正常内容不许跟着糊');
+  });
+
+  // 同一条规则在**落库后的 parts** 上也要成立：否则重开 App 就打回"一张都不糊"。
+  testWidgets('产物卡的打码标记在 parts 回放后仍然有效', (tester) async {
+    tester.view.physicalSize = const Size(1200, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final rec = _Recorder();
+    final parts = [
+      {
+        'type': 'tool_call',
+        'toolCallId': 'call-s',
+        'jsonPayload': {'name': 'comfy_submit', 'arguments': '{}'},
+      },
+      {
+        'type': 'tool_result',
+        'toolCallId': 'call-s',
+        'text': '完成',
+        'jsonPayload': {
+          'name': 'comfy_submit',
+          'ok': true,
+          'mediaIds': [31, 32],
+          'nsfwMediaIds': [32],
+        },
+      },
+    ];
+    final sse =
+        _sse(1, 'run.started', '{"runId":"r1"}') +
+        _sse(2, 'message.started', '{"messageId":"a1"}') +
+        _sse(
+          3,
+          'message.completed',
+          '{"messageId":"a1","text":"跑好了。","steps":1,'
+              '"parts":${jsonEncode(parts)}}',
+        ) +
+        _sse(4, 'run.completed', '{"runId":"r1"}');
+
+    await tester.pumpWidget(await _homePage(rec, sse: sse, assistantParts: parts));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, '帮我跑两张');
+    await tester.tap(find.text('发送'));
+    await tester.pumpAndSettle();
+
+    final blurred = tester
+        .widget<NsfwBlur>(
+          find.descendant(
+            of: find.byKey(const ValueKey('produced-media-32')),
+            matching: find.byType(NsfwBlur),
+          ),
+        )
+        .nsfw;
+    expect(blurred, isTrue, reason: 'parts 里记着 nsfwMediaIds，回放时也要糊');
   });
 
   testWidgets('权限档可在输入区切换，切到「自动允许（无需批准）」会写回后端（PUT permissionMode）', (

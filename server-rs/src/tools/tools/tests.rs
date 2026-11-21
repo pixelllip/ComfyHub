@@ -1309,3 +1309,107 @@ fn update_prompt_refuses_locked_and_updates_unlocked_without_clearing_fields() {
 
     std::fs::remove_dir_all(dir).ok();
 }
+
+/// 预设的「关联产物」要回**媒体 id + 文件名**（2026-11-20）。
+///
+/// 以前只回张数：模型看得到"产物 1 张"，却拿不到那张图，也就没法拿它核对新产物
+/// （真库三条手动预设：直连产物 0，同款文本产物 1/2/1）。判据与界面同一份
+/// （`media_of_preset`：归一化后的提示词相同），新的在前。
+///
+/// 同日修：正文以前只列 `关联产物: #2 #1`，模型就照着对用户说"产物 #2" ——
+/// 而用户界面里只有文件名。现在正文与 `exampleMedia` 都给文件名。
+#[test]
+fn search_prompts_按关联产物给媒体_id_与文件名_和用户认知一致() {
+    use crate::web::routes::AppState;
+
+    let dir = crate::infra::testpaths::scratch("prompt-example-ids");
+    std::fs::create_dir_all(dir.join("media")).unwrap();
+    let conn = crate::infra::db::open_memory().unwrap();
+    let schema = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("db")
+            .join("schema.sqlite.sql"),
+    )
+    .unwrap();
+    conn.execute_batch(&schema).unwrap();
+    let state = AppState::new(conn, ":memory:", dir.join("media"));
+    let (first, second) = state
+        .write(|tx| {
+            // 预设自己（Manual）：没有任何产物**直连**它
+            tx.execute(
+                "INSERT INTO prompts (id, title, kind, positive_prompt, source)
+                 VALUES (1, '雨天少女', 'IMAGE', 'a girl in the rain', 'Manual')",
+                [],
+            )?;
+            // 自动捕获那条：提示词同款，产物挂在它身上（界面就是这样认出「关联产物」的）
+            tx.execute(
+                "INSERT INTO prompts (id, title, kind, positive_prompt, source)
+                 VALUES (2, '出图记录', 'IMAGE', 'a girl in the rain', 'ComfyUI')",
+                [],
+            )?;
+            let mut ids = Vec::new();
+            for name in ["a.png", "b.png"] {
+                tx.execute(
+                    "INSERT INTO media_assets
+                       (kind, title, original_name, stored_name, prompt_id, sha256)
+                     VALUES ('IMAGE', ?1, ?1, ?1, 2, ?1)",
+                    rusqlite::params![name],
+                )?;
+                ids.push(tx.last_insert_rowid());
+            }
+            Ok((ids[0], ids[1]))
+        })
+        .unwrap();
+
+    let out = search_prompts(&state, &json!({ "id": 1 })).unwrap();
+    assert_eq!(
+        out.payload["items"][0]["exampleMediaIds"],
+        json!([second, first]),
+        "关联产物要给 id，且新的在前"
+    );
+    assert_eq!(
+        out.payload["items"][0]["exampleMedia"][0],
+        json!({"id": second, "fileName": "b.png"}),
+        "文件名也要给（用户只认它），并与 id 一一对应"
+    );
+    assert_eq!(out.payload["items"][0]["mediaCount"], json!(2));
+    assert!(
+        out.content
+            .contains(&format!("关联产物: b.png（#{second}）、a.png（#{first}）")),
+        "正文要给文件名在前、id 在括号里：{}",
+        out.content
+    );
+    assert!(
+        out.content.contains("对用户说这些图要用文件名"),
+        "要写清对用户说话的口径：{}",
+        out.content
+    );
+    assert!(
+        out.content.contains("comfy_view_outputs(mediaId="),
+        "要说清怎么真正看到画面：{}",
+        out.content
+    );
+
+    // 没有关联产物的条目：不列这一行，也不许编一个 id
+    state
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO prompts (id, title, kind, positive_prompt)
+                 VALUES (3, '没出过图的预设', 'IMAGE', 'nobody produced this')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let bare = search_prompts(&state, &json!({ "id": 3 })).unwrap();
+    assert_eq!(bare.payload["items"][0]["exampleMediaIds"], json!([]));
+    assert_eq!(bare.payload["items"][0]["exampleMedia"], json!([]));
+    assert!(
+        !bare.content.contains("关联产物:"),
+        "没出过图就别列这一行：{}",
+        bare.content
+    );
+
+    std::fs::remove_dir_all(dir).ok();
+}

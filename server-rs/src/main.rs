@@ -508,6 +508,25 @@ async fn main() {
         Err(e) => eprintln!("[capture] 提示词回填失败（不影响使用）：{}", e.human()),
     }
 
+    // ---- 「生成的产物」入口的历史回填（2026-11-20）-------------------------
+    //
+    // 2026-11-20 之前 `push_tool_result` 只把 `mediaIds` 抄进消息块：`capturedPromptId`
+    // （产物卡上的「查看工作流」）与 `nsfwMediaIds`（打码标记）只活在实时事件里 ——
+    // 已定稿的历史会话重开之后就少了这两个入口。真结果还在 `ai_tool_calls.result_json`，
+    // 这里补一次（只补缺的键，见 `ai::entry_backfill`）。
+    match state.write(|tx| {
+        if !comfyhub_server_rs::ai::entry_backfill::entry_backfill_needed(tx)? {
+            return Ok(0);
+        }
+        Ok(comfyhub_server_rs::ai::entry_backfill::run_entry_backfill(tx)?)
+    }) {
+        Ok(n) if n > 0 => {
+            println!("[ai] 产物入口回填：{n} 条历史工具结果补上了工作流 / 打码标记")
+        }
+        Ok(_) => {}
+        Err(e) => eprintln!("[ai] 产物入口回填失败（不影响使用）：{}", e.human()),
+    }
+
     // ---- 后台捕获轮询器（P4 第 47 步 = O5/O6）-------------------------------
     //
     // 与 Kotlin `ComfyCapture.start()` 一致：**在 ComfyUI 中手动运行的任务同样需要捕获**。

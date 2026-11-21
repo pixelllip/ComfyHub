@@ -134,13 +134,16 @@ pub fn plan(
             Some(prepared) => {
                 already.insert(key);
                 budget.attached += 1;
+                // **文件名在前**（用户只认这个名字），标签（"产物 #31" / "节点 89"）
+                // 只用来让模型知道这张图是哪个工具给的 —— 2026-11-20 之前这里是
+                // "- 产物 #31 · x.png · …"，模型就照着对用户说"产物 #31"。
+                let who = if file.is_empty() {
+                    label.clone()
+                } else {
+                    format!("{file}（{label}）")
+                };
                 lines.push(format!(
-                    "- {label} · {} · 原图 {}×{} · {}",
-                    if file.is_empty() {
-                        prepared.file_name.as_str()
-                    } else {
-                        file
-                    },
+                    "- {who} · 原图 {}×{} · {}",
                     prepared.original_width,
                     prepared.original_height,
                     if prepared.resized {
@@ -189,7 +192,6 @@ struct Prepared {
     original_width: u32,
     original_height: u32,
     resized: bool,
-    file_name: String,
 }
 
 /// 读一张图 → 缩到 ≤[`MAX_LONG_SIDE`] 长边 → JPEG → base64。
@@ -243,7 +245,6 @@ fn prepare(path_str: &str) -> Option<Prepared> {
         original_width,
         original_height,
         resized,
-        file_name,
     })
 }
 

@@ -75,6 +75,20 @@ pub const MAX_TRACKED: usize = 30;
 /// 轮询间隔（Kotlin `delay(1500)`）。
 const POLL_INTERVAL_MS: u64 = 1_500;
 
+/// 「这次已经在被轮询收下」时，最多再等它收尾多久（400ms × 10 = 4 秒）。
+///
+/// 轮询 4 秒一轮，抢到之后还要入库 + `finish_run`；`comfy_submit` 自己收尾的那一瞬
+/// 正好撞在中间时，`capture_runs.prompt_id` 还是 NULL。等这几秒是为了拿回产物 id，
+/// 不是为了让提交变慢 —— 命中概率很低，没撞上就立刻返回。
+const RECOVER_WAIT_MS: u64 = 400;
+const RECOVER_WAIT_STEPS: u32 = 10;
+
+/// 自己收但一个文件都没收到时，等轮询补收的预算（400ms × 15 = 6 秒）。
+///
+/// 用另一档常数是因为触发条件不同：这里是"输出文件还没落盘 / 输出目录那一下没就绪"，
+/// 轮询要先等下一轮（4 秒）再收一遍，预算要比上面宽一点。真库有 4 次落在这条路上。
+const EMPTY_RECOVER_STEPS: u32 = 15;
+
 // ---------------------------------------------------------------------------
 //  提交记录（内存快照，给界面右侧栏与 `comfy_get_status` 看）
 // ---------------------------------------------------------------------------
@@ -1167,6 +1181,119 @@ fn index_of_prompt_id(items: Option<&Vec<Value>>, prompt_id: &str) -> i64 {
     -1
 }
 
+/// 这一次运行**已经入库**的产物 id。
+///
+/// 两列都要认：
+/// * `source_ref` —— 入库时逐条写下的 run_key，轮询**一收下产物就有**；
+/// * `prompt_id` —— 入库那条提示词（轮询 `finish_run` 时才写）。
+///
+/// 只查 `prompt_id` 会漏掉"轮询刚开始收、还没收尾"的那几秒：那时它是 NULL，
+/// 回给模型的 `mediaIds` 就是空的 —— 真库里 9 次提交因此没有产物入口
+/// （其中 5 次说"已经捕获过了"、4 次说"没有产物文件"，而 `capture_runs.media_count` 都是 1）。
+fn media_ids_of_run(state: &AppState, run_key: &str, prompt_id: Option<i64>) -> Vec<i64> {
+    let rows = state.with(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT id FROM media_assets \
+              WHERE source_ref = ?1 OR (?2 IS NOT NULL AND prompt_id = ?2) \
+              ORDER BY id",
+        )?;
+        let rows = stmt.query_map(rusqlite::params![run_key, prompt_id], |row| {
+            row.get::<_, i64>(0)
+        })?;
+        rows.collect::<rusqlite::Result<Vec<i64>>>()
+    });
+    match rows {
+        Ok(ids) => ids,
+        Err(error) => {
+            // 取不到就如实留痕：这一条会变成"没有产物入口"，不能假装取到了空表
+            eprintln!("[comfy_submit] 读这次运行的产物失败（runKey={run_key}）：{error:?}");
+            Vec::new()
+        }
+    }
+}
+
+/// 读一眼这次运行在 `capture_runs` 里的状态（收尾了没有 / 入库提示词 id）。
+///
+/// 读不到（并发删除 / 库暂时不可用）一律当"不知道"：调用方据此**立刻**收手，
+/// 不会为了一个读不到的运行白等满预算。
+fn capture_run_state(state: &AppState, run_key: &str) -> (Option<String>, Option<i64>) {
+    use rusqlite::OptionalExtension;
+    let row = state.with(|conn| {
+        conn.query_row(
+            "SELECT status, prompt_id FROM capture_runs WHERE run_key = ?1",
+            rusqlite::params![run_key],
+            |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, Option<i64>>(1)?)),
+        )
+        .optional()
+    });
+    match row {
+        Ok(Some(state)) => state,
+        _ => (None, None),
+    }
+}
+
+/// 「这一跑已经/正在被图库轮询收下」时，把产物 id 等回来（最多 `waits` 次）。
+///
+/// 返回 `(入库提示词 id, 产物 id)`。只在**还有指望**的时候等：
+/// * `running` —— 轮询正在收，还没 `finish_run`（prompt_id 是 NULL，媒体行可能刚写进去）；
+/// * `empty` —— 刚被标成空（输出文件晚到是常态），轮询下一轮会重抢。
+///
+/// 已经 `success` / `error` 却仍然没有 id：图可能已被删，等也没用，立刻收手。
+async fn recover_media_of_run(
+    state: &AppState,
+    run_key: &str,
+    prompt_id: Option<i64>,
+    waits: u32,
+) -> (Option<i64>, Vec<i64>) {
+    let mut prompt_id = prompt_id;
+    let mut media_ids = media_ids_of_run(state, run_key, prompt_id);
+    for _ in 0..waits {
+        if !media_ids.is_empty() {
+            break;
+        }
+        let (status, latest_prompt) = capture_run_state(state, run_key);
+        prompt_id = latest_prompt.or(prompt_id);
+        match status.as_deref() {
+            Some("running") | Some("empty") => {}
+            _ => break,
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(RECOVER_WAIT_MS)).await;
+        media_ids = media_ids_of_run(state, run_key, prompt_id);
+    }
+    (prompt_id, media_ids)
+}
+
+/// 一次提交收尾时的 `(status, message)`。
+///
+/// **有产物 id 就算 success**：图库轮询先收下的那批、同字节重复回填的已有 id 都算。
+/// 产物入口只认 `mediaIds`，把它们判成 `empty` 会让"跑完了、对话里却没有入口"重演
+/// （真库 2026-11-20：9 次运行有图、回执里 `mediaIds` 是空的）。
+fn submission_terminal(
+    media_ids: &[i64],
+    imported: i64,
+    duplicates: i64,
+    already_captured: bool,
+    failed: bool,
+) -> (&'static str, &'static str) {
+    if failed {
+        return ("error", "ComfyUI 报错，这次没有产物");
+    }
+    if imported > 0 {
+        return ("success", "完成，产物已入库");
+    }
+    if duplicates > 0 {
+        // 文件早就在库里：`media_ids` 回填的是已有那条，入口照样给
+        return ("success", "完成（产物与已有文件相同，未重复入库）");
+    }
+    if !media_ids.is_empty() {
+        return ("success", "完成，产物已入库（图库轮询先收下的那批）");
+    }
+    if already_captured {
+        return ("empty", "这次运行已经捕获过了，但产物 id 暂时取不到");
+    }
+    ("empty", "完成，但没有产物文件")
+}
+
 /// 把一次**跑完了的**运行收进库（Kotlin `ComfyCapture.captureRun`）。
 ///
 /// 与轮询走**同一条路**（[`crate::comfy::capture_ingest`]）：幂等靠 `prompt_id` + 文件 sha256。
@@ -1194,28 +1321,30 @@ pub async fn capture_run(
     )
     .map_err(|e| e.human().to_string())?;
     if !claim.claimed {
-        let prompt_id = claim.existing_prompt_id;
-        let media_ids = match prompt_id {
-            Some(id) => state
-                .with(|conn| {
-                    let mut stmt = conn
-                        .prepare("SELECT id FROM media_assets WHERE prompt_id = ?1 ORDER BY id")?;
-                    let rows = stmt.query_map(rusqlite::params![id], |row| row.get::<_, i64>(0))?;
-                    let mut out = Vec::new();
-                    for row in rows {
-                        out.push(row?);
-                    }
-                    Ok(out)
-                })
-                .unwrap_or_default(),
-            None => Vec::new(),
+        // 抢不到的那一路有两种：① 已经收完了（prompt_id 在，产物 id 立刻能取到）；
+        // ② 轮询**正在收**（prompt_id 还是 NULL，媒体行可能刚写进去、也可能还没写）。
+        // ② 就是"跑完了、对话里却没有产物入口"的真因（真库 9 次）—— 给它几秒收尾，
+        // 每次都按 run_key 兜底查一遍 `media_assets.source_ref`。
+        let (prompt_id, media_ids) = recover_media_of_run(
+            state,
+            run_key,
+            claim.existing_prompt_id,
+            RECOVER_WAIT_STEPS,
+        )
+        .await;
+        // 拿不到就**如实说**，不能让"已经捕获过了"这句话听起来像"产物 id 给你了"。
+        let message = if media_ids.is_empty() {
+            "这次运行已经捕获过了，但产物 id 暂时取不到（入库还没收尾，稍后可在画廊里看到）；\
+             要复查这次运行用 comfy_get_run(runKey=…)。"
+        } else {
+            "这次运行已经捕获过了，产物 id 已取到。"
         };
         return Ok(crate::comfy::capture_ingest::IngestResult {
             run_key: run_key.to_string(),
             prompt_id,
             media_ids,
             already_captured: true,
-            message: Some("这次运行已经捕获过了".to_string()),
+            message: Some(message.to_string()),
             ..Default::default()
         });
     }
@@ -1231,7 +1360,30 @@ pub async fn capture_run(
     if let Some(title) = title.map(str::trim).filter(|text| !text.is_empty()) {
         request.title = Some(title.to_string());
     }
-    Ok(crate::comfy::capture_ingest::ingest_claimed(state, &request, config).await)
+    let result = crate::comfy::capture_ingest::ingest_claimed(state, &request, config).await;
+    // 这一次自己收，但一个文件都没收到：输出文件可能还在落盘 / 输出目录那一下没就绪。
+    // 真库 4 次"完成，但没有产物文件"后来都被轮询重新收下了（`empty` 可以重抢）——
+    // 这里等它一把，别让产物入口就此丢掉；等不到就照旧如实说没产物。
+    if !is_error
+        && config.enabled
+        && result.imported == 0
+        && result.duplicates == 0
+        && result.media_ids.is_empty()
+    {
+        let (prompt_id, media_ids) =
+            recover_media_of_run(state, run_key, result.prompt_id, EMPTY_RECOVER_STEPS).await;
+        if !media_ids.is_empty() {
+            return Ok(crate::comfy::capture_ingest::IngestResult {
+                run_key: run_key.to_string(),
+                prompt_id: prompt_id.or(result.prompt_id),
+                media_ids,
+                failed: result.failed,
+                message: Some("完成，产物由图库轮询收下".to_string()),
+                ..Default::default()
+            });
+        }
+    }
+    Ok(result)
 }
 
 /// 工具入口：`comfy_submit`。
@@ -1557,29 +1709,20 @@ pub async fn tool_submit(
                     if ran_ok {
                         record_verified_binding(state, recipe_id, &overrides, &run_key);
                     }
-                    submission.status = if failed {
-                        "error".to_string()
-                    } else if result.imported > 0 {
-                        "success".to_string()
-                    } else {
-                        "empty".to_string()
-                    };
+                    let (status, message) = submission_terminal(
+                        &result.media_ids,
+                        result.imported,
+                        result.duplicates,
+                        result.already_captured,
+                        failed,
+                    );
+                    submission.status = status.to_string();
                     submission.finished_at = Some(now_iso());
                     submission.elapsed_ms = elapsed;
                     submission.media_ids = result.media_ids.clone();
                     submission.captured_prompt_id = result.prompt_id;
                     submission.error = if failed { result.message.clone() } else { None };
-                    submission.message = Some(if failed {
-                        "ComfyUI 报错，这次没有产物".to_string()
-                    } else if result.imported > 0 {
-                        "完成，产物已入库".to_string()
-                    } else if result.duplicates > 0 {
-                        "完成（产物与已有文件相同，未重复入库）".to_string()
-                    } else if result.already_captured {
-                        "这次运行已经捕获过了".to_string()
-                    } else {
-                        "完成，但没有产物文件".to_string()
-                    });
+                    submission.message = Some(message.to_string());
                     state.submissions.record(submission.to_json());
                     break;
                 }
@@ -1647,6 +1790,12 @@ pub async fn tool_submit(
     }
     out.insert("mediaIds".into(), json!(submission.media_ids));
     out.insert("mediaCount".into(), json!(submission.media_ids.len()));
+    // 同一批产物的文件名：模型对用户说话时要用它（用户只认画廊里的文件名），
+    // `mediaIds` 只是后续调用工具的入参。
+    out.insert(
+        "mediaFiles".into(),
+        json!(crate::comfy::media_view::file_names_of(state, &submission.media_ids)),
+    );
     // 本次刚生成的产物也走 `referenceImages`：执行器会把它们缩图后挂到下一轮，
     // 模型因此能拿产物和提示词 / 构图核对模板**真正对照**，而不是只看到 mediaId。
     // 视频 / 音频不在里面（看不了画面，链路上只附图片）。

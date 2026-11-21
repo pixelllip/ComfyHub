@@ -40,6 +40,12 @@ fn 大图缩到_1024_长边且正文写明原始分辨率() {
     assert!(batch.text.contains("原图 1600×900"), "{}", batch.text);
     assert!(batch.text.contains("1024×576"), "{}", batch.text);
     assert!(batch.text.contains("等比缩图"), "{}", batch.text);
+    // 文件名在前（用户只认它），"节点 42 / 产物 #N"只是补充说明。
+    assert!(
+        batch.text.contains("- ref.png（节点 42）"),
+        "附图的正文要以文件名开头：{}",
+        batch.text
+    );
     assert_eq!(budget.attached(), 1);
 
     // 同一张路径不重复占上下文（模型可能拿不同参数再 load 一次）

@@ -131,6 +131,13 @@ class SettingsStore extends ChangeNotifier {
   /// 默认开启（这个功能本身就是"可选关闭"）；关掉之后一条都不发。
   static const _kAiReplyNotifications = 'comfyhub.aiReplyNotifications';
 
+  /// **有一条操作在等你确认**时也发系统通知（审批卡出现的那一刻）。
+  ///
+  /// 与 [_kAiReplyNotifications] 分开：这两个开关说的是两类完全不同的事 ——
+  /// 「AI 答完了，去看看吧」和「AI 停下来了，需要你点一下」。只想要其中一类
+  /// 的用户不该被迫两个都收。默认开启。
+  static const _kAiApprovalNotifications = 'comfyhub.aiApprovalNotifications';
+
   /// 上次后端**实际**监听的端口（0 / 缺省 = 尚未记录）。
   ///
   /// 后端默认 `--port 0`（由操作系统选择空闲端口，避免被占用或落在 Windows
@@ -162,6 +169,7 @@ class SettingsStore extends ChangeNotifier {
   double _aiConversationPaneWidth = kAiConversationPaneWidth;
   double _aiContextPaneWidth = kAiContextPaneWidth;
   bool _aiReplyNotifications = true;
+  bool _aiApprovalNotifications = true;
 
   /// 上次用的是**哪一份库**（身份 + 位置），见 `library_identity.dart`。
   ///
@@ -199,6 +207,9 @@ class SettingsStore extends ChangeNotifier {
 
   /// AI 完成答复 / 回复失败时是否发系统通知。
   bool get aiReplyNotifications => _aiReplyNotifications;
+
+  /// 出现"需要你确认的操作"时是否也发系统通知（审批卡出现的那一刻）。
+  bool get aiApprovalNotifications => _aiApprovalNotifications;
 
   /// 历史地址（最近用的在前）。界面拿它渲染"最近用过"那一组候选。
   List<String> get baseUrlHistory => List.unmodifiable(_baseUrlHistory);
@@ -455,6 +466,9 @@ class SettingsStore extends ChangeNotifier {
     );
     // "可选关闭的通知"：缺省开启；关掉之后 AI 答完 / 失败都不再发系统通知。
     _aiReplyNotifications = prefs.getBool(_kAiReplyNotifications) ?? true;
+    // 「待确认通知」同样是缺省开启：忘关一条"要你点一下"的提醒，
+    // 代价是一次工具调用没人批准、白等 5 分钟。
+    _aiApprovalNotifications = prefs.getBool(_kAiApprovalNotifications) ?? true;
     // "上次用的是哪份库"：坏记录当没记录（`LibraryRef.fromJson` 是宽容解析）。
     final rawLibrary = prefs.getString(kLastLibraryPrefsKey);
     if (rawLibrary != null && rawLibrary.isNotEmpty) {
@@ -659,6 +673,15 @@ class SettingsStore extends ChangeNotifier {
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_kAiReplyNotifications, value);
+  }
+
+  /// 打开 / 关闭「待确认通知」。**先通知再落盘**（同 [_setAiReplyNotifications] 的理由）。
+  Future<void> setAiApprovalNotifications(bool value) async {
+    if (_aiApprovalNotifications == value) return;
+    _aiApprovalNotifications = value;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_kAiApprovalNotifications, value);
   }
 
   /// 允许手机 / 局域网设备连接（改完要**重启后端**才生效：监听地址起进程时定）。

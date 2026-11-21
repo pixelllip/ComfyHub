@@ -268,7 +268,7 @@ class _SettingsPageState extends State<SettingsPage> {
       const SettingsSection(
         title: '通知',
         id: 'notifications',
-        child: _AiReplyNotificationCard(),
+        child: _AiNotificationCard(),
       ),
       // NSFW 只有两个选项，而且从属关系要一眼看见 —— 留在首页。
       const SettingsSection(
@@ -344,7 +344,7 @@ class PreferencesSettingsPage extends StatelessWidget {
         const SettingsSection(
           title: '通知',
           id: 'notifications',
-          child: _AiReplyNotificationCard(),
+          child: _AiNotificationCard(),
         ),
         const SettingsSection(
           title: 'NSFW 内容',
@@ -560,28 +560,35 @@ class _LibraryStatsRows extends StatelessWidget {
 }
 
 // -------------------------------------------------------------------------
-//  AI 回复通知（偏好）
+//  通知（偏好）
 //
-//  完成 / 失败都发一条系统通知：主标题是触发这次回复的对话名，摘要是回复的第一句
-//  （失败时是原因）。默认开启，用户可以在这里整体关掉 —— 关掉之后一条都不发。
+//  两类系统通知、两个开关（互不牵连）：
+//   ① AI 回复通知：答完 / 没答成功各一条，主标题是触发这次回复的对话名，
+//      摘要是回复的第一句（失败时是原因）；
+//   ② 待确认通知：有工具调用 / 手机排队的提交停下来等你批准时弹一条。
+//  两者都默认开启，都只在 ComfyHub **不在前台**时发（判据在 SystemNotifications）。
 //
-//  Android 13+ 的通知是运行时权限：第一次打开这个开关时顺带请求；Windows 不需要权限。
+//  Android 13+ 的通知是运行时权限：第一次打开开关时顺带请求；Windows 不需要权限。
 // -------------------------------------------------------------------------
 
-class _AiReplyNotificationCard extends StatelessWidget {
-  const _AiReplyNotificationCard();
+class _AiNotificationCard extends StatelessWidget {
+  const _AiNotificationCard();
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final settings = context.watch<SettingsStore>();
-    final enabled = settings.aiReplyNotifications;
+    final reply = settings.aiReplyNotifications;
+    final approval = settings.aiApprovalNotifications;
 
-    Future<void> apply(bool value) async {
-      await settings.setAiReplyNotifications(value);
+    /// 打开任意一个开关时顺带要一次通知权限。
+    ///
+    /// 申请权限是异步的：**当前**没授权不要紧，系统弹窗可能还在等用户点。
+    /// 因此这里不把它说成失败，只提醒"没弹窗时去哪里开"。
+    Future<void> apply(bool value, Future<void> Function() save) async {
+      await save();
+      // 关掉开关不该再去要权限；打开时才问一次。
       if (!value || !context.mounted) return;
-      // 申请权限是异步的：**当前**没授权不要紧，系统弹窗可能还在等用户点。
-      // 因此这里不把它说成失败，只提醒"没弹窗时去哪里开"。
       final granted = await SystemNotifications.requestPermission();
       if (!context.mounted || granted || !SystemNotifications.supported) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -600,8 +607,7 @@ class _AiReplyNotificationCard extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
               child: Text(
-                'AI 答完或没答成功时发一条系统通知，只在 ComfyHub 不在前台时发。'
-                '主标题是这条对话的名字，摘要取回复的第一句，失败时是原因。',
+                '两类提醒都只在 ComfyHub 不在前台时发，免得你正看着界面还被弹一下。',
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
@@ -609,13 +615,38 @@ class _AiReplyNotificationCard extends StatelessWidget {
             ),
             SettingsSwitchRow(
               title: 'AI 回复通知',
-              subtitle: enabled
+              subtitle: reply
                   ? (SystemNotifications.supported
-                        ? '已开启。Android 13 及以上第一次发消息时会请求通知权限。'
+                        ? '已开启。AI 答完或没答成功时发一条，主标题是这条对话的名字。'
                         : '已开启，但这台设备还没有接入系统通知。')
-                  : '已关闭，不会发任何通知。',
-              value: enabled,
-              onChanged: apply,
+                  : '已关闭，不会发 AI 回复的通知。',
+              value: reply,
+              onChanged: (value) =>
+                  apply(value, () => settings.setAiReplyNotifications(value)),
+            ),
+            const Divider(height: 1),
+            SettingsSwitchRow(
+              title: '待确认通知',
+              subtitle: approval
+                  ? (SystemNotifications.supported
+                        ? '已开启。有操作停下来等你点「批准」时发一条。'
+                        : '已开启，但这台设备还没有接入系统通知。')
+                  : '已关闭，不会提醒"有操作在等你确认"。',
+              value: approval,
+              onChanged: (value) => apply(
+                value,
+                () => settings.setAiApprovalNotifications(value),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 6, 8, 0),
+              child: Text(
+                '等多久没人处理就按拒绝，在「设置 → AI 工具权限 → 审批等待」里调，'
+                '出厂是 5 分钟。',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: theme.colorScheme.outline,
+                ),
+              ),
             ),
           ],
         ),

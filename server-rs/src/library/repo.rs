@@ -369,6 +369,33 @@ pub fn set_favorite(conn: &Connection, id: i64, favorite: bool) -> Result<bool, 
     Ok(affected > 0)
 }
 
+/// 把一份工作流绑定到预设上（`workflow_json` + 可提交的 `source_ref`）。
+///
+/// 与普通的 `update_prompt` 分开：那条是"界面表单的全量替换"，不带工作流字段时
+/// 必须**保持原值**；这里是用户明确"绑定 / 替换工作流"的那一下，覆盖是预期行为。
+pub fn attach_workflow(
+    conn: &Connection,
+    id: i64,
+    workflow_json: &str,
+    source_ref: Option<&str>,
+) -> Result<bool, WriteError> {
+    let source_ref = source_ref.map(str::trim).filter(|text| !text.is_empty());
+    let affected = conn.execute(
+        "UPDATE prompts SET workflow_json = ?1, source_ref = ?2 WHERE id = ?3",
+        params![workflow_json.trim(), source_ref, id],
+    )?;
+    Ok(affected > 0)
+}
+
+/// 解绑工作流：两列一起清（只清原文会留下"有 API 图但没有工作流"的假状态）。
+pub fn clear_workflow(conn: &Connection, id: i64) -> Result<bool, WriteError> {
+    let affected = conn.execute(
+        "UPDATE prompts SET workflow_json = NULL, source_ref = NULL WHERE id = ?1",
+        params![id],
+    )?;
+    Ok(affected > 0)
+}
+
 /// 删提示词：关联产物**保留但解除关联**（FK `ON DELETE SET NULL`，R1 生效才有）。
 pub fn delete_prompt(conn: &Connection, id: i64) -> Result<bool, WriteError> {
     let ok = conn.execute("DELETE FROM prompts WHERE id = ?1", params![id])? > 0;
@@ -426,13 +453,30 @@ pub fn duplicate_prompt(
         tags: source.tags.iter().map(|t| t.name.clone()).collect(),
     };
     let _ = id;
-    create_prompt(conn, &input)
+    let new_id = create_prompt(conn, &input)?;
+    // 2026-11-19：副本把**工作流也一起复制**。以前只复制提示词与参数，
+    // 于是「复制一份」出来的预设立刻丢掉"直接用它的工作流"。
+    // `source_ref` 与原文一起复制：源那条还没有可提交 API 图时两份都没有，
+    // 至少不会凭空造一个指向别人运行图的引用。
+    if let Some(workflow_json) = &source.workflow_json {
+        if !workflow_json.trim().is_empty() {
+            attach_workflow(
+                conn,
+                new_id,
+                workflow_json,
+                source.prompt.source_ref.as_deref(),
+            )?;
+        }
+    }
+    Ok(new_id)
 }
 
-/// 复制时要用的"完整源行"（DTO + 它的标签）。
+/// 复制时要用的"完整源行"（DTO + 它的标签 + 工作流原文）。
 pub struct PromptWithTags {
     pub prompt: PromptDto,
     pub tags: Vec<TagDto>,
+    /// `workflow_json` 列原文；`None` / 空白 = 源没有存工作流。
+    pub workflow_json: Option<String>,
 }
 
 /// 便捷：在一个事务里执行（把 R2 的 `BEGIN IMMEDIATE` 留在 `db` 模块，别在这里重写）。

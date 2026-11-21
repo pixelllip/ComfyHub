@@ -221,6 +221,11 @@ fn policy_dto(policy: &ToolPolicy, auto_read: &[PathBuf]) -> Value {
         "maxAutoSubmitsPerRun".into(),
         Value::from(policy.config.max_auto_submits_per_run),
     );
+    // 审批等待时长：界面上的「审批等待」下拉读的就是它（秒，1 ~ 30 分钟）
+    out.insert(
+        "approvalTimeoutSeconds".into(),
+        Value::from(policy.config.approval_timeout_seconds),
+    );
     out.insert(
         "maxComfyQueriesPerRun".into(),
         Value::from(crate::tools::policy::MAX_COMFY_QUERIES_PER_RUN),
@@ -263,6 +268,8 @@ pub struct PolicyUpdate {
     max_tool_steps: Option<i64>,
     max_calls_per_run: Option<i64>,
     max_auto_submits_per_run: Option<i64>,
+    /// 等一次审批的上限（秒）。缺省 = 保持原值（老界面不传这个键时不许把它改掉）。
+    approval_timeout_seconds: Option<i64>,
     permission_mode: Option<String>,
 }
 
@@ -321,6 +328,12 @@ pub fn save_policy(state: &AppState, body: PolicyUpdate) -> Result<Value, ApiErr
             .max_auto_submits_per_run
             .unwrap_or(current.config.max_auto_submits_per_run)
             .clamp(0, crate::tools::policy::MAX_AUTO_SUBMITS_PER_RUN_LIMIT),
+        // 审批等待：夹在 1 ~ 30 分钟（越界不报错 —— 设置页只发档位表里的值，
+        // 手改配置给个 999999 不该让整页保存失败，夹回上界即可）。
+        approval_timeout_seconds: crate::tools::policy::clamp_approval_timeout_seconds(
+            body.approval_timeout_seconds
+                .unwrap_or(current.config.approval_timeout_seconds),
+        ),
     };
     save_config(state, &next)?;
     // 回读一次：界面显示的就是**库里真正生效**的那份（与 Kotlin 同）
@@ -371,6 +384,10 @@ fn save_config(state: &AppState, next: &ToolPolicyConfig) -> Result<(), ApiError
     map.insert(
         "maxAutoSubmitsPerRun".into(),
         serde_json::json!(next.max_auto_submits_per_run),
+    );
+    map.insert(
+        "approvalTimeoutSeconds".into(),
+        serde_json::json!(next.approval_timeout_seconds),
     );
     let text = Value::Object(map).to_string();
     state.write(move |tx| {

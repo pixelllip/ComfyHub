@@ -1,12 +1,18 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+import '../core/file_drop.dart';
 import '../models/models.dart';
 import '../state/library_store.dart';
 import '../widgets/tag_editor.dart';
+import '../widgets/workflow_viewer.dart';
 
-/// 新建 / 编辑提示词
+/// 新建 / 编辑**预设**（提示词 + 生成参数 + 可选工作流）
 class PromptEditPage extends StatefulWidget {
   final Prompt? prompt;
 
@@ -20,6 +26,9 @@ class PromptEditPage extends StatefulWidget {
 }
 
 class _PromptEditPageState extends State<PromptEditPage> {
+  /// 与后端 `prompt_workflow::MAX_WORKFLOW_TEXT_BYTES` 同一条上限。
+  static const int _maxWorkflowBytes = 32 * 1024 * 1024;
+
   final _formKey = GlobalKey<FormState>();
 
   late final TextEditingController _title;
@@ -47,6 +56,19 @@ class _PromptEditPageState extends State<PromptEditPage> {
   late List<String> _tags;
   late List<LoraRef> _loras;
   bool _saving = false;
+
+  /// 这次要**新绑定 / 替换**的工作流原文（界面格式或 API 格式的 `.json`）。
+  ///
+  /// 存原文而不是路径：桌面拖进来的文件可能在「下载」目录，手机上后端则是另一台机器 ——
+  /// 路径只在当前设备有意义。后端从原文认格式并按需做转换。
+  String? _workflowJson;
+  String? _workflowName;
+
+  /// 用户点了「移除工作流」：保存时明确解绑（不点 = 保持原样）。
+  bool _removeWorkflow = false;
+
+  /// 页面占用期间把窗口拖放**接管**过来（见 `FileDrop.claim`）。
+  Object? _dropClaim;
 
   bool get isNew => widget.prompt == null;
 
@@ -80,10 +102,17 @@ class _PromptEditPageState extends State<PromptEditPage> {
       ),
     ];
     _loras = List.of(p?.loras ?? const <LoraRef>[]);
+    // 拖进窗口的 JSON 只归这一页：否则 AI 工作台（常驻在 IndexedStack 里）
+    // 会把同一份文件再挂成聊天附件。
+    if (FileDrop.supported) {
+      _dropClaim = FileDrop.claim(_acceptDropped);
+    }
   }
 
   @override
   void dispose() {
+    final claim = _dropClaim;
+    if (claim != null) FileDrop.release(claim);
     for (final c in [
       _title,
       _positive,
@@ -106,6 +135,65 @@ class _PromptEditPageState extends State<PromptEditPage> {
 
   int? _intOf(TextEditingController c) => int.tryParse(c.text.trim());
   double? _doubleOf(TextEditingController c) => double.tryParse(c.text.trim());
+
+  void _toast(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  /// 一批拖进来的路径：只收 `.json`，一次只取第一份（预设只绑一条工作流）。
+  void _acceptDropped(List<String> paths) {
+    final jsonPaths = paths
+        .where((path) => path.toLowerCase().endsWith('.json'))
+        .toList(growable: false);
+    if (jsonPaths.isEmpty) {
+      _toast('这里只接受 ComfyUI 的工作流 .json 文件');
+      return;
+    }
+    unawaited(_loadWorkflowFile(jsonPaths.first));
+  }
+
+  /// 点选工作流文件（桌面与手机同一个入口；桌面还支持直接拖进来）。
+  Future<void> _pickWorkflow() async {
+    final picked = await FilePicker.pickFiles(
+      dialogTitle: '选择 ComfyUI 工作流 JSON',
+      type: FileType.custom,
+      allowedExtensions: const ['json'],
+    );
+    if (picked.isEmpty) return;
+    final path = picked.first.path;
+    if (path == null || path.isEmpty) {
+      _toast('读不到这个文件的路径，换一个文件再试');
+      return;
+    }
+    await _loadWorkflowFile(path);
+  }
+
+  /// 读原文进内存（上限与后端一致）；真正认格式 / 转换在保存时由后端做。
+  Future<void> _loadWorkflowFile(String path) async {
+    try {
+      final file = File(path);
+      final size = await file.length();
+      if (size == 0) {
+        _toast('这个工作流文件是空的');
+        return;
+      }
+      if (size > _maxWorkflowBytes) {
+        _toast('工作流文件太大（${size ~/ 1024 ~/ 1024} MB，上限 32 MB）');
+        return;
+      }
+      final text = await file.readAsString();
+      if (!mounted) return;
+      setState(() {
+        _workflowJson = text;
+        _workflowName = path.split(RegExp(r'[\\/]')).last;
+        _removeWorkflow = false;
+      });
+    } catch (e) {
+      _toast('读取工作流失败：$e');
+    }
+  }
 
   Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
@@ -147,8 +235,14 @@ class _PromptEditPageState extends State<PromptEditPage> {
 
     try {
       final saved = isNew
-          ? await store.api.createPrompt(draft)
-          : await store.api.updatePrompt(draft);
+          ? await store.api.createPrompt(draft, workflowJson: _workflowJson)
+          : await store.api.updatePrompt(
+              draft,
+              workflowJson: _workflowJson,
+              // 只有"明确移除且没有再选新文件"才解绑：
+              // 普通编辑不带任何工作流字段，后端会保持原绑定。
+              clearWorkflow: _removeWorkflow && _workflowJson == null,
+            );
       if (!mounted) return;
       await store.refreshAll();
       if (!mounted) return;
@@ -166,7 +260,7 @@ class _PromptEditPageState extends State<PromptEditPage> {
     final theme = Theme.of(context);
     return Scaffold(
       appBar: AppBar(
-        title: Text(isNew ? '新建提示词' : '编辑提示词'),
+        title: Text(isNew ? '新建预设' : '编辑预设'),
         actions: [
           TextButton.icon(
             onPressed: _saving ? null : _save,
@@ -269,6 +363,11 @@ class _PromptEditPageState extends State<PromptEditPage> {
               ),
             ),
             const SizedBox(height: 12),
+
+            _section(theme, '工作流（可选）'),
+            const SizedBox(height: 8),
+            _buildWorkflowSection(theme),
+            const SizedBox(height: 20),
 
             _section(theme, '生成参数'),
             const SizedBox(height: 10),
@@ -374,6 +473,130 @@ class _PromptEditPageState extends State<PromptEditPage> {
           ],
         ),
       ),
+    );
+  }
+
+  /// 工作流：已有的话能看 / 能移除；新选一份则在保存时一起绑定。
+  Widget _buildWorkflowSection(ThemeData theme) {
+    final store = context.read<LibraryStore>();
+    final existing = widget.prompt;
+    final selectedName = _workflowName;
+    final hasSelection = _workflowJson != null;
+    final keepExisting =
+        existing != null &&
+        existing.hasWorkflow &&
+        !hasSelection &&
+        !_removeWorkflow;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (hasSelection)
+          Row(
+            children: [
+              const Icon(Icons.check_circle_outline, size: 18),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  '保存时绑定：${selectedName ?? '工作流'}',
+                  style: theme.textTheme.bodyMedium,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              TextButton(
+                onPressed: _saving
+                    ? null
+                    : () => setState(() {
+                        _workflowJson = null;
+                        _workflowName = null;
+                      }),
+                child: const Text('取消选择'),
+              ),
+            ],
+          )
+        else if (keepExisting)
+          Row(
+            children: [
+              const Icon(Icons.account_tree_outlined, size: 18),
+              const SizedBox(width: 6),
+              const Expanded(child: Text('已绑定工作流')),
+              WorkflowButton(
+                title: existing.title.isEmpty ? '未命名预设' : existing.title,
+                load: () => store.api.promptWorkflow(existing.id),
+                blueprint: store.api.workflowBlueprint,
+                saveBlueprint: (raw, name) =>
+                    store.api.saveWorkflow(raw: raw, name: name),
+              ),
+              TextButton(
+                onPressed: _saving
+                    ? null
+                    : () => setState(() => _removeWorkflow = true),
+                child: const Text('移除'),
+              ),
+            ],
+          )
+        else if (_removeWorkflow)
+          Row(
+            children: [
+              Icon(Icons.link_off, size: 18, color: theme.colorScheme.error),
+              const SizedBox(width: 6),
+              const Expanded(child: Text('保存后会移除这条预设的工作流')),
+              TextButton(
+                onPressed: _saving
+                    ? null
+                    : () => setState(() => _removeWorkflow = false),
+                child: const Text('撤销'),
+              ),
+            ],
+          ),
+        if (hasSelection || keepExisting || _removeWorkflow)
+          const SizedBox(height: 8),
+        InkWell(
+          onTap: _saving ? null : _pickWorkflow,
+          borderRadius: BorderRadius.circular(12),
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: hasSelection
+                    ? theme.colorScheme.primary
+                    : theme.colorScheme.outlineVariant,
+              ),
+            ),
+            child: Column(
+              children: [
+                Icon(
+                  Icons.upload_file_outlined,
+                  color: theme.colorScheme.primary,
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  hasSelection
+                      ? '拖入另一个 JSON 可替换'
+                      : FileDrop.supported
+                      ? '把工作流 JSON 拖到这里'
+                      : '选择工作流 JSON 文件',
+                  style: theme.textTheme.bodyMedium,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  FileDrop.supported
+                      ? '也可以点击选择文件。支持 ComfyUI 保存的工作流（界面格式需要 ComfyUI 在线）'
+                            '与「导出（API）」的节点图。'
+                      : '支持 ComfyUI 保存的工作流（界面格式需要 ComfyUI 在线）与「导出（API）」的节点图。',
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.outline,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 

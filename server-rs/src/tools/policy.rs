@@ -143,6 +143,13 @@ pub struct ToolPolicyConfig {
     /// 用满之后同一个 Run 里再提交会回到「询问」档，由用户决定要不要继续跑。
     /// 需要审批的那次提交不计入这份额度，否则"先关掉自动提交"反而会更快撞上限。
     pub max_auto_submits_per_run: i64,
+    /// 等一次审批的上限（秒）：到点没人点就**按拒绝处理**（见
+    /// [`DEFAULT_APPROVAL_TIMEOUT_SECONDS`]）。
+    ///
+    /// 出厂 300（5 分钟），设置页可改到 1 ~ 30 分钟。它同时管两条审批通道 ——
+    /// 桌面 Run 的工具调用与手机排队的提交 —— 两边**必须同值**：同样是"在桌面上
+    /// 等一个人点一下"，时间不该因来源不同而变。
+    pub approval_timeout_seconds: i64,
 }
 
 impl Default for ToolPolicyConfig {
@@ -156,6 +163,7 @@ impl Default for ToolPolicyConfig {
             max_tool_steps: DEFAULT_MAX_TOOL_STEPS,
             max_calls_per_run: DEFAULT_MAX_CALLS_PER_RUN,
             max_auto_submits_per_run: DEFAULT_MAX_AUTO_SUBMITS_PER_RUN,
+            approval_timeout_seconds: DEFAULT_APPROVAL_TIMEOUT_SECONDS,
         }
     }
 }
@@ -191,6 +199,33 @@ pub const DEFAULT_MAX_AUTO_SUBMITS_PER_RUN: i64 = 0;
 /// 与 [`DEFAULT_MAX_CALLS_PER_RUN`] 同量级：一次回复里真的自动提交几十次
 /// 已经远超正常使用，再大就等于"不限制"。
 pub const MAX_AUTO_SUBMITS_PER_RUN_LIMIT: i64 = 48;
+
+/// 等一次审批的出厂上限：**300 秒（5 分钟）**。
+///
+/// 超时 = 拒绝（与 Kotlin `ToolApprovalGate` 同语义）：绝不允许"没人管就默认执行"。
+/// 用户可以在「设置 → AI 工具权限 → 审批等待」里改到 1 ~ 30 分钟。
+///
+/// ⚠ 这是**唯一的数值真源**：`executor::APPROVAL_TIMEOUT_SECONDS` 只是它的别名，
+/// 手机排队提交的审批窗口也读同一个数字 —— 别在两处各写一个 300。
+pub const DEFAULT_APPROVAL_TIMEOUT_SECONDS: i64 = 300;
+/// 审批等待的下限（秒）：**1 分钟**。
+///
+/// 再短就等于"刚出卡就判拒绝"：用户连看清工具卡上的参数都来不及，
+/// 表现是"什么都没干就被拒绝了"。
+pub const MIN_APPROVAL_TIMEOUT_SECONDS: i64 = 60;
+/// 审批等待的上限（秒）：**30 分钟**。
+///
+/// 再长就是"一次 Run 在没人管的情况下挂半天"：前端只有 5 秒一轮的待批清单，
+/// 挂着的行占着位子，用户回来看见一堆过期卡片只会更困惑。
+pub const MAX_APPROVAL_TIMEOUT_SECONDS: i64 = 1800;
+
+/// 把审批等待时长夹到合法区间（纯函数，用例直接喂数字）。
+///
+/// 认不出来的写法（负数 / 0 / 过大）一律夹到边界，而不是回落出厂值：
+/// 手改配置写了个 5 分钟以外的值，说明他确实在调这一项，只是写偏了。
+pub fn clamp_approval_timeout_seconds(raw: i64) -> i64 {
+    raw.clamp(MIN_APPROVAL_TIMEOUT_SECONDS, MAX_APPROVAL_TIMEOUT_SECONDS)
+}
 
 /// 把"**旧出厂值** 16"升级成新默认（纯函数，用例直接喂配置，不用起库）。
 ///
@@ -265,6 +300,11 @@ pub struct ToolPolicy {
 impl ToolPolicy {
     /// 从配置构造（纯函数，用例直接喂 JSON，不用起库）。
     pub fn new(project_root: PathBuf, config: ToolPolicyConfig) -> Self {
+        // 审批等待时长在这里就夹到合法区间：手改配置 / 老库里的野值（0、负数、几十年）
+        // 一律不许流到"等审批"那一步 —— 那一步只有超时才算拒绝，值写坏了就是卡死。
+        let mut config = config;
+        config.approval_timeout_seconds =
+            clamp_approval_timeout_seconds(config.approval_timeout_seconds);
         let write_entries: Vec<String> = if config.write_roots.is_empty() {
             vec![DEFAULT_WRITE_DIR.to_string()]
         } else {
@@ -312,6 +352,12 @@ impl ToolPolicy {
     /// 自动允许（无需批准）档：`ask` 的工具不必再等批准。
     pub fn full_permission(&self) -> bool {
         self.permission_mode == PERMISSION_FULL
+    }
+
+    /// 等一次审批的上限（已夹到 [`MIN_APPROVAL_TIMEOUT_SECONDS`] ~
+    /// [`MAX_APPROVAL_TIMEOUT_SECONDS`]）。
+    pub fn approval_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.config.approval_timeout_seconds as u64)
     }
 
     /// 生效权限：显式覆盖 → 出厂档 → **再按权限档放宽**（只把 `ask` 变成 `allow`；
@@ -579,6 +625,34 @@ pub(crate) fn normalize_lexical(path: &Path) -> PathBuf {
         }
     }
     out
+}
+
+/// 只读那一行 JSON，取**生效的**审批等待时长（排队提交的 worker 用它）。
+///
+/// 不展开白名单、不探 ComfyUI 目录：这里只要一个数字，而 [`ToolPolicy::load`] 的其余
+/// 工作（探测本机 ComfyUI 安装位置）对一个后台任务毫无意义。读坏 / 没有 → **出厂值**：
+/// 设置读不出来时宁可按 5 分钟拒绝，也不能让一次提交永远等下去。
+pub fn load_approval_timeout(state: &AppState) -> std::time::Duration {
+    let raw = state
+        .with(|conn| {
+            Ok(conn
+                .query_row("SELECT v FROM app_settings WHERE k = ?1", [KEY], |row| {
+                    row.get::<_, Option<String>>(0)
+                })
+                .ok()
+                .flatten())
+        })
+        .ok()
+        .flatten();
+    let config = raw
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .and_then(|text| serde_json::from_str::<ToolPolicyConfig>(text).ok())
+        .unwrap_or_default();
+    std::time::Duration::from_secs(
+        clamp_approval_timeout_seconds(config.approval_timeout_seconds) as u64,
+    )
 }
 
 #[cfg(test)]

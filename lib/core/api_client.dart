@@ -320,17 +320,43 @@ class ApiClient {
     Map<String, dynamic>.from(await _get('/api/prompts/$id') as Map),
   );
 
-  Future<Prompt> createPrompt(Prompt p) async => Prompt.fromJson(
-    Map<String, dynamic>.from(
-      await _send('POST', '/api/prompts', p.toInputJson()) as Map,
-    ),
-  );
+  Future<Prompt> createPrompt(
+    Prompt p, {
+    String? workflowJson,
+    int? workflowFromPromptId,
+    bool clearWorkflow = false,
+  }) async {
+    final body = p.toInputJson();
+    if (workflowJson != null) body['workflowJson'] = workflowJson;
+    if (workflowFromPromptId != null) {
+      body['workflowFromPromptId'] = workflowFromPromptId;
+    }
+    if (clearWorkflow) body['clearWorkflow'] = true;
+    return Prompt.fromJson(
+      Map<String, dynamic>.from(
+        await _send('POST', '/api/prompts', body) as Map,
+      ),
+    );
+  }
 
-  Future<Prompt> updatePrompt(Prompt p) async => Prompt.fromJson(
-    Map<String, dynamic>.from(
-      await _send('PUT', '/api/prompts/${p.id}', p.toInputJson()) as Map,
-    ),
-  );
+  Future<Prompt> updatePrompt(
+    Prompt p, {
+    String? workflowJson,
+    int? workflowFromPromptId,
+    bool clearWorkflow = false,
+  }) async {
+    final body = p.toInputJson();
+    if (workflowJson != null) body['workflowJson'] = workflowJson;
+    if (workflowFromPromptId != null) {
+      body['workflowFromPromptId'] = workflowFromPromptId;
+    }
+    if (clearWorkflow) body['clearWorkflow'] = true;
+    return Prompt.fromJson(
+      Map<String, dynamic>.from(
+        await _send('PUT', '/api/prompts/${p.id}', body) as Map,
+      ),
+    );
+  }
 
   Future<void> deletePrompt(int id) async =>
       _send('DELETE', '/api/prompts/$id', null);

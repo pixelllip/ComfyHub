@@ -59,6 +59,13 @@ class SystemNotifications {
   static Future<bool> Function(String title, String body, bool failed)?
   debugSender;
 
+  /// 用例用：替换"待确认通知"的出口。
+  ///
+  /// 与 [debugSender] 分开：两类通知的判据（偏好开关 / 前台与否）各自都能断言，
+  /// 而且不会因为"回复通知没发"掩盖"待确认通知发了"。
+  @visibleForTesting
+  static Future<bool> Function(String title, String body)? debugApprovalSender;
+
   /// 桌面端在 `main()` 里初始化一次（手机端没有这一步）。
   ///
   /// `local_notifier` 要先用 `setup` 登记 toast 的 AUMID / 开始菜单快捷方式，
@@ -119,6 +126,31 @@ class SystemNotifications {
     return _showAndroidNotification(title, body, failed);
   }
 
+  /// 发一条"有一条操作在等你确认"的通知。
+  ///
+  /// [title] / [body] 由 Store 按待批清单组装（见 `AiApprovalNotice`）；这里只负责
+  /// "发不发、发到哪"。返回是否真的交给了系统。
+  ///
+  /// **与 [showReply] 同一条前台判据**（见 [AppPresence]）：窗口正被看着时审批卡就在
+  /// 界面上，再弹一条系统通知属于重复提醒。判据放在这里而不是调用方 ——
+  /// 新增调用点不会绕过它。
+  static Future<bool> showApproval({
+    required String title,
+    required String body,
+  }) async {
+    if (!supported) return false;
+    if (AppPresence.isForeground) {
+      debugPrint('[notifications] 软件在前台，不弹这条通知');
+      return false;
+    }
+    final sender = debugApprovalSender;
+    if (sender != null) return sender(title, body);
+    if (Platform.isWindows) return _showWindowsToast(title, body);
+    // 手机上审批归桌面（待批清单那边本来就不轮询），这一路只在系统里留一条通知；
+    // `failed: false` 只影响图标与优先级的观感，"等你确认"不是失败。
+    return _showAndroidNotification(title, body, false);
+  }
+
   /// Windows：发一条系统 toast；点开时把主窗口叫回前台。
   static Future<bool> _showWindowsToast(String title, String body) async {
     final notification = LocalNotification(title: title, body: body);
@@ -143,7 +175,9 @@ class SystemNotifications {
   /// 这时 `SetForegroundWindow` 才有效。
   static Future<void> _bringMainWindowToFront() async {
     try {
-      final foreground = await _windowChannel.invokeMethod<bool>('bringToFront');
+      final foreground = await _windowChannel.invokeMethod<bool>(
+        'bringToFront',
+      );
       debugPrint('[notifications] 主窗口回到前台：$foreground');
     } on MissingPluginException {
       // 原生侧还没重建：通知本身已经发出来了，这里只能如实留一行日志。

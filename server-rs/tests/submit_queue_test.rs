@@ -344,7 +344,8 @@ async fn no_approval_means_zero_requests_and_a_rejected_reply() {
         "还没人批准，一个上游请求都不该发"
     );
 
-    // 没人点 + 审批窗口很短（用例自己给它 400ms；生产是 `APPROVAL_TIMEOUT_SECONDS`）
+    // 没人点 + 审批窗口很短（用例自己给它 400ms；生产读策略里的
+    // `approvalTimeoutSeconds`，出厂 300 秒）
     let report = submit_queue::run_job(
         &fixture.state,
         "q-nobody-approves",

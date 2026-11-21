@@ -1048,7 +1048,16 @@ async fn ingest_inner(
                 imported += 1;
                 media_ids.push(media_id);
             }
-            Imported::Duplicate { .. } => duplicates += 1,
+            Imported::Duplicate { existing_id } => {
+                duplicates += 1;
+                // **产物入口照样要给**：文件内容早就在库里（同一次运行被轮询先收下，
+                // 或者同 seed 重跑出一模一样的文件），那条已有产物就是这次的结果。
+                // 以前只计数、不收 id：表现是"跑完了、对话里没有入口"，而图明明在画廊里
+                // （真库 2026-11-20 有 2 次"与已有文件相同"落在这一档）。
+                if !media_ids.contains(&existing_id) {
+                    media_ids.push(existing_id);
+                }
+            }
             Imported::Failed { .. } => failed += 1,
         }
     }

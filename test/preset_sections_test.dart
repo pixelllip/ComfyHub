@@ -139,7 +139,7 @@ void main() {
     expect(find.byTooltip('卡片库（角色卡 / 画风卡）'), findsNothing);
     expect(cardCalls, isEmpty, reason: '还没点卡片页签，不该先拉两个卡片端点');
     expect(find.text('雨夜霓虹'), findsOneWidget, reason: '默认仍显示常规预设');
-    expect(find.text('新建提示词'), findsOneWidget);
+    expect(find.text('新建预设'), findsOneWidget);
 
     // 角色卡页签
     await tester.tap(find.text('角色卡'));
@@ -147,7 +147,7 @@ void main() {
     expect(cardCalls, ['/api/ai/character-cards']);
     expect(find.text('shinku'), findsOneWidget);
     expect(find.text('新建角色卡'), findsOneWidget);
-    expect(find.text('新建提示词'), findsNothing);
+    expect(find.text('新建预设'), findsNothing);
 
     // 画风卡页签
     await tester.tap(find.text('画风卡'));

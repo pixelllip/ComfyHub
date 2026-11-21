@@ -1906,6 +1906,19 @@ class AiToolPolicy {
   /// 旧版后端返回的策略里没有这个键；那时界面不能假装"已设为不限制"，
   /// 也不该发一个对方会忽略的字段。
   final bool supportsAutoSubmitLimit;
+
+  /// 等一次审批的上限（秒）：到点没人点就**按拒绝处理**。
+  ///
+  /// 出厂 300（5 分钟），设置页可在 1 ~ 30 分钟之间调。它同时管桌面 Run 的工具
+  /// 审批与手机排队的提交 —— 真源在**后端策略**（`approvalTimeoutSeconds`），
+  /// 界面只是读写通道（审批是后端在等，前端自己存一份就会"显示 10 分钟、后端 5 分钟"）。
+  final int approvalTimeoutSeconds;
+
+  /// 这台后端是否认识 [approvalTimeoutSeconds]。
+  ///
+  /// 旧后端没有这个键：它仍然按 300 秒等，界面不能假装"已经改成你选的那个数"，
+  /// 也不该发一个对方会忽略的字段。
+  final bool supportsApprovalTimeout;
   final int maxReadBytes;
   final int maxWriteBytes;
 
@@ -1926,6 +1939,15 @@ class AiToolPolicy {
   static const modeAskLabel = '询问';
   static const modeFullLabel = '自动允许（无需批准）';
 
+  /// 审批等待时长的**档位**（秒）：1 / 3 / 5 / 10 / 30 分钟。
+  ///
+  /// 只给这几档：秒级任意值既没有意义，也会让"到底等了多久"变成猜数字。
+  static const approvalTimeoutChoices = <int>[60, 180, 300, 600, 1800];
+
+  /// 档位的人话名称（整分钟说分钟，否则说秒 —— 手改配置写进来的 120 也要显示得对）。
+  static String approvalTimeoutLabel(int seconds) =>
+      seconds > 0 && seconds % 60 == 0 ? '${seconds ~/ 60} 分钟' : '$seconds 秒';
+
   const AiToolPolicy({
     this.writeRoots = const [],
     this.readRoots = const [],
@@ -1935,6 +1957,8 @@ class AiToolPolicy {
     this.maxCallsPerRun = 48,
     this.maxAutoSubmitsPerRun = 0,
     this.supportsAutoSubmitLimit = true,
+    this.approvalTimeoutSeconds = 300,
+    this.supportsApprovalTimeout = true,
     this.maxReadBytes = 0,
     this.maxWriteBytes = 0,
     this.defaultWriteRoot,
@@ -1960,6 +1984,9 @@ class AiToolPolicy {
     maxCallsPerRun: (json['maxCallsPerRun'] as num?)?.toInt() ?? 48,
     maxAutoSubmitsPerRun: (json['maxAutoSubmitsPerRun'] as num?)?.toInt() ?? 0,
     supportsAutoSubmitLimit: json.containsKey('maxAutoSubmitsPerRun'),
+    approvalTimeoutSeconds:
+        (json['approvalTimeoutSeconds'] as num?)?.toInt() ?? 300,
+    supportsApprovalTimeout: json.containsKey('approvalTimeoutSeconds'),
     maxReadBytes: (json['maxReadBytes'] as num?)?.toInt() ?? 0,
     maxWriteBytes: (json['maxWriteBytes'] as num?)?.toInt() ?? 0,
     defaultWriteRoot: json['defaultWriteRoot']?.toString(),
@@ -1983,6 +2010,7 @@ class AiToolPolicy {
     int? maxToolSteps,
     int? maxCallsPerRun,
     int? maxAutoSubmitsPerRun,
+    int? approvalTimeoutSeconds,
   }) => AiToolPolicy(
     writeRoots: writeRoots ?? this.writeRoots,
     readRoots: readRoots ?? this.readRoots,
@@ -1992,6 +2020,9 @@ class AiToolPolicy {
     maxCallsPerRun: maxCallsPerRun ?? this.maxCallsPerRun,
     maxAutoSubmitsPerRun: maxAutoSubmitsPerRun ?? this.maxAutoSubmitsPerRun,
     supportsAutoSubmitLimit: supportsAutoSubmitLimit,
+    approvalTimeoutSeconds:
+        approvalTimeoutSeconds ?? this.approvalTimeoutSeconds,
+    supportsApprovalTimeout: supportsApprovalTimeout,
     maxReadBytes: maxReadBytes,
     maxWriteBytes: maxWriteBytes,
     defaultWriteRoot: defaultWriteRoot,

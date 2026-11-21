@@ -55,6 +55,30 @@ class FileDrop {
   static StreamController<List<String>>? _controller;
   static Stream<List<String>>? _stream;
 
+  /// 当前"占用"拖放的页面（后声明的在上层）。
+  ///
+  /// 广播流的语义是**所有人都收到**；但"拖进窗口"只有一个焦点页面 ——
+  /// 预设编辑页打开时拖一份工作流 JSON，AI 工作台还在 `IndexedStack` 里挂着，
+  /// 两边都收会变成"工作流导入了、同一份 JSON 还被挂成聊天附件"。
+  /// 所以页面可以临时接管：有接管者时只交给最后一个，广播流**不收到**这一批。
+  static final Map<Object, void Function(List<String>)> _claims = {};
+
+  /// 接管拖放，返回一个**释放令牌**（`dispose` 里必须 release）。
+  static Object claim(void Function(List<String>) handler) {
+    final token = Object();
+    _claims[token] = handler;
+    return token;
+  }
+
+  /// 释放接管；令牌不认识时什么都不做（重复 release 是安全的）。
+  static void release(Object token) {
+    _claims.remove(token);
+  }
+
+  /// 当前有没有页面接管（测试与诊断用）。
+  @visibleForTesting
+  static bool get hasClaim => _claims.isNotEmpty;
+
   /// 每次拖进来一批（可能多个文件）。**广播流**：多个页面都能同时听
   /// （现在只有 AI 工作台要，以后画廊也要 —— 广播是为了那一天）。
   ///
@@ -99,6 +123,16 @@ class FileDrop {
 
       final paths = _pathsFrom(call.arguments);
       if (paths.isEmpty) return null; // 空列表不推：监听方没必要白跑一趟
+      // 有页面接管时**只给它**（最后一个声明的 = 最上层那一页），广播流这一批不响。
+      if (_claims.isNotEmpty) {
+        final handler = _claims.values.last;
+        try {
+          handler(paths);
+        } catch (_) {
+          // 监听方自己抛错不该让通道报错（与流里的错误同一条纪律）
+        }
+        return null;
+      }
       controller.add(paths);
     } catch (_) {
       // 参数再畸形也只当"这一次没拖进来东西"

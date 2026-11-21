@@ -118,6 +118,11 @@ pub const MAX_RESULT_CHARS: usize = 32_000;
 pub const MAX_LIBRARY_RESULTS: i64 = 20;
 /// 资料库类工具里"提示词正文"每一段的截断上限（Kotlin `MAX_PROMPT_CHARS`）。
 pub const MAX_PROMPT_CHARS: usize = 1500;
+/// `search_prompts` 每条命中最多列几张「关联产物」。
+///
+/// 与 `view_card_examples` 的"一次最多 4 张"同量级：这里**只给文件名与 id**（不附图），
+/// 真正的附图预算仍归 `comfy_view_outputs` 的 `MAX_PER_RESULT` / `MAX_PER_RUN`。
+pub const MAX_EXAMPLE_IDS: usize = 4;
 /// 工具卡摘要长度（Kotlin `MAX_PREVIEW_CHARS`）。
 pub const MAX_PREVIEW_CHARS: usize = 400;
 /// 单个 Run 的工具调用**硬天花板**（Kotlin `ABSOLUTE_CALL_CAP`）：
@@ -1922,6 +1927,59 @@ fn comfy_get_run(state: &AppState, arguments: &Value) -> Result<ToolOutcome, Too
     Ok(ToolOutcome::new(text, payload))
 }
 
+/// 一条预设 / 提示词**关联产物的最近几张**（新的在前，最多 [`MAX_EXAMPLE_IDS`] 张）。
+///
+/// 判据就是界面上「关联产物」那一份（[`crate::media::collection::media_of_preset`]：
+/// 归一化后的提示词相同），**不另写一套**。`media_of_preset` 是按时间升序给的，这里倒过来取。
+///
+/// 每条都带**文件名**：用户只认画廊里那个名字，`#id` 只是 `comfy_view_outputs(mediaId=…)`
+/// 的调用参数。2026-11-20 之前这里只给 `#12`，模型就照着对用户说"产物 #12"，而界面上
+/// 根本没有这个编号 —— 用户对不上（"AI读到的是入库标签，用户只认识产物本身的文件名"）。
+///
+/// 为什么只给文件名 + id、不直接附图：`search_prompts` 一次回好几条，每条都附图会立刻吃满
+/// 整个 Run 的附图预算（[`crate::ai::reference_attach::MAX_PER_RUN`] = 6 张）。
+/// 要看哪张由模型挑，走 `comfy_view_outputs(mediaId=…)`（那条工具本来就有附图链路）。
+fn example_media_of(state: &AppState, prompt_id: i64) -> Vec<(i64, String)> {
+    let ids: Vec<i64> = {
+        let rows = state.with(|conn| {
+            crate::media::collection::media_of_preset(conn, prompt_id)
+                // `AppState::with` 只收 `rusqlite::Error`：这里把"没有这条预设"当成空结果
+                .map_err(|_| rusqlite::Error::QueryReturnedNoRows)
+        });
+        match rows {
+            Ok(ids) => ids
+                .into_iter()
+                .rev()
+                .take(MAX_EXAMPLE_IDS)
+                .collect::<Vec<_>>(),
+            // 预设刚被删掉 / 库暂时读不了：不编一个"有示例"，只是不列（正文里也看不出来）
+            Err(_) => Vec::new(),
+        }
+    };
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    // 名字用同一份媒体读取（只读）；读不到名字时**保留 id**，正文会退成 `#12`，
+    // 不会因为一次取名失败就把这条产物从列表里抹掉。
+    let rows = crate::media::media::list_by_ids(state, &ids).unwrap_or_default();
+    ids.into_iter()
+        .map(|id| {
+            let name = rows
+                .iter()
+                .find(|media| media.id == id)
+                .map(|media| {
+                    if media.original_name.trim().is_empty() {
+                        media.title.clone()
+                    } else {
+                        media.original_name.clone()
+                    }
+                })
+                .unwrap_or_default();
+            (id, name)
+        })
+        .collect()
+}
+
 /// `search_prompts`：搜**本机的提示词库**，或按 id 取一条完整的（Kotlin `search_prompts`）。
 ///
 /// 为什么非得有它（O7 的现场）：AI 以前**没有"搜我自己的库"这条路**，只能凭印象编 tag ——
@@ -1983,13 +2041,19 @@ fn search_prompts(state: &AppState, arguments: &Value) -> Result<ToolOutcome, To
         ));
     }
 
+    // 每条预设 / 提示词的"关联产物"只算一次：正文与结构化负载共用同一份（id + 文件名）。
+    // 判据是 `media_of_preset`（= 界面「关联产物」那张卡），不另写一套。
+    let examples: Vec<Vec<(i64, String)>> = items
+        .iter()
+        .map(|prompt| example_media_of(state, prompt.id))
+        .collect();
     let mut text = String::new();
     text.push_str(&format!(
         "提示词库：命中 {} 条{}\n",
         items.len(),
         id.map(|i| format!("（id={i}）")).unwrap_or_default()
     ));
-    for prompt in items.iter() {
+    for (index, prompt) in items.iter().enumerate() {
         text.push('\n');
         text.push_str(&format!(
             "── [{}] {}\n",
@@ -2051,6 +2115,29 @@ fn search_prompts(state: &AppState, arguments: &Value) -> Result<ToolOutcome, To
             let names: Vec<&str> = prompt.tags.iter().map(|t| t.name.as_str()).collect();
             text.push_str(&format!("   tag: {}\n", names.join("、")));
         }
+        // **关联产物**（与界面「关联产物」同一份判据：归一化后的提示词相同）。
+        // 以前只给张数，模型看得到"产物 1 张"却拿不到那张图 —— 也就没法拿它核对新产物。
+        // 文件名在前、`#id` 放括号里：对用户说话要用文件名（用户只认画廊里那个名字），
+        // id 只留给 `comfy_view_outputs(mediaId=…)`。
+        let examples = &examples[index];
+        if !examples.is_empty() {
+            let list = examples
+                .iter()
+                .map(|(media_id, name)| {
+                    if name.trim().is_empty() {
+                        format!("#{media_id}")
+                    } else {
+                        format!("{name}（#{media_id}）")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("、");
+            text.push_str(&format!(
+                "   关联产物: {list}（共 {} 张；对用户说这些图要用文件名，不要只说 #id。\
+                 要看画面核对就用 comfy_view_outputs(mediaId=…)，不要凭张数猜内容）\n",
+                prompt.media_count
+            ));
+        }
         if include_prompt {
             text.push_str(&format!(
                 "   正面: {}\n",
@@ -2070,20 +2157,39 @@ fn search_prompts(state: &AppState, arguments: &Value) -> Result<ToolOutcome, To
     }
     text.push('\n');
     text.push_str(
-        "用法：照抄角色那段 tag 栈（或整条正向）；要按这条工作流出图就用 comfy_submit(promptId=<上面的 id>)。",
+        "用法：照抄角色那段 tag 栈（或整条正向）；要按这条工作流出图就用 comfy_submit(promptId=<上面的 id>)。\
+         要核对\"这条预设以前出的图\"长什么样（人物外观 / 画风 / 上色像不像），\
+         按上面「关联产物」的 id 调 comfy_view_outputs(mediaId=…)，不要凭张数猜画面。\
+         对用户指认这些图时写**文件名**（例如 `ComfyUI_00012_.png`），不要把 `#id` 当称呼。",
     );
 
     let payload = json!({
         "count": items.len(),
         "items": items
             .iter()
-            .map(|prompt| {
+            .zip(examples.iter())
+            .map(|(prompt, examples)| {
                 let mut out = serde_json::Map::new();
                 out.insert("id".into(), json!(prompt.id));
                 out.insert("title".into(), json!(prompt.title));
                 out.insert("kind".into(), json!(prompt.kind));
                 out.insert("source".into(), json!(prompt.source.clone().unwrap_or_default()));
                 out.insert("mediaCount".into(), json!(prompt.media_count));
+                // 关联产物的媒体 id（界面「关联产物」同一份判据）：模型据此调
+                // comfy_view_outputs(mediaId=…) 看画面，而不是只知道个张数。
+                out.insert(
+                    "exampleMediaIds".into(),
+                    json!(examples.iter().map(|(id, _)| *id).collect::<Vec<_>>()),
+                );
+                // 同一批产物的文件名（给用户看的称呼）。`#id` 只用于调用工具，
+                // 用户界面上看到的是这个文件名。
+                out.insert(
+                    "exampleMedia".into(),
+                    json!(examples
+                        .iter()
+                        .map(|(id, name)| json!({"id": id, "fileName": name}))
+                        .collect::<Vec<_>>()),
+                );
                 out.insert("checkpoint".into(), json!(prompt.checkpoint.clone().unwrap_or_default()));
                 out.insert("loras".into(), json!(prompt.loras.iter().map(|l| l.name.clone()).collect::<Vec<_>>()));
                 out.insert("tags".into(), json!(prompt.tags.iter().map(|t| t.name.clone()).collect::<Vec<_>>()));

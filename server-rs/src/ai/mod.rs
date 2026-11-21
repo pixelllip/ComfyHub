@@ -8,6 +8,7 @@
 pub mod ai;
 pub mod ai_settings;
 pub mod conversations;
+pub mod entry_backfill;
 pub mod events;
 pub mod executor;
 pub mod memory;

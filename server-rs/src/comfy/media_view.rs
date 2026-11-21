@@ -151,9 +151,16 @@ pub fn tool_view_outputs(state: &AppState, arguments: &Value) -> Result<ToolOutc
             (Some(width), Some(height)) => format!("{width}×{height}"),
             _ => "尺寸未知".to_string(),
         };
+        // **文件名在前**：用户只认画廊里那个名字，`#id` 只是 `comfy_view_outputs(mediaId=…)`
+        // 的调用参数。2026-11-20 之前这里以 `#id` 开头、文件名另起一行，模型就照着
+        // 对用户说"产物 #12"，用户完全对不上（"AI读到的是入库标签，用户只认识文件名"）。
+        let name = if row.original_name.trim().is_empty() {
+            format!("#{}", row.id)
+        } else {
+            format!("{}（#{}）", row.original_name, row.id)
+        };
         text.push_str(&format!(
-            "\n── #{}{} · {} · {}{}{}\n",
-            row.id,
+            "\n── {name}{} · {} · {}{}{}\n",
             row.prompt_title
                 .as_deref()
                 .filter(|t| !t.trim().is_empty())
@@ -172,7 +179,6 @@ pub fn tool_view_outputs(state: &AppState, arguments: &Value) -> Result<ToolOutc
                 .map(|c| format!(" · {c}"))
                 .unwrap_or_default(),
         ));
-        text.push_str(&format!("   文件：{}\n", row.original_name));
         // 2026-11-14：把"这张图是哪一跑"交回去。用户问"最新那张怎么跑的 / 人呢"时，
         // 模型以前只能凭自己上次提交的那份推（现场就是这么答错的）。有了 runKey，
         // 它就能 `comfy_get_run(runKey=…)` 读那一跑真实用的参数。
@@ -325,6 +331,28 @@ pub fn references_for_media_ids_labeled(
         }));
     }
     out
+}
+
+/// 把一批 media id 变成 `{id, fileName}`（只读、顺序跟着传进来的 id）。
+///
+/// 给**工具回执**用：模型手里只有 `mediaIds` 时，对着用户说"产物 #12"没有意义 ——
+/// 界面上显示的是文件名。读不到名字的条目**保留 id**、`fileName` 为空串，
+/// 不因为一次取名失败就把产物从回执里抹掉。
+pub fn file_names_of(state: &AppState, ids: &[i64]) -> Vec<Value> {
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let rows = crate::media::media::list_by_ids(state, ids).unwrap_or_default();
+    ids.iter()
+        .map(|id| {
+            let name = rows
+                .iter()
+                .find(|media| media.id == *id)
+                .map(|media| media.original_name.clone())
+                .unwrap_or_default();
+            json!({"id": id, "fileName": name})
+        })
+        .collect()
 }
 
 /// 读一页产物 + 这一批的总数（`total` 让模型知道"后面还有没有"）。

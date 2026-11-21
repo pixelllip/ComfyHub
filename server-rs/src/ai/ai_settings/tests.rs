@@ -49,7 +49,7 @@ fn 类别与权限档的线上字与_kotlin_一致() {
 }
 
 #[test]
-fn policy_dto_的键集合就是_kotlin_那十一个加自动提交次数() {
+fn policy_dto_的键集合就是_kotlin_那十一个加自动提交次数与审批等待() {
     let policy = ToolPolicy::new(PathBuf::from(r"D:\proj"), ToolPolicyConfig::default());
     let json = policy_dto(&policy, &[]);
     let mut keys: Vec<&str> = json
@@ -62,6 +62,7 @@ fn policy_dto_的键集合就是_kotlin_那十一个加自动提交次数() {
     assert_eq!(
         keys,
         vec![
+            "approvalTimeoutSeconds",
             "autoReadRoots",
             "defaultWriteRoot",
             "maxAutoSubmitsPerRun",
@@ -76,6 +77,7 @@ fn policy_dto_的键集合就是_kotlin_那十一个加自动提交次数() {
             "writeRoots",
         ]
     );
+    assert_eq!(json["approvalTimeoutSeconds"], 300);
     // GET 返回的是**展开后的绝对路径**（不是最初填写的 "comfyui" 那几个字）
     assert_eq!(json["writeRoots"][0], r"D:\proj\comfyui");
     assert_eq!(json["defaultWriteRoot"], r"D:\proj\comfyui");

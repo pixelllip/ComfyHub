@@ -26,6 +26,7 @@ import 'package:viewer/core/ai_api_client.dart';
 import 'package:viewer/core/settings_store.dart';
 import 'package:viewer/pages/ai_home_page.dart';
 import 'package:viewer/state/ai_workspace_store.dart';
+import 'package:viewer/widgets/zoomable_image_view.dart';
 
 const _questionId = 'q-1';
 const _question = '这次用哪张参考图？';
@@ -716,5 +717,51 @@ void main() {
       findsNothing,
       reason: '没有图的那一项保持纯文字',
     );
+  });
+
+  // 现象（用户 2026-11-19）：选项参考图只有 56 见方，看不清；想凑近看却只能点行 = 作答。
+  // 现在点图走应用内大图，且**不落到作答那一层**。
+  testWidgets('点选项参考图：弹应用内大图，题目仍在等你回答', (tester) async {
+    final store = await _openAsk(
+      tester,
+      _Fake()..withImages = true,
+      size: const Size(1400, 1200),
+    );
+
+    await tester.tap(find.byKey(const Key('ask-option-image-0')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+
+    expect(
+      find.byType(ZoomableImageView),
+      findsOneWidget,
+      reason: '参考图要在应用内放大，不是跳浏览器',
+    );
+    expect(answered, isEmpty, reason: '看大图不能被当成选了这一项');
+    expect(
+      store.pendingQuestion?.questionId,
+      _questionId,
+      reason: '放大了不等于回答了，题目还得等',
+    );
+
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.byType(ZoomableImageView), findsNothing);
+  });
+
+  // 加了"点图放大"之后，选项行本身必须照旧一点即答（点图以外的地方）。
+  testWidgets('带图提问：点选项文字仍然一点即答', (tester) async {
+    await _openAsk(
+      tester,
+      _Fake()..withImages = true,
+      size: const Size(1400, 1200),
+    );
+
+    await tester.tap(find.text(_options[0]));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(answered.single['optionIndex'], 0, reason: '点文字这一带还是作答');
   });
 }

@@ -579,6 +579,10 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
   /// 为什么是复制、不是就地改：自动捕获的提示词行是**运行记录**
   /// （`capture_runs.prompt_id` 指向它），改它等于篡改台账（R10 那条链）。
   /// "我想以后反复用这套词"是另一件事 —— 所以另起一条 `Manual` 来源的预设。
+  ///
+  /// 2026-11-19：同时把源提示词的**工作流绑定**带过来（`workflowFromPromptId`）。
+  /// 以前只复制正文与参数，存出来的预设没有工作流 —— `@` 面板的
+  /// 「直接用它的工作流」永远是灰的，预设只剩一堆生成参数。
   Future<void> _saveAsPreset(BuildContext context, Prompt source) async {
     final store = context.read<LibraryStore>();
     final messenger = ScaffoldMessenger.of(context);
@@ -589,9 +593,20 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
     );
     if (name == null || !mounted) return;
     try {
-      await store.api.createPrompt(source.copyWith(id: 0, title: name));
+      final saved = await store.api.createPrompt(
+        source.copyWith(id: 0, title: name),
+        workflowFromPromptId: source.id,
+      );
       await store.refreshAll();
-      messenger.showSnackBar(SnackBar(content: Text('已存为预设「$name」')));
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            saved.hasWorkflow
+                ? '已存为预设「$name」，工作流也一起带上了'
+                : '已存为预设「$name」（这条产物没有保存工作流）',
+          ),
+        ),
+      );
     } catch (e) {
       messenger.showSnackBar(SnackBar(content: Text('存为预设失败: $e')));
     }
@@ -1225,35 +1240,76 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
     required String label,
     required String initial,
     bool multiline = false,
-  }) async {
-    final controller = TextEditingController(text: initial);
-    final result = await showDialog<String>(
+  }) {
+    return showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(title),
-        content: SizedBox(
-          width: 420,
-          child: TextField(
-            controller: controller,
-            autofocus: true,
-            maxLines: multiline ? 5 : 1,
-            decoration: InputDecoration(labelText: label),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
-            child: const Text('确定'),
-          ),
-        ],
+      builder: (_) => _PromptTextDialog(
+        title: title,
+        label: label,
+        initial: initial,
+        multiline: multiline,
       ),
     );
-    controller.dispose();
-    return result;
+  }
+}
+
+/// 一行 / 多行文本输入弹窗。
+///
+/// 控制器由这个 StatefulWidget 自己持有：`showDialog` 的 future 在**退场动画开始前**
+/// 就完成了，在调用方 `dispose()` 会让退场期间的重建用到已销毁的控制器
+/// （"A TextEditingController was used after being disposed"）。
+class _PromptTextDialog extends StatefulWidget {
+  final String title;
+  final String label;
+  final String initial;
+  final bool multiline;
+
+  const _PromptTextDialog({
+    required this.title,
+    required this.label,
+    required this.initial,
+    required this.multiline,
+  });
+
+  @override
+  State<_PromptTextDialog> createState() => _PromptTextDialogState();
+}
+
+class _PromptTextDialogState extends State<_PromptTextDialog> {
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.initial,
+  );
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(widget.title),
+      content: SizedBox(
+        width: 420,
+        child: TextField(
+          controller: _controller,
+          autofocus: true,
+          maxLines: widget.multiline ? 5 : 1,
+          decoration: InputDecoration(labelText: widget.label),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _controller.text.trim()),
+          child: const Text('确定'),
+        ),
+      ],
+    );
   }
 }
 

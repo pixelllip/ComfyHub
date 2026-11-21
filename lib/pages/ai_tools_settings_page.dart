@@ -334,6 +334,7 @@ class _AiToolsSettingsPageState extends State<AiToolsSettingsPage> {
                         ),
                         child: _stackedCards([
                           _keyedCard('default', _defaultBanner()),
+                          _keyedCard('approval', _approvalCard()),
                           _keyedCard('budget', _budgetCard()),
                           _keyedCard(
                             'writeRoots',
@@ -477,6 +478,67 @@ class _AiToolsSettingsPageState extends State<AiToolsSettingsPage> {
                   ),
                 ),
               ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 审批等待：需要确认的工具调用会停多久等人点，到点没人点就按拒绝处理。
+  ///
+  /// 这个数**不在前端**：真源是后端策略（`approvalTimeoutSeconds`），因为"等"这件事
+  /// 发生在后端 —— 前端自己存一份就会出现"界面写 10 分钟、后端 5 分钟就拒了"。
+  /// 它同时管手机排队的提交：同样是"在桌面上等一个人点一下"，不该有两套时长。
+  Widget _approvalCard() {
+    final theme = Theme.of(context);
+    // 手改配置写进来的非档位值也要如实显示（不假装成 5 分钟）。
+    final options = <int>{
+      ...AiToolPolicy.approvalTimeoutChoices,
+      if (_policy.approvalTimeoutSeconds > 0) _policy.approvalTimeoutSeconds,
+    }.toList()..sort();
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('审批等待', style: theme.textTheme.titleSmall),
+            const SizedBox(height: 4),
+            Text(
+              '需要你确认的工具调用会停在聊天里等你：批准后才执行，拒绝就当场挡掉。'
+              '没人处理时，等够这个时长就按拒绝处理，绝不默认执行。',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.outline,
+              ),
+            ),
+            const SizedBox(height: 10),
+            if (_policy.supportsApprovalTimeout)
+              _dropdownRow<int>(
+                label: '等待时长',
+                value: _policy.approvalTimeoutSeconds,
+                options: options,
+                labelOf: AiToolPolicy.approvalTimeoutLabel,
+                onChanged: (v) => _patch({
+                  'approvalTimeoutSeconds': v,
+                }, '审批等待时长已设为 ${AiToolPolicy.approvalTimeoutLabel(v)}'),
+              )
+            else
+              Text(
+                '这台后端版本较旧，不支持调整审批等待时长（固定等 5 分钟）。',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: theme.colorScheme.outline,
+                ),
+              ),
+            if (_policy.supportsApprovalTimeout) ...[
+              const SizedBox(height: 4),
+              Text(
+                '改完从下一次回复开始生效。有操作等你确认时要不要弹系统通知，'
+                '在「设置 → 偏好 → 通知」里。',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: theme.colorScheme.outline,
+                ),
+              ),
+            ],
           ],
         ),
       ),

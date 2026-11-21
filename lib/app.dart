@@ -71,6 +71,18 @@ class ComfyHubApp extends StatelessWidget {
                 ),
               );
             },
+            // 「待确认通知」：有一条操作停下来等人批准时也发一条（同一条前台判据 ——
+            // 窗口正被看着时审批卡就在界面上）。开关与回复通知分开：只想要其中一类
+            // 提醒的人不该被迫两个都收。
+            notifyApproval: (notice) {
+              if (!settings.aiApprovalNotifications) return;
+              unawaited(
+                SystemNotifications.showApproval(
+                  title: notice.title,
+                  body: notice.body,
+                ),
+              );
+            },
           ),
         ),
         // NSFW 开关（2026-09-20）：**全局**一份 —— 打码要同时作用于画廊、提示词、

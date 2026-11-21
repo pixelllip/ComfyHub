@@ -816,6 +816,125 @@ async fn post_prompts_blank_is_400() {
     );
 }
 
+/// 常规预设绑定工作流（2026-11-19）：
+///   1. 新建时带 `workflowJson`（API 格式）→ 原文 + 可提交 API 图都进库；
+///   2. 后续 PUT **不带工作流字段**时保持原绑定（普通编辑不该把它清掉）；
+///   3. `clearWorkflow` 才解绑，两列一起清；
+///   4. `workflowFromPromptId` 能把源提示词已经捕获的 API 图带过来。
+#[tokio::test]
+async fn prompt_workflow_import_binds_and_clear_is_explicit() {
+    let state = state();
+    let graph = serde_json::json!({
+        "3": { "class_type": "KSampler", "inputs": { "seed": 1 } },
+        "9": { "class_type": "SaveImage", "inputs": { "filename_prefix": "x" } }
+    });
+    let (status, created) = send_json(
+        router_for(state.clone()),
+        "POST",
+        "/api/prompts",
+        serde_json::json!({
+            "positivePrompt": "夜里的街道",
+            "workflowJson": graph.to_string()
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "body={created}");
+    assert_eq!(created["hasWorkflow"], true);
+    let id = created["id"].as_i64().unwrap();
+    let source_ref = created["sourceRef"].as_str().unwrap_or_default();
+    assert!(
+        source_ref.starts_with("preset:"),
+        "导入的工作流要有一条可提交的运行记录：{source_ref}"
+    );
+
+    let (status, api_graph) = get_json(
+        router_for(state.clone()),
+        &format!("/api/prompts/{id}/api-graph"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body={api_graph}");
+    assert_eq!(api_graph["3"]["class_type"], "KSampler");
+
+    // 普通编辑（不碰工作流）必须保持原绑定
+    let (status, edited) = send_json(
+        router_for(state.clone()),
+        "PUT",
+        &format!("/api/prompts/{id}"),
+        serde_json::json!({ "positivePrompt": "改过的正文" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(edited["hasWorkflow"], true, "普通编辑不该丢工作流");
+
+    // 明确解绑才清，而且 API 图也一起没了（不许留下"有图没原文"）
+    let (status, cleared) = send_json(
+        router_for(state.clone()),
+        "PUT",
+        &format!("/api/prompts/{id}"),
+        serde_json::json!({ "positivePrompt": "改过的正文", "clearWorkflow": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cleared["hasWorkflow"], false);
+    let (status, _) = get_json(
+        router_for(state.clone()),
+        &format!("/api/prompts/{id}/api-graph"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "解绑后不能再提交旧图");
+
+    // 从产物存预设：源提示词 11 有 capture_runs.raw（run:abc）→ 直接复用
+    let (status, copied) = send_json(
+        router_for(state.clone()),
+        "POST",
+        "/api/prompts",
+        serde_json::json!({
+            "positivePrompt": "chinese ink painting",
+            "workflowFromPromptId": 11
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "body={copied}");
+    assert_eq!(copied["hasWorkflow"], true, "源有 API 图就要自动带上");
+    assert_eq!(copied["sourceRef"], "run:abc");
+    let copied_id = copied["id"].as_i64().unwrap();
+    let (status, api_graph) = get_json(
+        router_for(state.clone()),
+        &format!("/api/prompts/{copied_id}/api-graph"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(api_graph["3"]["class_type"], "KSampler");
+}
+
+/// 复制一份也保留工作流（以前复制出来的预设立刻丢掉「直接用它的工作流」）。
+#[tokio::test]
+async fn duplicate_prompt_keeps_workflow_text() {
+    let state = state();
+    let (status, copy) = send_json(
+        router_for(state.clone()),
+        "POST",
+        "/api/prompts/10/duplicate",
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "body={copy}");
+    assert_eq!(copy["hasWorkflow"], true);
+    let id = copy["id"].as_i64().unwrap();
+
+    let (status, workflow) = get_json(
+        router_for(state.clone()),
+        &format!("/api/prompts/{id}/workflow"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        workflow,
+        serde_json::json!({"nodes": []}),
+        "工作流原文要逐字复制"
+    );
+}
+
 #[tokio::test]
 async fn put_prompt_replaces_tags_and_missing_is_404() {
     let state = state();

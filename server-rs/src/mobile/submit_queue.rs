@@ -93,9 +93,11 @@ pub const STATE_FAILED: &str = "failed";
 /// 被拒绝：人点了拒绝、审批超时、或后端重启把审批等待打断（与工具闸门同语义）。
 pub const STATE_DENIED: &str = "denied";
 
-/// 审批等待的上限 —— 与 [`crate::ai::executor::APPROVAL_TIMEOUT_SECONDS`] **同值**：
-/// 在桌面上等待一张卡的时间不应因"本次由手机排队"而变长或变短。
-pub const APPROVAL_TIMEOUT_SECONDS: u64 = crate::ai::executor::APPROVAL_TIMEOUT_SECONDS;
+// 审批等待的上限**不在这里定**：读工具策略里的那个数（「设置 → AI 工具权限 →
+// 审批等待」，出厂 300 秒 = 5 分钟，见 `crate::tools::policy::load_approval_timeout`）。
+//
+// 为什么不再写一个常量：同样是"在桌面上等一个人点一下"，时间不该因为这次提交
+// 是手机排上来的就变长或变短。桌面 Run 的工具审批读的是同一份策略。
 
 /// 审批状态的轮询间隔（毫秒）—— 与工具的审批闸门同一个数（读的也是同一张库）。
 const APPROVAL_POLL_MS: u64 = crate::ai::executor::APPROVAL_POLL_MS;
@@ -589,15 +591,12 @@ pub enum JobReport {
 
 /// 起一个后台 worker（**只在 `accept` 里调**；测试直接调 [`run_job`] 自己控制时长）。
 pub fn start(state: &AppState, queue_id: &str) {
+    // 等待上限在这一刻取一次（与工具闸门同一条口径：策略是"下一次生效"的设置）。
+    let approval_timeout = crate::tools::policy::load_approval_timeout(state);
     let state = state.clone();
     let queue_id = queue_id.to_string();
     tokio::spawn(async move {
-        let report = run_job(
-            &state,
-            &queue_id,
-            Duration::from_secs(APPROVAL_TIMEOUT_SECONDS),
-        )
-        .await;
+        let report = run_job(&state, &queue_id, approval_timeout).await;
         if let JobReport::Finished {
             state: terminal,
             ok,
@@ -1186,7 +1185,7 @@ fn deliver_reply(state: &AppState, queue_id: &str) -> Result<bool, ApiError> {
     }
 
     // ③ 写消息 + 有序块（**同一个事务**，`append_message` 里已保证）
-    let (text, result_text, result_payload) = compose_reply(&job, queue_id);
+    let (text, result_text, result_payload) = compose_reply(state, &job, queue_id);
     let append = MessageAppend {
         role: "assistant".to_string(),
         text: text.clone(),
@@ -1236,8 +1235,12 @@ fn deliver_reply(state: &AppState, queue_id: &str) -> Result<bool, ApiError> {
 }
 
 /// 回执的正文 + 工具结果块（形状与执行器落的那一条**同形**：
-/// `name` / `ok` / `code` / `elapsedMs` / `approval` + 有产物时的 `mediaIds`）。
-fn compose_reply(job: &Job, queue_id: &str) -> (String, String, Value) {
+/// `name` / `ok` / `code` / `elapsedMs` / `approval` + 有产物时的 `mediaIds` / `mediaFiles`）。
+fn compose_reply(
+    state: &crate::web::routes::AppState,
+    job: &Job,
+    queue_id: &str,
+) -> (String, String, Value) {
     let text = job
         .outcome_message
         .clone()
@@ -1259,6 +1262,10 @@ fn compose_reply(job: &Job, queue_id: &str) -> (String, String, Value) {
     payload.insert("elapsedMs".into(), json!(job_elapsed_ms(job)));
     payload.insert("approval".into(), json!(job.approval));
     payload.insert("mediaIds".into(), json!(job.media_ids));
+    // 文件名：手机端回给模型的回执也要能对用户说出界面上的名字（`#id` 只是参数）。
+    // 同一份也写进 `detail`（那是历史回放时模型读到的工具结果正文）。
+    let media_files = crate::comfy::media_view::file_names_of(state, &job.media_ids);
+    payload.insert("mediaFiles".into(), json!(media_files));
     // 手机侧要能把这行回执对回自己那条 outbox（`queueId` 是它生成的）。
     // 契约 §4.1 没写这个键，但多一个键对两端都无害（Dart 侧按名字读已知键）。
     payload.insert("queueId".into(), json!(queue_id));
@@ -1269,7 +1276,20 @@ fn compose_reply(job: &Job, queue_id: &str) -> (String, String, Value) {
             detail.push_str(&format!("：{code}"));
         }
     } else {
-        detail.push_str(&format!("：产物 {} 个", job.media_ids.len()));
+        let names = media_files
+            .iter()
+            .filter_map(|file| file["fileName"].as_str())
+            .filter(|name| !name.trim().is_empty())
+            .collect::<Vec<_>>();
+        if names.is_empty() {
+            detail.push_str(&format!("：产物 {} 个", job.media_ids.len()));
+        } else {
+            detail.push_str(&format!(
+                "：产物 {} 个（{}）",
+                job.media_ids.len(),
+                names.join("、")
+            ));
+        }
     }
     (text, detail, Value::Object(payload))
 }

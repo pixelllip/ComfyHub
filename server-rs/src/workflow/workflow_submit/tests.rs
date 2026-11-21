@@ -615,3 +615,91 @@ fn 已验证回写只认槽位键_不把旋钮当成模型验证() {
     blank.insert("4.ckpt_name".into(), json!("   "));
     assert!(verified_entries(&recipe, &blank, "run-3", None).is_empty());
 }
+
+// ---------------------------------------------------------------------------
+//  产物入口（2026-11-20）：真库 9 次"图入库了、对话里却没有入口"
+// ---------------------------------------------------------------------------
+
+/// 内存库 + 官方 schema（与 `cards::tests` 同一套做法）。
+fn test_state() -> AppState {
+    let conn = crate::infra::db::open_memory().expect("内存库");
+    let schema_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("db")
+        .join("schema.sqlite.sql");
+    let schema = std::fs::read_to_string(&schema_path)
+        .unwrap_or_else(|e| panic!("读不到 {}：{e}", schema_path.display()));
+    conn.execute_batch(&schema).expect("建 schema");
+    crate::infra::db::assert_ready(&conn).expect("schema 版本");
+    AppState::new(conn, ":memory:", crate::infra::testpaths::scratch("media"))
+}
+
+fn insert_media(state: &AppState, run_key: Option<&str>, prompt_id: Option<i64>) -> i64 {
+    state
+        .write(|tx| {
+            // `prompt_id` 有外键：给 id 时先把那条提示词补上（真实库里它总是先存在）
+            if let Some(id) = prompt_id {
+                tx.execute(
+                    "INSERT OR IGNORE INTO prompts (id, positive_prompt) VALUES (?1, 'p')",
+                    rusqlite::params![id],
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO media_assets \
+                   (kind, title, original_name, stored_name, source_ref, prompt_id) \
+                 VALUES ('IMAGE', 'x', 'x.png', 'x.png', ?1, ?2)",
+                rusqlite::params![run_key, prompt_id],
+            )?;
+            Ok(tx.last_insert_rowid())
+        })
+        .expect("插产物")
+}
+
+/// 轮询抢到但还没 `finish_run` 时，`prompt_id` 仍是 NULL —— 只看它必然空手而归
+/// （真库 5 次"这次运行已经捕获过了"、4 次"完成，但没有产物文件"都是这么丢的）。
+#[test]
+fn 抢不到的运行要按_run_key_兜底取回产物_id() {
+    let state = test_state();
+    let by_run_key = insert_media(&state, Some("run-abc"), None);
+    assert_eq!(
+        media_ids_of_run(&state, "run-abc", None),
+        vec![by_run_key],
+        "`source_ref` 就是 run_key：prompt_id 还没落时也要能取到"
+    );
+
+    let by_prompt = insert_media(&state, None, Some(7));
+    assert_eq!(
+        media_ids_of_run(&state, "run-xyz", Some(7)),
+        vec![by_prompt],
+        "收尾之后按 prompt_id 也要能取到"
+    );
+    assert!(
+        media_ids_of_run(&state, "run-other", None).is_empty(),
+        "别的运行的产物不许串进来"
+    );
+}
+
+/// 收尾结论：**有产物 id 就是 success**。
+///
+/// 以前 `imported == 0` 一律判 `empty`：轮询先收下 / 同字节重复都会被判成"没产物"，
+/// 界面于是既没有入口、模型也会说"没出图"。
+#[test]
+fn 收尾状态_有产物_id_就算跑通() {
+    // 轮询先收下：本次没导入，但 id 取回来了
+    assert_eq!(
+        submission_terminal(&[9], 0, 0, true, false),
+        ("success", "完成，产物已入库（图库轮询先收下的那批）")
+    );
+    // 同字节重复：回填的是已有那条
+    assert_eq!(
+        submission_terminal(&[9], 0, 1, false, false),
+        ("success", "完成（产物与已有文件相同，未重复入库）")
+    );
+    // 真的没有 id：不许假装成功（否则又变成"说生成了、画廊里没有"）
+    assert_eq!(submission_terminal(&[], 0, 0, true, false).0, "empty");
+    assert_eq!(submission_terminal(&[], 0, 0, false, false).0, "empty");
+    // ComfyUI 报错优先于"有没有 id"
+    assert_eq!(submission_terminal(&[9], 0, 0, true, true).0, "error");
+    // 本次导入的产物最直白
+    assert_eq!(submission_terminal(&[1], 2, 0, false, false).1, "完成，产物已入库");
+}

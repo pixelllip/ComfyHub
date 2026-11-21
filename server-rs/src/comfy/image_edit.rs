@@ -629,8 +629,8 @@ pub fn use_media(
         return Err(ToolFailure::new(
             "NOT_AN_IMAGE",
             format!(
-                "产物 #{media_id}「{}」是 {}，不是图片。只有图片能放进 ComfyUI 的 input 目录当底图 / 参考图 / 遮罩。",
-                media.title, media.kind
+                "产物「{}」（#{}）是 {}，不是图片。只有图片能放进 ComfyUI 的 input 目录当底图 / 参考图 / 遮罩。",
+                media.original_name, media_id, media.kind
             ),
         ));
     }
@@ -638,13 +638,21 @@ pub fn use_media(
         .ok_or_else(|| {
             ToolFailure::new(
                 "MEDIA_NOT_FOUND",
-                format!("产物 #{media_id} 的落盘名不合法：{}", media.stored_name),
+                format!(
+                    "产物「{}」（#{}）的落盘名不合法：{}",
+                    media.original_name, media_id, media.stored_name
+                ),
             )
         })?;
     if !source.is_file() {
         return Err(ToolFailure::new(
             "MEDIA_NOT_FOUND",
-            format!("产物 #{media_id} 的原件不在盘上了：{}", source.display()),
+            format!(
+                "产物「{}」（#{}）的原件不在盘上了：{}",
+                media.original_name,
+                media_id,
+                source.display()
+            ),
         ));
     }
     let filename = input_filename_for(&media.original_name, &format!("m{media_id}"), wanted_name);
