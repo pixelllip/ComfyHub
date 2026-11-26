@@ -1,0 +1,361 @@
+// 并发会话的回归：不同会话可以同时各跑一轮，提问卡与输入区（整个下方控件）
+// 按会话互相独立。
+//
+//   1. A 会话还在生成时，切到 B 发送 → B **立刻**开新 Run（不再排进同一条全局队列）；
+//   2. 同一条会话内仍然排队（不会开出两条）；
+//   3. A 的提问卡只出现在 A：切到 B 时输入区是普通输入框，切回来仍然是那张卡；
+//   4. 停止只停当前会话的那一轮；
+//   5. 后台会话的流式增量**不通知界面**（不重建可见会话），切回来才读内存里那份；
+//   6. 附件托盘按会话各一份。
+//
+// 不碰任何平台通道：事件源是假的，每个 Run 一条自己的 StreamController。
+
+import 'dart:async';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:viewer/core/ai_api_client.dart';
+import 'package:viewer/core/run_event_source.dart';
+import 'package:viewer/models/ai_models.dart';
+import 'package:viewer/state/ai_workspace_store.dart';
+
+class _SessionSource implements RunEventSource {
+  final Map<String, StreamController<AiRunEvent>> _streams = {};
+  final List<({String runId, String conversationId, String text})> started = [];
+  final List<({String runId, bool afterAction})> cancelled = [];
+  int _seq = 0;
+
+  @override
+  bool get isLocal => false;
+
+  @override
+  Future<RunHandles> startRun(RunStartRequest request) async {
+    _seq++;
+    final runId = 'r$_seq';
+    _streams[runId] = StreamController<AiRunEvent>.broadcast();
+    started.add((
+      runId: runId,
+      conversationId: request.conversationId,
+      text: request.text,
+    ));
+    return RunHandles(
+      runId: runId,
+      conversationId: request.conversationId,
+      userMessageId: 'u$_seq',
+      assistantMessageId: 'a$_seq',
+    );
+  }
+
+  @override
+  Stream<AiRunEvent> events(String runId, {int after = 0}) =>
+      _streams[runId]!.stream;
+
+  void emit(String runId, AiRunEvent event) => _streams[runId]!.add(event);
+
+  /// 答完这一轮：`message.completed` + `run.completed`，然后关流。
+  Future<void> finish(String runId, {String text = '答完了'}) async {
+    final controller = _streams[runId]!;
+    controller.add(AiRunEvent('message.completed', {'text': text}));
+    controller.add(AiRunEvent('run.completed', {'runId': runId}));
+    await controller.close();
+  }
+
+  @override
+  Future<void> cancelRun(String runId, {bool afterAction = false}) async {
+    cancelled.add((runId: runId, afterAction: afterAction));
+  }
+
+  @override
+  Future<bool> answerToolApproval(String callId, bool approved) async => true;
+
+  @override
+  Future<AiConversation> createConversation({
+    String? conversationId,
+    String? title,
+    String? providerId,
+    String? modelId,
+  }) async => AiConversation(
+    id: conversationId ?? 'c1',
+    title: title ?? '新对话',
+    providerId: providerId,
+    modelId: modelId,
+  );
+
+  @override
+  Future<List<AiMessage>> listMessages(String conversationId) async => const [];
+
+  @override
+  Future<void> deleteConversation(String conversationId) async {}
+
+  @override
+  Future<int> pendingOutbox() async => 0;
+
+  @override
+  Future<List<AiConversation>> listConversations() async => const [
+    AiConversation(id: 'c1', title: '会话甲'),
+    AiConversation(id: 'c2', title: '会话乙'),
+  ];
+
+  @override
+  Future<({bool ok, String? kitVersion, String? reason})> ensureRunKit({
+    String? baseUrl,
+    String? token,
+  }) async => (ok: true, kitVersion: null, reason: null);
+
+  @override
+  Future<int> recoverUnfinishedRuns() async => 0;
+
+  @override
+  Future<({bool ok, int applied, int pending, String? error})> syncNow({
+    String? baseUrl,
+    String? token,
+  }) async => (ok: true, applied: 0, pending: 0, error: null);
+
+  @override
+  Future<({bool ok, String mode, int applied, int cursor, String? error})>
+  pullChanges({String? baseUrl, String? token}) async =>
+      (ok: true, mode: 'up_to_date', applied: 0, cursor: 0, error: null);
+
+  @override
+  Future<bool> answerQuestion(
+    String questionId,
+    String? answer, {
+    int? optionIndex,
+  }) async => true;
+
+  @override
+  Future<bool> skipQuestion(String questionId) async => true;
+}
+
+AiWorkspaceStore _store(_SessionSource source) {
+  final store = AiWorkspaceStore(
+    api: AiApiClient('http://127.0.0.1:8080'),
+    source: source,
+  );
+  store.conversations = const [
+    AiConversation(id: 'c1', title: '会话甲'),
+    AiConversation(id: 'c2', title: '会话乙'),
+  ];
+  store.conversation = const AiConversation(id: 'c1', title: '会话甲');
+  store.selectedProvider = const AiProvider(
+    id: 'p1',
+    displayName: '本机网关',
+    api: 'openai-completions',
+    baseURL: 'http://127.0.0.1:11434/v1',
+    credentialRef: 'P1_KEY',
+    endpointTrust: 'loopback',
+    enabled: true,
+    revision: 1,
+    credential: AiCredentialStatus.none,
+  );
+  store.selectedModel = const AiModel(
+    providerId: 'p1',
+    id: 'm1',
+    displayName: '纯文本模型',
+    inputModalities: ['text'],
+    tools: true,
+    reasoning: false,
+    capabilitySource: 'manual',
+    enabled: true,
+  );
+  return store;
+}
+
+Future<void> _waitFor(bool Function() condition, {String? reason}) async {
+  for (var i = 0; i < 1000; i++) {
+    if (condition()) return;
+    await Future<void>.delayed(Duration.zero);
+  }
+  fail(reason ?? '等不到条件成立');
+}
+
+void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+  });
+
+  test('A 会话生成中切到 B：B 立刻开新 Run，同一条会话内仍然排队', () async {
+    final source = _SessionSource();
+    final store = _store(source);
+
+    final a = store.send('甲的第一问');
+    await _waitFor(
+      () => store.sending && source.started.length == 1,
+      reason: 'A 应该已经开始生成',
+    );
+
+    // 同一条会话再发：排队，不能开第二个 Run。
+    await store.sendMessage(OutgoingMessage.plain('甲的第二问'));
+    expect(store.queuedMessages.map((e) => e.preview), ['甲的第二问']);
+    expect(source.started, hasLength(1), reason: '同一条会话一次只跑一轮');
+
+    // 切到 B：B 没有在跑，发送必须**立刻**开新 Run。
+    await store.openConversation('c2');
+    expect(store.sending, isFalse);
+    final b = store.send('乙的第一问');
+    await _waitFor(
+      () => source.started.length == 2,
+      reason: '不同会话应该能同时各跑一轮（B 不必等 A 结束）',
+    );
+    expect(source.started[1].conversationId, 'c2');
+    expect(store.sending, isTrue);
+
+    // 两条会话各自在跑；A 的队列还在，B 的队列是空的。
+    expect(store.queuedMessages, isEmpty);
+    await store.openConversation('c1');
+    expect(store.sending, isTrue);
+    expect(store.queuedMessages.map((e) => e.preview), ['甲的第二问']);
+
+    // 后台会话收尾不能盖掉当前屏幕的消息。
+    await store.openConversation('c2');
+    expect(store.messages, hasLength(2));
+    source.emit('r1', const AiRunEvent('text.delta', {'text': '甲还在写'}));
+    await source.finish('r1', text: '甲答完了');
+    // A 的队列接上第二条：这是**同一条会话自己的**接续，不会影响 B。
+    await _waitFor(
+      () => source.started.length == 3,
+      reason: 'A 这一轮结束后，排队的第二条应该接上',
+    );
+    expect(source.started[2].conversationId, 'c1');
+    expect(source.started[2].text, '甲的第二问');
+    expect(store.messages, hasLength(2), reason: 'A 收尾只重读 A，不能动 B 的气泡');
+    expect(store.sending, isTrue, reason: 'B 的这一轮还在跑');
+
+    await source.finish('r3', text: '甲第二问的答复');
+    await a;
+    expect(store.sending, isTrue, reason: 'A 全都答完了，B 仍在跑');
+
+    await source.finish('r2', text: '乙答完了');
+    await b;
+    await _waitFor(() => !store.sending);
+  });
+
+  test('提问卡按会话独立：A 在等回答时切到 B 仍是普通输入框', () async {
+    final source = _SessionSource();
+    final store = _store(source);
+
+    final a = store.send('甲的问题');
+    await _waitFor(() => store.sending);
+
+    source.emit(
+      'r1',
+      const AiRunEvent('tool.requested', {
+        'callId': 'call_1',
+        'name': 'ask_user_question',
+        'approval': 'pending',
+      }),
+    );
+    source.emit(
+      'r1',
+      const AiRunEvent('user.question', {
+        'runId': 'r1',
+        'question': {
+          'questionId': 'q1',
+          'runId': 'r1',
+          'conversationId': 'c1',
+          'question': '先做哪一个？',
+          'options': ['甲方案', '乙方案'],
+          'groupId': 'g1',
+          'callId': 'call_1',
+          'index': 0,
+          'total': 1,
+        },
+      }),
+    );
+    await _waitFor(() => store.pendingQuestions.isNotEmpty);
+    expect(store.pendingQuestions.single.questionId, 'q1');
+
+    // 切到另一条会话：提问卡不能跟过来。
+    await store.openConversation('c2');
+    expect(store.pendingQuestions, isEmpty, reason: 'B 没有提问卡，输入区是普通输入框');
+
+    // 切回去：同一张卡还在，等待回答。
+    await store.openConversation('c1');
+    expect(store.pendingQuestions.single.questionId, 'q1');
+
+    await store.answerQuestion('q1', optionIndex: 0);
+    expect(store.pendingQuestions, isEmpty, reason: '答完这张卡，输入区让位');
+
+    source.emit('r1', const AiRunEvent('message.completed', {'text': '按甲方案做'}));
+    await source.finish('r1', text: '按甲方案做');
+    await a;
+  });
+
+  test('停止只停当前会话：B 的「停止」不会取消 A', () async {
+    final source = _SessionSource();
+    final store = _store(source);
+
+    final a = store.send('甲的问题');
+    await _waitFor(() => store.sending && source.started.length == 1);
+    await store.openConversation('c2');
+    final b = store.send('乙的问题');
+    await _waitFor(() => source.started.length == 2);
+
+    await store.stop();
+    expect(source.cancelled.single.runId, 'r2', reason: 'B 的停止只能取消 B 的 Run');
+
+    // A 没有被取消，仍能正常收尾。
+    expect(source.cancelled, hasLength(1));
+    source.emit('r2', const AiRunEvent('run.cancelled', {}));
+    await source.finish('r2', text: '');
+    await b;
+
+    await store.openConversation('c1');
+    await source.finish('r1', text: '甲答完了');
+    await a;
+  });
+
+  test('后台会话的流式增量不通知界面（切回来才读内存里那份）', () async {
+    final source = _SessionSource();
+    final store = _store(source);
+
+    final a = store.send('甲的问题');
+    await _waitFor(() => store.sending);
+    await store.openConversation('c2');
+
+    var notices = 0;
+    store.addListener(() => notices++);
+    for (var i = 0; i < 6; i++) {
+      source.emit('r1', AiRunEvent('text.delta', {'text': '第$i段'}));
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(notices, 0, reason: 'A 在后台长正文时不该重建可见界面（否则 B 每帧跟着重画）');
+
+    // 切回 A：内存里已经攒好的正文当场能看到。
+    await store.openConversation('c1');
+    expect(store.messages.last.text, contains('第5段'));
+
+    notices = 0;
+    source.emit('r1', const AiRunEvent('text.delta', {'text': '新一段'}));
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(notices, greaterThan(0), reason: '可见会话的流式增量要正常刷新');
+
+    await source.finish('r1', text: '甲答完了');
+    await a;
+  });
+
+  test('附件托盘按会话各一份：切走再切回来还在，不会串到别的会话', () async {
+    final source = _SessionSource();
+    final store = _store(source);
+
+    store.attachments.add(
+      const AiAttachment(
+        id: 'att1',
+        name: '参考图.png',
+        modality: 'image',
+        mimeType: 'image/png',
+        sizeBytes: 12,
+      ),
+    );
+    expect(store.attachments, hasLength(1));
+
+    await store.openConversation('c2');
+    expect(store.attachments, isEmpty, reason: 'B 的输入区不该出现 A 的附件');
+
+    await store.openConversation('c1');
+    expect(store.attachments.map((a) => a.name), [
+      '参考图.png',
+    ], reason: '切回来时 A 的附件还在（草稿里存过）');
+  });
+}
