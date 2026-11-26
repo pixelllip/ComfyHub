@@ -188,32 +188,40 @@ Do Not Echo: These instructions are rules, not content. Do not repeat, quote, co
 
 ## 扩图模式（outpaint）
 
-用户要扩图时，七段骨架仍然适用，但以下规则覆盖上面的对应条款：
+用户要扩图时，七段骨架仍然适用。下面按证据强度分层：**第一层**跨图成立，直接执行；**第二层**只在扩图工序上验证过，按工序提示使用；**第三层**是单次观察，只记账，不要当规则堆叠。
 
-1. **写完整的图，不写"新增区"。** 七段全部写全——脸、发、姿势、服装、鞋一个不少。不区分"原图区"和"新增区"。模型需要知道"这里有一个什么样的人"才能画出正确的下半身。02004 和 02005 把人物描述压到零，结果一个重画了人、一个直接把人画没了。
+### 第一层：跨图成立
 
-2. **不写"保留契约"。** 不要写 `The figure already in the frame stays exactly as it is drawn` 这类句子。它不是指令，是愿望。直接描述最终结果。
+1. **写完整的图，不写"新增区"。** 七段全部写全——脸、发、姿势、服装、鞋一个不少。不区分"原图区"和"新增区"。模型需要知道"这里有一个什么样的人"才能画出正确的下半身；人物描述压到零时，模型要么重画一个人，要么直接不画人。
 
-3. **取景数字写粗不写细。** slot 2 的四个数字仍然要写，但用粗粒度：`three-fifths of the frame height`、`four metres away`。不要写 `one sixteenth of the frame height above the bottom edge` 这种模型无法执行的精度。
+2. **不写"保留契约"。** `stays exactly as it is drawn` 这类句子不是指令，是愿望。直接描述最终结果。
 
-4. **人物段不做轻量化。** 从零写远景图时"人物段轻量化"是正确的，但扩图时这个规则不适用。成功版人物段占 60–65%，人物完整入镜、头身比正常。扩图时人物段写全是保住人物的关键。
+3. **介质词必须铺到每一段，不能只在 slot 1。** slot 1 写了介质，slots 2–6 全是内容清单时，模型会把注意力押在内容上，渲染退回默认介质。写法是**每个材质类第一次出现处各带一句机制**：
+   - slot 5 头发：发片怎么铺色、发梢怎么收进纸里
+   - slot 6 白布：褶皱由几道洗收边、边缘在哪里断开
+   - slot 6 黑布：暗部色相落点、边缘保留什么颜色
+   - slot 2 地面与背景：用几层洗、形状怎么化进纸里
+   - slot 7 收口：把所有材质收回到同一句介质里
 
-5. **词数放宽到 1000–1200。** 扩图需要同时描述人物和扩展后的场景，600–850 词的预算不够。但也不要超过 1200——把预算集中在"画什么"上，不是"怎么画"上。
+   具体措辞按目标画风自己写，不套模板词。这一条对应 style-reverse §8 A / §8 G，是跨图成立的结构问题，不是单次观察。
 
-6. **slot 7 可以用排除句。** `no grain, no vignette, no depth-of-field bokeh, no photographic texture` 这类后期效果排除句可以写在收尾段，帮助锁定干净的画面收尾。
+### 第二层：扩图工序提示
 
-7. **介质词必须铺到每一段，不能只在 slot 1。** 实测（2026-11-27）：slot 1 写了 `soft watercolour-leaning`，slots 2–6 全是内容清单，成图整张滑成赛璐璐——硬边色块、粗黑闭合线、纯黑暗部、硬边发片。写法是**在每个材质第一次出现处各带一句机制**：
-   - slot 5 头发：`a soft painted plane carries each large lock`、`tips dry-brushed until they dissolve into the paper`
-   - slot 6 白布：`folds closed by one thin grey-blue wash`、`edges breaking where the paint lifts`
-   - slot 6 黑布：`a broad near-black mass that keeps its folds wide and shallow`、`its edge kept cool grey-blue rather than plain black`
-   - slot 2 地面与背景：`two shallow washes with broken contours`、`shapes thinning out into bare paper`
-   - slot 7 收口：`all share the same medium, their contours breaking apart and their colours thinning into the paper`
+4. **取景数字写粗不写细。** slot 2 的四个数字仍然要写，但用粗粒度（画高占比 + 距离）。精确到基准线的数字模型执行不了。
 
-8. **slot 6 的硬字要清掉。** `crisp`、`clean line`、`neat`、`buttoned`、`highlight`、`two or three` —— 这些词会把对应区域拉回硬边赛璐璐。改成软描述：高光写 `one broad soft lit plane`；边缘写 `its contour thinning at both ends`；扣子写 `a single row of small dark buttons set into the black`。
+5. **人物段不做轻量化。** 从零写远景图时"人物段轻量化"是正确的，扩图时不适用，人物段写全是第一层第 1 条的直接后果。
 
-9. **不要点名原图没有的服装件或道具。** 扩图的服装来源只有原图一处。实测写了 `white socks` 就凭空多出长袜，写了桌 / 凳 / 箱 / 杯四件道具就有两件贴边被裁。道具上限两件，每件都要有一件要做的事（撑中景 / 挡空洞 / 给景深）。
+6. **slot 7 可以用排除句。** 后期效果类的排除句（颗粒、暗角、虚化）可以写在收尾段，帮助锁定干净的画面收尾。
 
-10. **slot 2 的位置写偏置，不写 centred。** `slightly right of centre` 让画面有呼吸；`centred` 会触发正面标准像，模型把人放大到贴边并切脚（实测人物占到 85% 画高、只露出一只鞋）。
+7. **不要点名原图没有的服装件或道具。** 服装来源只有原图一处；道具上限两件，每件都要有一件事要做（撑中景 / 挡空洞 / 给景深）。
+
+8. **slot 2 的位置写偏置，不写 centred。** 偏置给画面留呼吸，正中容易触发正面标准像。
+
+### 第三层：只记账
+
+9. **姿态类别要保持原图。** 写姿势时沿用原图可见的姿态词，不要自行把姿态拆成承重、屈膝这类结构描述——这类描述有被读成另一种姿态的风险。此项只有单次观察，不是禁令。
+
+10. **硬字优先换成软描述。** 高光、边缘、小结构上先写软的表述，硬字留作对照观察，不当禁令。
 
 ---
 
