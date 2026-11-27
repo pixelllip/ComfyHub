@@ -649,6 +649,12 @@ disable-model-invocation: false
   Krea 2 会话只加载了 `krea-2`，`r2i-prompt` 从头到尾没加载（模型按"有没有参考图"判适用，
   把目录行里"参考图"三个字当成了全部条件），同一类构图错误连犯三轮。`PROMPT_VERSION`
   因此 v81 → v82。
+- **选 Skill 要看"不适用"，并按正文里的"已推翻"口径写**（2026-11-27）：目录行只截 240 / 120 字，
+  而正文上万字、`references/` 里写着"哪几条旧结论已被复验推翻、哪几条只在某道工序上成立"。
+  只读目录行就动笔的模型，会照着旧口径写，也不会去读 `references/`。所以「开工顺序」里写明：
+  ① 同时看"适用于"与"不适用"；② 正文里标了"已推翻"的旧结论一律按新的写；
+  ③ 正文点名 `references/` 的某一份而这次要用到它时，用 `read_skill_file` 读出来。
+  `PROMPT_VERSION` 因此 v86 → v87（同批还改了 `aesthetic-direction` v6、`style-reverse` v10 的目录行）。
 - `load_skill` 的结构化结果带 `dir` 与 `files`（相对路径 + 字节数）；需要读 Skill 自带的
   `references/` 时用 `read_skill_file`，路径被限制在这个 Skill 自己的目录内。
 - 用户说的"不重启应用、新对话生效"就是这样满足的：提示词每次 Run 现渲染。
@@ -767,7 +773,7 @@ SSE 新增事件：`reasoning.delta`、`tool.requested`、`tool.started`、`tool
 1. **附件可发（M3）**：与工具无关，但适配器的 `transports` 仍是空集，图片附件依旧是"正确阻断"。
 2. **第三方 Skill 的 ZIP 导入 + 预览确认**（AIH-043/044）：现在装 skill 靠"拷进投放口"这一条路
    （ZIP 要用户自己解压后拷进去）。
-3. **内置 Anima / H3 Skills 正文**（AIH-041/042）：内置根 `<根>\skills\builtin` 里现在有十一份
+3. **内置 Anima / H3 Skills 正文**（AIH-041/042）：内置根 `<根>\skills\builtin` 里现在有十三份
    （**随项目分发**，只读、不可删）：`img2img-reference`（图生图三步）、`krea-2`（Krea 2 出图
    流程 + 官方提示词写法；成品提示词的正文规则在 `r2i-prompt`，只加载这一份会缺镜头与景层的判据）、
    `comfy-workflow-audit`（工作流审核的判定与修法）、`comfy-workflow-guide`
@@ -789,7 +795,14 @@ SSE 新增事件：`reasoning.delta`、`tool.requested`、`tool.started`、`tool
    `three-view-prompt`（角色 / 角色卡 → 一张三视图提示词：正面、左侧面、背面三份同高同比例、
    同一套服装，左右不对称细节按"她自己的左 / 右"映射；默认按正面写全身、最后一段锁侧面 / 背面，
    关键细节量化、单侧写可见性、叠穿写边线、反漂移贴部件；单次出图做不到 90 度与像素级一致时
-   给分图重绘的退路）；
+   给分图重绘的退路）、
+   `aesthetic-direction`（美学统筹：先定一个记忆点，再用"机位高度 + 距离 + 俯仰、主体位置、
+   主体大小、画框切点"四个数字与三层景定构图，用"介质族 + 分部位画法"定画风，出图后按症状
+   诊断该改哪一句；12 种构图与 12 套画风在 `references/`，与 `r2i-prompt` 七段的接线表也在那里；
+   只交决策单，成品正文交 `r2i-prompt`）、
+   `style-reverse`（画风反推：把参考图里的画风拆成介质、线稿、上色、明暗、色板、光与局部材质
+   逐项取证，再翻译成可复用条款；支持只提取画风、整图反推、保留内容换画风；只产出证据与
+   提示词，不自动出图）；
    用户自己的 16 个（Anima / H3 / Music3 等）仍在投放口里 ——
    **别人的 skill 正文能不能随项目分发要单独确认许可**，所以它们刻意不进 `builtin`。
    `krea-2` 是唯一一份"官方 skill 落地"的样板：正文按 Krea 官方材料适配本机 ComfyUI 路线，

@@ -221,3 +221,153 @@ fn 同名时用户版胜出() {
     assert_eq!(found[0].description, "用户");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 随包扫描的根目录：`<项目根>/skills/builtin`。
+///
+/// `CARGO_MANIFEST_DIR` 就是 `server-rs/`（cargo 编译期给的），**现探**而不是写死盘符。
+fn packaged_builtin_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("skills")
+        .join("builtin")
+}
+
+/// 用户投放口：**临时目录**里放一份空目录，绝不碰本机真实的 `<storage>\ai\skills`
+/// （那里是别的用户的 skill 正文，只读都不该做，更不该断言它的内容）。
+fn empty_user_root(tag: &str) -> PathBuf {
+    let dir = crate::infra::testpaths::scratch(tag)
+        .join("ai")
+        .join("skills");
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// 收尾：`ai/skills` 往上两层才是 `scratch` 目录，用官方收尾（失败也不把用例变红）。
+fn drop_user_root(user: &Path) {
+    if let Some(scratch) = user.parent().and_then(Path::parent) {
+        crate::infra::testpaths::cleanup(scratch);
+    }
+}
+
+/// 随包分发的 Skill **全部**要能过校验。
+///
+/// 为什么要有这条：内置 Skill 是"只读、不可删"的，坏了也不会有人去界面删它 ——
+/// 表现就是 `catalog` 静默把它滤掉、模型永远看不见，而界面上只多出一条带
+/// `validationError` 的卡片。这个仓库里已经踩过一次（2026-11-11 的一份内置 skill
+/// 首行是 `\---`，正文整篇被转义）。所以直接把"每一份都合法"钉成用例。
+#[test]
+fn 随包内置的_skill_全部合法() {
+    let builtin = packaged_builtin_root();
+    assert!(
+        builtin.is_dir(),
+        "找不到随包 Skill 目录：{}",
+        builtin.display()
+    );
+    let scanned = scan_root(&builtin, "builtin");
+    assert!(
+        !scanned.is_empty(),
+        "{} 里一个 skill 都没扫到",
+        builtin.display()
+    );
+    let broken: Vec<String> = scanned
+        .iter()
+        .filter(|(_, parsed)| !parsed.valid)
+        .map(|(name, parsed)| {
+            format!(
+                "{name}：{}",
+                parsed.validation_error.as_deref().unwrap_or("（没有原因）")
+            )
+        })
+        .collect();
+    assert!(
+        broken.is_empty(),
+        "随包 Skill 有不合法的（不会进系统提示）：{broken:?}"
+    );
+}
+
+/// 两个"要成套用"的内置 Skill 必须真的随包、且能被 `read_body` 读到。
+///
+/// 名字合同来自 `skills/builtin/_README.txt`：`r2i-prompt` / `aesthetic-direction` 都写着
+/// "管画风的那份在 `style-reverse`"，任一改名而其余不改时，模型会拿到一句指不到人的
+/// 交叉引用。改名字时这条用例会失败，提醒把引用一起改掉。
+#[test]
+fn 美学统筹与画风反推随包且可加载() {
+    let builtin = packaged_builtin_root();
+    let user = empty_user_root("skills-packaged-aesthetic");
+    for name in ["aesthetic-direction", "style-reverse"] {
+        let found = read_body(&builtin, &user, name).unwrap_or_else(|| panic!("随包缺 {name}"));
+        assert!(found.valid, "{name} 不合法：{:?}", {
+            let scanned = scan_root(&builtin, "builtin");
+            scanned
+                .iter()
+                .find(|(n, _)| n == name)
+                .and_then(|(_, p)| p.validation_error.clone())
+        });
+        assert_eq!(found.source, "builtin");
+        assert!(found.model_invocable, "{name} 要能被模型自己加载");
+        assert!(!found.body.trim().is_empty());
+        // 正文要真的能打开：有 `references/` 的那一份，附件必须跟着随包
+        // （只查"正文里引用了 references/"的那些，不预设每一份都带目录）
+        if found.body.contains("references/") {
+            assert!(
+                !bundle_files(&found).is_empty(),
+                "{name} 正文引用了 references/，但目录没跟着随包"
+            );
+        }
+    }
+    // `aesthetic-direction` 的配方表全在 `references/` 里，缺了它就是一份指不到任何文件的目录
+    let aesthetic =
+        read_body(&builtin, &user, "aesthetic-direction").expect("随包缺 aesthetic-direction");
+    assert!(
+        !bundle_files(&aesthetic).is_empty(),
+        "aesthetic-direction 的 references/ 没跟着随包"
+    );
+    // 进得了系统提示的目录（合法 + 可被模型调用 + 未停用）
+    let names: Vec<String> = catalog(&builtin, &user)
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    assert!(
+        names.iter().any(|n| n == "aesthetic-direction"),
+        "{names:?}"
+    );
+    assert!(names.iter().any(|n| n == "style-reverse"), "{names:?}");
+    drop_user_root(&user);
+}
+
+/// 随包 Skill 的**目录行**必须能在系统提示里待住。
+///
+/// `system_prompt::render` 给每条描述 240 字、`whenToUse` 120 字。超了不是报错，
+/// 而是**静默截断**——描述写到一半被切掉，剩下的半句在提示里永远是丢的。
+/// 这两份的 frontmatter 最容易越写越长（v3 / v9 都是几百字），所以钉一条用例：
+/// 谁再往里堆字，先在这里失败，而不是等到模型认错任务。
+#[test]
+fn 两份美学_skill_的描述不会被系统提示截断() {
+    let builtin = packaged_builtin_root();
+    let user = empty_user_root("skills-packaged-prompt-line");
+    let entries = catalog(&builtin, &user);
+    for name in ["aesthetic-direction", "style-reverse"] {
+        let entry = entries
+            .iter()
+            .find(|s| s.name == name)
+            .unwrap_or_else(|| panic!("catalog 里没有 {name}"));
+        // 上限对齐 `system_prompt::render` 的 240 / 120（多留 1 字余量给判定口径差异）
+        let desc = entry.one_line_for_prompt();
+        assert!(
+            desc.chars().count() <= 240,
+            "{name} 的 description 会进提示词就被截断（{} 字 > 240）",
+            desc.chars().count()
+        );
+        let when = collapse_whitespace(entry.when_to_use.as_deref().unwrap_or(""));
+        assert!(
+            !when.is_empty(),
+            "{name} 没有 whenToUse：模型只读 description 与 whenToUse 两行来挑 skill"
+        );
+        assert!(
+            when.chars().count() <= 120,
+            "{name} 的 whenToUse 会进提示词就被截断（{} 字 > 120）",
+            when.chars().count()
+        );
+    }
+    drop_user_root(&user);
+}

@@ -1413,3 +1413,82 @@ fn search_prompts_按关联产物给媒体_id_与文件名_和用户认知一致
 
     std::fs::remove_dir_all(dir).ok();
 }
+
+/// `load_skill` 读的是**随包**的那一份，`list_skills` 也只报内置。
+///
+/// 为什么去设置环境变量：`skill_roots()` 取的是 `state.project_root()`，而它第一顺位认
+/// `COMFYHUB_PROJECT_ROOT` —— 不设的话，用例会去读**这台机器真实的**投放口
+/// （`<storage>\ai\skills` 里是别人拷进来的 skill 正文），断言就全变成了环境依赖。
+///
+/// 这条用例守的是两个内置 skill 的**可加载性**：`aesthetic-direction`（定构图与画风）
+/// 与 `style-reverse`（从参考图反推画风）。两份都在 `_README.txt` 里点名，且互相交叉引用，
+/// 少任何一份，"管画风的那份在 style-reverse"就成了一句指不到人的话。
+#[test]
+fn 内置的美学两份_能被_load_skill_读到() {
+    use crate::web::routes::AppState;
+
+    let scratch = crate::infra::testpaths::scratch("load-skill-builtin");
+    std::fs::create_dir_all(scratch.join("media")).unwrap();
+    let project =
+        std::fs::canonicalize(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))
+            .expect("项目根要在");
+    // ⚠ 环境变量是进程级的：`set_var` 在 2024 edition 之后是 unsafe。
+    // 这个测试二进制里只有这里读写它，所以串行是安全的；结尾恢复原值，别污染同进程的其它用例。
+    let previous = std::env::var("COMFYHUB_PROJECT_ROOT").ok();
+    unsafe {
+        std::env::set_var("COMFYHUB_PROJECT_ROOT", &project);
+    }
+
+    let state = AppState::new(
+        crate::infra::db::open_memory().unwrap(),
+        ":memory:",
+        scratch.join("media"),
+    );
+    let result = (|| -> Result<(), String> {
+        for name in ["aesthetic-direction", "style-reverse"] {
+            let mut session = ToolSession::default();
+            let out = load_skill(&state, &json!({ "name": name }), &mut session)
+                .map_err(|e| format!("{name} 加载失败：{}", e.message))?;
+            let content = out.content;
+            if !content.starts_with(&format!("<skill_content name=\"{name}\"")) {
+                return Err(format!("{name} 的返回不是 skill_content 包裹：{content}"));
+            }
+            if !content.contains("## ") {
+                return Err(format!(
+                    "{name} 的正文没被读进来：{}",
+                    &content[..content.len().min(200)]
+                ));
+            }
+            if out.payload["source"] != json!("builtin") {
+                return Err(format!(
+                    "{name} 的来源应是 builtin：{:?}",
+                    out.payload["source"]
+                ));
+            }
+            // references/ 要能列出来（`aesthetic-direction` 的配方表全在那里）
+            if name == "aesthetic-direction"
+                && out.payload["files"]
+                    .as_array()
+                    .map(|f| f.is_empty())
+                    .unwrap_or(true)
+            {
+                return Err("aesthetic-direction 列不出 references/ 里的文件".to_string());
+            }
+        }
+        let listed = list_skills(&state).map_err(|e| format!("list_skills 失败：{}", e.message))?;
+        let text = listed.content;
+        for name in ["aesthetic-direction", "style-reverse"] {
+            if !text.contains(name) {
+                return Err(format!("list_skills 里没有 {name}：{text}"));
+            }
+        }
+        Ok(())
+    })();
+
+    match previous {
+        Some(value) => unsafe { std::env::set_var("COMFYHUB_PROJECT_ROOT", value) },
+        None => unsafe { std::env::remove_var("COMFYHUB_PROJECT_ROOT") },
+    }
+    crate::infra::testpaths::cleanup(&scratch);
+    result.unwrap();
+}
