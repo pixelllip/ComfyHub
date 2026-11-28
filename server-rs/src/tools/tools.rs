@@ -1310,12 +1310,39 @@ fn read_skill_file(state: &AppState, arguments: &Value) -> Result<ToolOutcome, T
 }
 
 /// `remember`：写长期记忆（**超限一律报错，不许静默截断** —— AGENTS §10）。
+///
+/// 2026-11-28 加三件事（用户报"AI 把臆想当实测写进长期记忆，只能自己删掉"）：
+///
+/// * `kind`：证据等级。缺省为 `measured`，于是**写不出证据就必须自己声明是推测**；
+/// * `evidence`：`measured` 必填（产物 id / seed / promptId），让条目可复核；
+/// * `supersedes`：推翻旧结论时指回旧条目下标 —— 一次替换，而不是留下两条相反的记忆。
+///
+/// 另外写入前会把"可能相关的旧条目"回给模型，逼它在"覆盖"和"另记一条"之间选。
 fn remember(
     state: &AppState,
     arguments: &Value,
     session: &mut ToolSession,
 ) -> Result<ToolOutcome, ToolFailure> {
     let content = string_arg(arguments, "content")?;
+    let kind_raw = arguments.get("kind").and_then(Value::as_str).unwrap_or("");
+    let kind = crate::ai::memory::MemoryKind::parse(kind_raw).ok_or_else(|| {
+        ToolFailure::new(
+            "INVALID_ARGUMENT",
+            "kind 只能是 measured / hypothesis / preference（不传按 measured 处理，那时必须给 evidence）",
+        )
+    })?;
+    let evidence = arguments
+        .get("evidence")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let supersedes: Vec<i64> = arguments
+        .get("supersedes")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(Value::as_i64).collect())
+        .unwrap_or_default();
+
     let dir = memory_dir(state);
     // 判重命中的"又说了一遍"不算新增：既不占额度、也不该被节流挡住
     if !crate::ai::memory::has_entry(&dir, &content)
@@ -1331,23 +1358,45 @@ fn remember(
         ));
     }
     let before = crate::ai::memory::count_entries(&crate::ai::memory::read(&dir));
+    // 先看"已有的类似条目"：这条是重复、是修订、还是新事，模型得当场回答这个问题
+    let related = crate::ai::memory::related_entries(&dir, &content, 3);
     let today = today(state)?;
     // ⚠ 失败是**结构化**的（`code` + 人话），不要拿人话去 `contains("上限 100")` 反推码 ——
     // 那种猜法在新增一条错误文案时静默失效（猜错档 → 模型/界面拿到指错方向的码）。
-    let (count, max, path) = crate::ai::memory::append(&dir, &content, &today)
-        .map_err(|e| ToolFailure::new(e.code, e.message))?;
+    let (count, max, path) =
+        crate::ai::memory::append_meta(&dir, &content, &today, kind, &evidence, &supersedes)
+            .map_err(|e| ToolFailure::new(e.code, e.message))?;
     if count > before {
         session.memory_writes += 1;
     }
-    let payload = json!({ "entryCount": count, "maxEntries": max, "path": path });
-    Ok(ToolOutcome::new(
-        format!(
-            "已记住（长期记忆现有 {count}/{max} 条，本次回复已记 {} 条）。\
-             用户可以在 AI 工作台右侧栏的「长期记忆」里搜索、修改或删除。",
-            session.memory_writes
-        ),
-        payload,
-    ))
+    let mut text = format!(
+        "已记住（长期记忆现有 {count}/{max} 条，本次回复已记 {} 条）。\
+         用户可以在 AI 工作台右侧栏的「长期记忆」里搜索、修改或删除。",
+        session.memory_writes
+    );
+    if !related.is_empty() && supersedes.is_empty() {
+        text.push_str("\n已有的记忆里，下面几条可能是在说同一件事：\n");
+        for (index, line) in &related {
+            text.push_str(&format!("#{index} {line}\n"));
+        }
+        text.push_str(
+            "如果这条推翻了上面某一条，下一次就别再新增一条 —— 让用户删掉旧的，或者你自己\
+             用 `supersedes` 指回它的编号写成一条替换。两条相反的记忆同时存在，比不记更糟。",
+        );
+    }
+    let payload = json!({
+        "entryCount": count,
+        "maxEntries": max,
+        "path": path,
+        "kind": kind.marker(),
+        "evidence": evidence,
+        "supersedes": supersedes,
+        "related": related
+            .iter()
+            .map(|(index, text)| json!({ "index": index, "text": text }))
+            .collect::<Vec<_>>(),
+    });
+    Ok(ToolOutcome::new(text, payload))
 }
 
 // ---------------------------------------------------------------------------

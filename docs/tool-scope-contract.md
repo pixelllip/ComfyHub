@@ -47,7 +47,7 @@
 | `civitai_search` | 同上 |
 | `list_skills` | skill 目录真源在本地磁盘，两端各有一份 |
 | `load_skill` | 同上（正文从本地读） |
-| `remember` | 长期记忆的**真源在桌面** `memory.md`；手机经 `POST /api/ai/memory/entries` 写它，桌面离线时如实失败（`MEMORY_OFFLINE`） |
+| `remember` | 长期记忆的**真源在桌面** `memory.md`；手机经 `POST /api/ai/memory/entries` 写它，桌面离线时如实失败（`MEMORY_OFFLINE`）。⚠ 2026-11-28 起桌面那条路要求**证据等级**（`kind` / `evidence` / `supersedes`，实测必须带证据）；手机这条走的是"手动添加"语义（`append_user`：不加日期与等级标记），**还没接等级**——手机记下的条目在桌面看来是"无标记的历史条目"，界面里照样能改能删 |
 | `ask_user_question` | 走**本端**事件流（`user.question` / `.answered`），不需要桌面在场 |
 | **`comfy_queue_submit`** | **只有手机有**（`scope = MOBILE`）：它只把"提交意图"排进本机 `_outbox`，**不是提交**（R11）。真正提交由桌面在它自己的审批通过后执行 —— 所以它**不进桌面的 `implemented()`**，但**必须在 run-kit 的手机清单里**：`declaredTo = kit ∩ 本地实现`，不在 kit 里的话手机 harness 实现了也**不会被宣称**，模型永远看不到它（2026-09-27 实测踩到过） |
 | **`save_character_card`** | 手机本地 Run 的「从设定图建卡」用它落卡：正文由本地模型写，写入经桌面 `POST /api/ai/character-cards`（卡片真源在桌面）；桌面离线返回 `CARD_OFFLINE`，同名返回 `CARD_EXISTS` 不覆盖。桌面自己的 `save_character_card` 仍是 `DESKTOP` 那个合并版本 |

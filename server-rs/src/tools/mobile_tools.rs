@@ -105,8 +105,12 @@ pub const MOBILE_TOOLS: &[MobileToolSpec] = &[
     },
     MobileToolSpec {
         name: "remember",
-        description: r#"把一条**长期有效**的信息写进长期记忆（用户偏好、固定约定、称呼、常用参数等），以后每次对话都会带上它。只记用户明确说过、且跨对话仍然成立的事；一次只写一条。写进去的每条会自动带上 `[日期]` 前缀；**一次回复最多新增 4 条**，总条数上限 100 条（满了要请用户去界面里清理，不能自己删别人的条目）。**不要**记录本次任务的临时状态、文件内容、以及任何密钥 / 口令 / 隐私凭据。"#,
-        input_schema: r#"{"type":"object","properties":{"content":{"type":"string","description":"一条记忆，直接写事实，例如：用户偏好 4:3 画幅，出图统一用 Aesthetic 模型"}},"required":["content"],"additionalProperties":false}"#,
+        description: r#"把一条**长期有效**的信息写进长期记忆（用户偏好、固定约定、称呼、常用参数、跑通过的做法），以后每次对话都会带上它。只记跨对话仍然成立的事；一次只写一条。写进去的每条会自动带上 `[日期] [等级]` 前缀；**一次回复最多新增 4 条**，总条数上限 100 条（满了要请用户去界面里清理，不能自己删别人的条目）。
+**必须交代证据等级**：`kind="measured"` 是你**真的跑过、有产物可查**的实测结论，这时 `evidence` 必填（产物 id / seed / promptId）；只是从现象推出来的解释、或只试过一次，就写 `kind="hypothesis"` 并把"什么情况会推翻它"写进正文；用户明确说过的偏好写 `kind="preference"`。
+**不许把推论写成实测**：没有对照实验就不要用"压不住 / 不可能 / 只能"这类全称结论。
+**推翻旧结论时不要新增**：写入前工具会回给你可能相关的旧条目，用 `supersedes` 指回它的编号替换它，别留下两条相反的记忆。
+**不要**记录本次任务的临时状态、文件内容、以及任何密钥 / 口令 / 隐私凭据。"#,
+        input_schema: r##"{"type":"object","properties":{"content":{"type":"string","description":"一条记忆，直接写发生了什么，例如：krea2 上写「地砖从底边铺到鞋底」会出俯视；全身图要把人物段压到与场景段相当"},"kind":{"type":"string","enum":["measured","hypothesis","preference"],"description":"证据等级。measured=有产物可查的实测（必须给 evidence）；hypothesis=推断或单次观察（可被推翻）；preference=用户明确说过的偏好。不传按 measured 处理"},"evidence":{"type":"string","description":"measured 必填：产物 id / seed / promptId / 出图日期，例如 \"#2042, seed 20261205\"。没有就别写 measured"},"supersedes":{"type":"array","items":{"type":"integer"},"description":"可选：要替换掉的旧记忆编号（工具返回的 #N），用于「新实测推翻了旧结论」"}},"required":["content"],"additionalProperties":false}"##,
         scope: "BOTH",
         access: "ALLOW",
         mutating: true,

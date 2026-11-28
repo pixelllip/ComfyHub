@@ -26,6 +26,47 @@ use std::path::Path;
 
 use serde::Serialize;
 
+/// 一条记忆的**证据等级**（2026-11-28 加）。
+///
+/// 为什么加：用户发现 AI 会把"由现象推出来的解释"写成"实测结论"进长期记忆
+/// （真库实测：79 条 `remember` 调用里 35 条后来被用户删掉或改写，占 44%）。
+/// 典型样本是 2026-11-25 那条"该 LoRA 先验锁死构图、提示词层面压不住"——
+/// 那是从连续失败推出来的因果，两天后被一句"减少人物描写"推翻。
+///
+/// 所以每条记忆自带等级，界面与提示词都能看见，**推测可以被后续实测推翻**，
+/// 而不是和实测混在一起、让下一个人（或下一次的自己）当成硬规则用。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryKind {
+    /// 有可复核指针（产物 id / seed / promptId）的实测结论。
+    Measured,
+    /// 由现象推出来的解释，或只试过一次的观察；可以被后来的实测推翻。
+    Hypothesis,
+    /// 用户明确说过的偏好 / 约定。
+    Preference,
+}
+
+impl MemoryKind {
+    /// 解析工具参数。**空 = `Measured`**：默认要求证据，写不出证据的就必须自己声明是推测
+    /// （这道闸是"防臆想"的关键，别把它改成默认 `Hypothesis` —— 那等于取消约束）。
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "measured" | "实测" => Some(Self::Measured),
+            "hypothesis" | "推测" | "推断" => Some(Self::Hypothesis),
+            "preference" | "偏好" | "pref" => Some(Self::Preference),
+            _ => None,
+        }
+    }
+
+    /// 落在条目里的标记（中文，界面里直接可读）。
+    pub fn marker(self) -> &'static str {
+        match self {
+            Self::Measured => "实测",
+            Self::Hypothesis => "推测",
+            Self::Preference => "偏好",
+        }
+    }
+}
+
 /// 文件真名（与 Kotlin `MemoryStore.FILE_NAME` 同值）。
 pub const FILE_NAME: &str = "memory.md";
 
@@ -243,7 +284,31 @@ pub fn take_utf16(text: &str, limit: usize) -> String {
 //  写侧（`remember` 工具，P4 第 31 步）
 // ---------------------------------------------------------------------------
 
-/// 一行的**正文**：去掉 `- ` 与 `[日期] ` 前缀（Kotlin `MemoryStore.bodyOf`）。
+/// 一条记忆的**证据等级标记**（`[实测]` / `[推测]` / `[偏好]`）。
+///
+/// 判重与"正文是什么"都要先剥掉它 —— 否则同一件事换个等级再记一次会被当成新条目，
+/// 而它本来就是同一条（2026-11-28 加等级标记时同步处理）。
+fn strip_kind_marker(text: &str) -> &str {
+    for marker in ["[实测]", "[推测]", "[偏好]"] {
+        if let Some(rest) = text.strip_prefix(marker) {
+            return rest.trim_start();
+        }
+    }
+    text
+}
+
+/// 去掉尾部的 `[证据: …]`（`body_of` 用；证据不是正文）。
+fn strip_evidence(text: &str) -> &str {
+    if !text.trim_end().ends_with(']') {
+        return text;
+    }
+    match text.rfind("[证据:") {
+        Some(at) => text[..at].trim_end(),
+        None => text,
+    }
+}
+
+/// 一行的**正文**：去掉 `- `、`[日期] `、`[等级]` 与 `[证据: …]`（Kotlin `MemoryStore.bodyOf`）。
 ///
 /// 判重就靠它 —— 否则"同一件事今天记一次、明天又记一次"会堆成两行（日期不同，按字面比就不相等）。
 pub fn body_of(line: &str) -> String {
@@ -252,18 +317,24 @@ pub fn body_of(line: &str) -> String {
         text = rest.trim_start().to_string();
     }
     // `[YYYY-MM-DD] ` 前缀
-    let head: Vec<char> = text.chars().take(11).collect();
-    if head.len() == 11 && head[0] == '[' && head[10] == ']' {
+    //
+    // ⚠ 长度是 **12**（`[` + 10 位日期 + `]`），不是 11。2026-11-28 之前这里按 11 取、
+    // 又要求 `head[10] == ']'`，两个条件对真实日期永远不可能同时成立 —— 于是日期从来没被
+    // 剥掉，判重拿"带日期的行"去比"不带日期的正文"，**跨天重复永远判不出来**。
+    // 这是长期记忆越记越重复的来源之一，别改回去。
+    let head: Vec<char> = text.chars().take(12).collect();
+    if head.len() == 12 && head[0] == '[' && head[11] == ']' {
         let digits = |from: usize, to: usize| head[from..to].iter().all(|c| c.is_ascii_digit());
         if digits(1, 5) && head[5] == '-' && digits(6, 8) && head[8] == '-' && digits(9, 11) {
             text = text
                 .chars()
-                .skip(11)
+                .skip(12)
                 .collect::<String>()
                 .trim_start()
                 .to_string();
         }
     }
+    let text = strip_evidence(strip_kind_marker(text.trim()));
     text.trim().to_string()
 }
 
@@ -284,22 +355,52 @@ pub fn has_entry(dir: &Path, entry: &str) -> bool {
 /// 而 SQLite 本来就在手边、`localtime` 修饰符就是干这个的。
 /// 拿不到日期时**不写**（宁可报错，也不要写一条日期是 1970 年的记忆）。
 ///
+/// `remember` 的写入路径：带**证据等级 + 证据指针**，可选**覆盖旧条目**。
+///
 /// 返回值里那三个数是 `remember` 工具回给模型的结构化结果（条数 / 上限 / 文件路径）。
-pub fn append(dir: &Path, entry: &str, today: &str) -> Result<(i64, i64, String), MemoryFailure> {
-    let dto = push(dir, entry, Some(today))?;
+///
+/// # 为什么要有 `evidence` 与 `supersedes`
+///
+/// 用户 2026-11-28 报的问题不是"记错了"，而是"AI 把臆想当成实测记下来，只能自己删掉"。
+/// 真库里 79 条 `remember` 有 35 条被删改（44%）。光在提示词里写"要诚实"没用 ——
+/// 所以：
+///
+/// * **`Measured` 必须带证据**（产物 id / seed / promptId / 日期），写不出证据的就必须
+///   自己声明 `Hypothesis`：这一步把"我没有依据"从口号变成一次显式的选择；
+/// * **`hypothesis` 可以覆盖**：后来的实测推翻了旧解释时，用 [`MemoryKind`] 的新条目
+///   配 `supersedes` 指回旧条目，**替换**它，而不是留下两条相反的记忆。
+pub fn append_meta(
+    dir: &Path,
+    entry: &str,
+    today: &str,
+    kind: MemoryKind,
+    evidence: &str,
+    supersedes: &[i64],
+) -> Result<(i64, i64, String), MemoryFailure> {
+    let dto = push(dir, entry, Some(today), kind, evidence, supersedes)?;
     Ok((dto.entry_count, MAX_ENTRIES, dto.path))
 }
 
-/// 界面的「+ 添加一条」：**不加日期前缀**（手动输入的内容不应被改写）。
+/// 界面的「+ 添加一条」：**不加日期前缀、不加等级标记**（手动输入的内容不应被改写）。
 pub fn append_user(dir: &Path, entry: &str) -> Result<MemoryDto, MemoryFailure> {
-    push(dir, entry, None)
+    push(dir, entry, None, MemoryKind::Preference, "", &[])
 }
 
 /// 追加的**唯一实现**（AI 的 `remember` 与界面的「+ 添加一条」共用同一套判据）。
 ///
-/// `today`：`Some(日期)` = 给正文加 `[日期] ` 前缀（**只有 AI 那条路**）；
+/// `today`：`Some(日期)` = 给正文加 `[日期] [等级]` 前缀（**只有 AI 那条路**）；
 /// `None` = 手动输入，原文照存。`Some("")` = 无法获取本机日期 → 报错不写入。
-fn push(dir: &Path, entry: &str, today: Option<&str>) -> Result<MemoryDto, MemoryFailure> {
+///
+/// `supersedes` 是**旧条目的下标**（0 起，与 [`entries`] 同序）：命中就先删掉它们再追加，
+/// 于是"推翻一条旧结论"是一次替换，不是一个新增。
+fn push(
+    dir: &Path,
+    entry: &str,
+    today: Option<&str>,
+    kind: MemoryKind,
+    evidence: &str,
+    supersedes: &[i64],
+) -> Result<MemoryDto, MemoryFailure> {
     let line = entry
         .replace("\r\n", "\n")
         .replace('\n', " ")
@@ -309,16 +410,33 @@ fn push(dir: &Path, entry: &str, today: Option<&str>) -> Result<MemoryDto, Memor
     if body.is_empty() {
         return Err(MemoryFailure::new("INVALID_ARGUMENT", "记的内容不能为空"));
     }
-    let stamped = match today {
+    let evidence = evidence.replace('\n', " ").trim().to_string();
+    let mut stamped = match today {
         Some(date) if date.trim().is_empty() => {
             return Err(MemoryFailure::new(
                 "MEMORY_WRITE_FAILED",
                 "拿不到本机日期，这次不写长期记忆（避免写进一条日期错误的条目）",
             ))
         }
-        Some(date) => format!("[{}] {}", date.trim(), body),
+        // 先查日期再查证据：拿不到日期时那句"不写"是更根本的原因，
+        // 此时报"缺证据"会把模型引到错的方向上去。
+        Some(date) if kind == MemoryKind::Measured && evidence.is_empty() => {
+            return Err(MemoryFailure::new(
+                "MEMORY_NEEDS_EVIDENCE",
+                format!(
+                    "「{date}」这条声明是**实测**，但没有给 evidence。实测必须能复核：把产物 id / \
+                     seed / promptId / 出图的日期填进 evidence（例如 \"#2042, seed 20261205\"）。\
+                     如果没有可查的证据、或者只是从现象推出来的解释，就把 kind 改成 \"hypothesis\" \
+                      —— 推测是可以记的，但不能冒充实测。"
+                ),
+            ))
+        }
+        Some(date) => format!("[{}] [{}] {}", date.trim(), kind.marker(), body),
         None => body.clone(),
     };
+    if today.is_some() && !evidence.is_empty() {
+        stamped = format!("{stamped} [证据: {evidence}]");
+    }
     let stamped_len = stamped.encode_utf16().count();
     if stamped_len > MAX_ENTRY_CHARS {
         return Err(MemoryFailure::new(
@@ -331,7 +449,27 @@ fn push(dir: &Path, entry: &str, today: Option<&str>) -> Result<MemoryDto, Memor
     if has_entry(dir, &body) {
         return Ok(dto(dir, &current, None));
     }
-    let count = count_entries(&current);
+
+    // 覆盖：先把要顶掉的旧条目摘出去（下标越界的忽略，与界面的批量删除同口径）
+    //
+    // ⚠ 语义是 **1 起**：工具回给模型的是 `#N`（`recall_memory` 与 `related_entries` 都按
+    // 界面列表的编号报），所以这里减 1 再比。两边不统一会让模型"顶错一条"。
+    let mut kept = entries(dir);
+    if !supersedes.is_empty() {
+        let wanted: std::collections::BTreeSet<i64> = supersedes
+            .iter()
+            .filter(|index| **index >= 1)
+            .map(|index| index - 1)
+            .collect();
+        kept = kept
+            .into_iter()
+            .enumerate()
+            .filter(|(index, _)| !wanted.contains(&(*index as i64)))
+            .map(|(_, line)| line)
+            .collect();
+    }
+    let kept_text = kept.join("\n");
+    let count = count_entries(&kept_text);
     if count >= MAX_ENTRIES {
         return Err(MemoryFailure::new(
             "MEMORY_FULL",
@@ -342,10 +480,10 @@ fn push(dir: &Path, entry: &str, today: Option<&str>) -> Result<MemoryDto, Memor
         ));
     }
     let bullet = format!("- {stamped}");
-    let next = if current.is_empty() {
+    let next = if kept_text.is_empty() {
         bullet
     } else {
-        format!("{current}\n{bullet}")
+        format!("{kept_text}\n{bullet}")
     };
     if next.encode_utf16().count() > MAX_CHARS {
         return Err(MemoryFailure::new(
@@ -355,6 +493,105 @@ fn push(dir: &Path, entry: &str, today: Option<&str>) -> Result<MemoryDto, Memor
     }
     persist(dir, &next)?;
     Ok(dto(dir, &next, None))
+}
+
+// ---------------------------------------------------------------------------
+//  写入前的"撞车"检查（2026-11-28）
+// ---------------------------------------------------------------------------
+
+/// 正文里可比的**指纹**：拉丁词（≥4 字符，按 `_` / `-` 再拆一次）+ 汉字三元组。
+///
+/// 为什么不用分词：中文没有词边界，而这条判据只需要"像不像同一件事"。
+/// 拉丁词负责工作流 / LoRA / 画风卡的名字（`krea2`、`tanihara`、`2.5d`），
+/// 汉字三元组负责中文主题词（"水墨"这类两字词会被相邻三元组带出来）。
+fn fingerprint(text: &str) -> (std::collections::BTreeSet<String>, std::collections::BTreeSet<String>) {
+    use std::collections::BTreeSet;
+
+    fn is_cjk(ch: char) -> bool {
+        ('\u{4E00}'..='\u{9FFF}').contains(&ch)
+    }
+
+    let mut latin: BTreeSet<String> = BTreeSet::new();
+    let mut cjk: BTreeSet<String> = BTreeSet::new();
+    let mut word = String::new();
+    let mut run: Vec<char> = Vec::new();
+
+    fn flush_word(word: &mut String, latin: &mut std::collections::BTreeSet<String>) {
+        if word.is_empty() {
+            return;
+        }
+        // 纯数字（seed、年份）不比：它们在很多条里都会出现，比出来全是噪音
+        if word.len() >= 4 && word.chars().any(|c| c.is_ascii_alphabetic()) {
+            latin.insert(word.clone());
+            for part in word.split(['_', '-']) {
+                if part.len() >= 4 && part.chars().any(|c| c.is_ascii_alphabetic()) {
+                    latin.insert(part.to_string());
+                }
+            }
+        }
+        word.clear();
+    }
+
+    fn flush_run(run: &mut Vec<char>, cjk: &mut std::collections::BTreeSet<String>) {
+        for window in run.windows(3) {
+            cjk.insert(window.iter().collect());
+        }
+        run.clear();
+    }
+
+    for ch in text.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+            flush_run(&mut run, &mut cjk);
+            word.push(ch.to_ascii_lowercase());
+        } else if is_cjk(ch) {
+            flush_word(&mut word, &mut latin);
+            run.push(ch);
+        } else {
+            flush_word(&mut word, &mut latin);
+            flush_run(&mut run, &mut cjk);
+        }
+    }
+    flush_word(&mut word, &mut latin);
+    flush_run(&mut run, &mut cjk);
+    (latin, cjk)
+}
+
+/// 已有的记忆里，哪些和这条**看起来在说同一件事**（返回 `(第几条, 正文)`，新的在前）。
+///
+/// 用途只有一件：让模型在写之前看见"你已经记过类似的"，从而选择**覆盖**而不是堆叠。
+/// 它不是判重（判重是 [`has_entry`] 的逐字比对），也不拦截写入。
+pub fn related_entries(dir: &Path, content: &str, limit: usize) -> Vec<(usize, String)> {
+    let body = body_of(content);
+    if body.is_empty() || limit == 0 {
+        return Vec::new();
+    }
+    let (latin, cjk) = fingerprint(&body);
+    if latin.is_empty() && cjk.is_empty() {
+        return Vec::new();
+    }
+    let all = entries(dir);
+    let mut hits: Vec<(usize, usize, String)> = Vec::new();
+    for (index, line) in all.iter().enumerate() {
+        let other = body_of(line);
+        if other.is_empty() || other.eq_ignore_ascii_case(&body) {
+            continue;
+        }
+        let (other_latin, other_cjk) = fingerprint(&other);
+        let shared_latin = latin.intersection(&other_latin).count();
+        let shared_cjk = cjk.intersection(&other_cjk).count();
+        // 一个共同的工作流 / LoRA 名就够可疑（3 分）；
+        // 纯中文要三个共同三元组，否则"用户偏好""画面人物"这类泛词就会天天误报。
+        let score = shared_latin * 3 + shared_cjk;
+        if score >= 3 {
+            hits.push((score, index + 1, other));
+        }
+    }
+    // 分高的在前；同分取更新的（下标大的）
+    hits.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+    hits.into_iter()
+        .take(limit)
+        .map(|(_, index, text)| (index, text))
+        .collect()
 }
 
 /// 整篇替换（界面上的「保存」走这里）。

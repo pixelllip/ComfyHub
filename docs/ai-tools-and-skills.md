@@ -39,7 +39,7 @@ DSH 暴露给模型的东西分五类。对照结论（`docs/archive/dsh-tool-la
 | `register_skill` | skill | allow | **AI 说一声就把 Skill 写到本机**（用户核心诉求） |
 | `delete_skill` | skill | **ask** | 不可逆，默认要用户点批准 |
 | `diagnose_provider` | provider | allow | **只读诊断一个 Provider**（2026-11-11）：收集配置事实、凭据是否已配置（不显示值）、模型目录是否为空、模型列表探测的稳定错误码与脱敏原文，以及已配置的请求头 / 查询参数名称（不显示值）。**不写库、不改配置、不生成厂商预设**；解释与可选的修改建议交给当前可用的模型，结合 `web_search` / `web_fetch` 查公开文档后给出。会明确说明"连接测试通过不代表对话可用"。 |
-| `remember` | memory | allow | 把一条跨对话成立的事实写进长期记忆（M6）；写的是应用自己的 `memory.md`，不是用户文件系统 |
+| `remember` | memory | allow | 把一条跨对话成立的事实写进长期记忆（M6）；写的是应用自己的 `memory.md`，不是用户文件系统。**每条要交代证据等级**（2026-11-28）：`kind=measured`（缺省）必须给 `evidence`（产物 id / seed / promptId），推断或单次观察写 `kind=hypothesis` 并说明什么情况会推翻它，用户偏好写 `kind=preference`；条目落盘形如 `- [日期] [实测] 正文 [证据: …]`。推翻旧结论用 `supersedes`（1 起，与 `#N` 同号）替换旧条目，不要堆出两条相反的记忆 |
 | `recall_memory` | memory | allow | **按需查长期记忆全文**（2026-11-14）：系统提示只注入最新 8000 字符，更早的条目在这里查 —— 给 `query` 按关键词检索（多词取交集），不给就按 `offset` 从最新往回翻；每条带 `#N`（与界面列表行序一致）。只读，出厂 allow |
 | `list_dir` | files | allow | 列目录（默认 ComfyUI 目录，深度 ≤2） |
 | `read_file` | files | allow | 读文本，单次上限 2MB（2026-09-19 由 256KB 上调）；没读完会给出 `nextOffset`，按 `offset=` 接着读 |

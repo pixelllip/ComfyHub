@@ -266,8 +266,173 @@ fn 三类超限的稳定码各不相同() {
     assert!(e.message.contains("上限 100 条"), "{}", e.message);
 
     // AI 那条路：拿不到本机日期就不写（宁可报错，也不要写一条 1970 年的记忆）
-    let e = append(&dir, "x", "  ").unwrap_err();
+    let e = append_meta(&dir, "x", "  ", MemoryKind::Measured, "#2042", &[]).unwrap_err();
     assert_eq!(e.code, "MEMORY_WRITE_FAILED");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 2026-11-28：**"实测"必须有证据**，写不出证据就必须自己声明是推测。
+///
+/// 这条闸是防"AI 把臆想当实测记下来"的第一道：真库里 79 条 remember 有 35 条
+/// 被用户删改，典型样本是从失败推断因果、两天后被推翻的那种。
+#[test]
+fn 实测必须带证据_推测不需要() {
+    let dir = crate::infra::testpaths::scratch("memory-evidence");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // 声明实测却没给证据 → 专门一个码（不是 INVALID_ARGUMENT：处置办法是改 kind 或补证据）
+    let e = append_meta(&dir, "krea2 上全景压不住", "2026-11-28", MemoryKind::Measured, "", &[])
+        .unwrap_err();
+    assert_eq!(e.code, "MEMORY_NEEDS_EVIDENCE");
+    assert!(e.message.contains("hypothesis"), "{}", e.message);
+
+    // 同样的内容声明成推测就写得进去，且条目带 `[推测]` 标记
+    append_meta(&dir, "krea2 上全景压不住", "2026-11-28", MemoryKind::Hypothesis, "", &[])
+        .unwrap();
+    let text = read(&dir);
+    assert!(text.contains("[推测]"), "{text}");
+
+    // 实测 + 证据：标记与证据都落进同一条
+    append_meta(
+        &dir,
+        "人物段从 395 词压到 200 词后全身成立",
+        "2026-11-28",
+        MemoryKind::Measured,
+        "#2074, seed 20261205",
+        &[],
+    )
+    .unwrap();
+    let text = read(&dir);
+    assert!(text.contains("[实测]"), "{text}");
+    assert!(text.contains("[证据: #2074, seed 20261205]"), "{text}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 日期前缀必须真的被剥掉 —— 2026-11-28 修掉的那个静默 bug 的回归防线。
+///
+/// 旧实现按 11 个字符判断（`[2026-11-28]` 其实是 12 个），条件永远不成立，
+/// 于是判重拿"带日期的行"比"不带日期的正文"，**跨天重复永远判不出来**。
+/// 这里连"同一天两条不同内容会各留一条"一起钉住，免得修成"什么都算重复"。
+#[test]
+fn 日期前缀被剥掉_跨天同内容判重成立() {
+    assert_eq!(body_of("- [2026-11-28] 用户偏好 2:3 竖幅"), "用户偏好 2:3 竖幅");
+    assert_eq!(
+        body_of("- [2026-11-28] [实测] 全身靠减人物段 [证据: #2074]"),
+        "全身靠减人物段"
+    );
+    // 不是日期形状的头部原样保留（别把 `[STYLE SPEC]` 这种开头也当日期剥了）
+    assert_eq!(body_of("- [STYLE SPEC] 画风卡"), "[STYLE SPEC] 画风卡");
+
+    let dir = crate::infra::testpaths::scratch("memory-date-dedupe");
+    let _ = std::fs::remove_dir_all(&dir);
+    append_meta(&dir, "krea2 上地砖铺到鞋底会出俯视", "2026-11-20", MemoryKind::Measured, "#1699", &[])
+        .unwrap();
+    // 隔天再说一遍同一件事：判重命中，不新增
+    let (count, _, _) = append_meta(
+        &dir,
+        "krea2 上地砖铺到鞋底会出俯视",
+        "2026-11-28",
+        MemoryKind::Measured,
+        "#1699",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(count, 1);
+    // 但换一件真不一样的事就得留两条
+    append_meta(&dir, "krea2 上人物段堆细节会截成半身", "2026-11-28", MemoryKind::Measured, "#2074", &[])
+        .unwrap();
+    assert_eq!(count_entries(&read(&dir)), 2);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 等级标记与证据**不进正文**：否则同一件事换个等级再记一次会被当成新条目。
+#[test]
+fn 等级标记不参与判重() {
+    let dir = crate::infra::testpaths::scratch("memory-marker-dedupe");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    append_meta(&dir, "用户偏好 2:3 竖幅", "2026-11-28", MemoryKind::Preference, "", &[]).unwrap();
+    // 同一句、换等级再记：判重命中，不新增
+    let (count, _, _) =
+        append_meta(&dir, "用户偏好 2:3 竖幅", "2026-11-29", MemoryKind::Measured, "#1", &[]).unwrap();
+    assert_eq!(count, 1);
+    assert_eq!(body_of(&entries(&dir)[0]), "用户偏好 2:3 竖幅");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 推翻旧结论是**替换**，不是新增：否则库里会留下两条相反的记忆。
+#[test]
+fn supersedes_替换旧条目而不是堆叠() {
+    let dir = crate::infra::testpaths::scratch("memory-supersede");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    append_meta(&dir, "这套 LoRA 先验锁死构图，提示词压不住", "2026-11-25", MemoryKind::Hypothesis, "", &[])
+        .unwrap();
+    append_meta(&dir, "用户偏好 4:3 画幅", "2026-11-25", MemoryKind::Preference, "", &[]).unwrap();
+
+    let (count, _, _) = append_meta(
+        &dir,
+        "画面占比由人物段词数决定，取景数字只给方向",
+        "2026-11-28",
+        MemoryKind::Measured,
+        "#2074",
+        &[1], // 顶掉第 1 条（旧的"压不住"）
+    )
+    .unwrap();
+    assert_eq!(count, 2, "替换之后条数不该变多");
+    // supersedes 的编号是 **1 起**（与工具回给模型的 #N 一致）
+    let text = read(&dir);
+    assert!(!text.contains("压不住"), "{text}");
+    assert!(text.contains("用户偏好 4:3 画幅"), "{text}");
+    assert!(text.contains("画面占比由人物段词数决定"), "{text}");
+
+    // 下标越界只忽略，不影响这次写入
+    append_meta(&dir, "再记一条", "2026-11-28", MemoryKind::Preference, "", &[99]).unwrap();
+    assert_eq!(count_entries(&read(&dir)), 3);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 写入前的撞车检查：共同的工作流名 / LoRA 名就算"可能在说同一件事"。
+#[test]
+fn 相关条目按工作流名与主题词命中() {
+    let dir = crate::infra::testpaths::scratch("memory-related");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    append_meta(
+        &dir,
+        "krea2 上写地砖从底边铺到鞋底会出俯视",
+        "2026-11-20",
+        MemoryKind::Measured,
+        "#1699",
+        &[],
+    )
+    .unwrap();
+    append_meta(&dir, "用户偏好竖幅", "2026-11-20", MemoryKind::Preference, "", &[]).unwrap();
+    append_meta(
+        &dir,
+        "水墨画风卡要用具体笔法句",
+        "2026-11-27",
+        MemoryKind::Measured,
+        "#2042",
+        &[],
+    )
+    .unwrap();
+
+    // 同一工作流 + 同一主题：命中第一条
+    let hits = related_entries(&dir, "krea2 上人物段堆太多细节会截成半身", 3);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0].0, 1);
+    assert!(hits[0].1.contains("俯视"));
+
+    // 完全无关的内容不该撞车
+    assert!(related_entries(&dir, "用户偏好深色背景", 3).is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+
