@@ -1709,7 +1709,8 @@ class _AskComposerState extends State<_AskComposer> {
                   child: const Text('跳过本题'),
                 ),
                 const Spacer(),
-                if (store.running)
+                // 停止按钮跟着**当前这条会话**走：别的会话正在跑不该在这里给一个停止入口。
+                if (store.sending)
                   TextButton.icon(
                     onPressed: () => store.stop(),
                     icon: const Icon(Icons.stop_circle_outlined, size: 16),

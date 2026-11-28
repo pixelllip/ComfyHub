@@ -2478,7 +2478,19 @@ void main() {
     // 现象：该数字仅在拉取会话列表时由后端返回，本机乐观插入的消息不更新它，
     // 标题栏保持"打开会话时"的值，需切换页面才更新。
     // 当前已发送 1 问 + 1 答 = 2 条，需立即显示 2。
-    expect(find.textContaining('2 条消息'), findsOneWidget);
+    // ⚠ 标题栏是"模型 · N 条消息"、侧栏那一行是"N 条消息 · 刚刚"，
+    // 两处都在说同一个数字，本来就都该是 2（所以这里只认标题栏那一句）。
+    final store = tester.element(find.byType(AiHomePage)).read<AiWorkspaceStore>();
+    final header = find.descendant(
+      of: find.byType(AppBar),
+      matching: find.textContaining('2 条消息'),
+    );
+    expect(
+      header,
+      findsOneWidget,
+      reason: '标题栏要立刻显示 2（实际消息：${store.messages.length}，'
+          '列表里：${store.conversations.map((c) => '${c.id}=${c.messageCount}').join(',')}）',
+    );
   });
 
   testWidgets('一条回复只有一个选择域：正文用 Text，跨段拖选才拉得下去（用户 bug：仅能选 3 行）', (tester) async {

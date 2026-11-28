@@ -1371,6 +1371,15 @@ class _ConversationAppBar extends StatelessWidget
     final model = store.selectedModel?.displayName ?? store.selectedModel?.id;
     final showTitle = title.isNotEmpty && title != '新对话';
 
+    // 条数：优先取**会话列表里那一条**（它是真源，会随着新消息更新）；
+    // `conv`（正在显示的那条）只是兜底 —— 两者平时一致，但并发之后
+    // "列表里那条"与"屏幕上这条"可能不是同一个对象，读错了标题栏就停在旧数字上。
+    final countOf =
+        store.conversations
+            .where((c) => c.id == conv?.id)
+            .map((c) => c.messageCount)
+            .firstOrNull ??
+        conv?.messageCount;
     return AppBar(
       toolbarHeight: 56,
       // 窄屏时左上角是抽屉入口（会话列表）
@@ -1387,7 +1396,10 @@ class _ConversationAppBar extends StatelessWidget
             style: theme.textTheme.titleMedium,
           ),
           Text(
-            [?model, if (conv != null) '${conv.messageCount} 条消息'].join(' · '),
+            [
+              ?model,
+              if (countOf != null) '$countOf 条消息',
+            ].join(' · '),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: theme.textTheme.labelSmall?.copyWith(
@@ -5352,8 +5364,8 @@ class _ComposerState extends State<_Composer> {
   /// 排队中的提问：一条一行，右侧「立即推送」/「移出队列」。
   ///
   /// 生成中提交的问题**不丢**、也不打断当前回答：它们按提交顺序排队，
-  /// 当前这一轮结束后自动一条条发出。点「立即推送」会把那一条挪到队首，
-  /// 并让当前这一轮在**动作边界**收尾（已经说完的话不截断）。
+  /// **它所属那条会话**的这一轮结束后自动接上。点「立即推送」会把那一条挪到队首，
+  /// 并让那条会话的这一轮在**动作边界**收尾（已经说完的话不截断）。
   Widget _queuePanel(ThemeData theme) {
     final store = widget.store;
     final items = store.queuedMessages;
@@ -5385,8 +5397,9 @@ class _ComposerState extends State<_Composer> {
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
+                      // 只列**这条会话**排着的：别的会话正忙不该继续压着它（Run 按会话并发）。
                       '排队 ${items.length} 条'
-                      '${store.sending ? '，当前这一轮结束后按顺序发送' : ''}',
+                      '${store.sending ? '，当前这一轮结束后按顺序发送' : '，马上按顺序发送'}',
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.labelSmall?.copyWith(
@@ -5524,17 +5537,20 @@ class _ComposerState extends State<_Composer> {
     children: [
       // 生成中也保留「停止」：它与「发送」是两件事，以前合并成一个按钮，
       // 于是"边生成边把新问题排上队"根本没有入口。
+      //
+      // ⚠ 判据是**当前这条会话**在不在跑（`store.sending` 只看当前会话）：
+      // 别的会话在跑时，这一条会话照样能直接发送，不该把发送按钮变成"排队发送"。
       if (store.sending) ...[
         OutlinedButton.icon(
           key: const Key('ai-composer-stop'),
-          onPressed: store.running ? () => store.stop() : null,
+          onPressed: () => store.stop(),
           icon: const Icon(Icons.stop, size: 18),
           label: const Text('停止'),
         ),
         const SizedBox(width: 8),
       ],
       Tooltip(
-        message: store.sending ? '正在生成：按发送会把这条提问排进队列，等这一轮结束再发' : '发送这条提问',
+        message: store.sending ? '这条会话正在回答：按发送会把它排进队列，等这一轮结束再发' : '发送这条提问',
         child: FilledButton.icon(
           // 组字（拼音还没上屏）期间不给发：这时候发出去的是半截拼音，
           // 而且"清空输入框"正好踩在 Windows 输入法回灌旧文本的触发点上。

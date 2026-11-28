@@ -244,8 +244,12 @@ void main() {
   Future<AiWorkspaceStore> sendThenRetry({bool expectContent = true}) async {
     final store = await _store();
     await store.send(_ask);
+    // ⚠ **不等**收尾时的"与服务端对齐"落地：真实后端在 `run.failed` 之后才把
+    // 失败写进 `ai_runs` / 消息状态，此刻库里那条还是 streaming。这里正好模拟
+    // 那个窗口 —— 气泡必须以**事件**为准显示失败（并发之后这条路径天天走：
+    // 用户可能正看着别的会话，靠的是事件与库的对齐先后，不再靠"屏幕上有没有它"）。
     final failed = store.messages.firstWhere((m) => m.id == 'a1');
-    expect(failed.status, 'failed');
+    expect(failed.status, 'failed', reason: '失败以事件为准，不能等库里那份');
     if (expectContent) {
       // 另一部分：失败之后内容不能消失
       expect(failed.text, contains(_partial), reason: '失败之后已经说出去的正文必须还在');

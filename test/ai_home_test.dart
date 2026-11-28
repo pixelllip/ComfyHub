@@ -1451,7 +1451,7 @@ void main() {
     expect(find.text('你好'), findsWidgets);
     expect(find.text('你好，我是假模型'), findsOneWidget);
     expect(store.sending, isFalse);
-    expect(store.running, isFalse);
+    expect(store.anyRunning, isFalse);
     expect(find.text('发送'), findsOneWidget, reason: '结束后按钮回到「发送」');
   });
 

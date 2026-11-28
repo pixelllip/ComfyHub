@@ -592,7 +592,14 @@ class AiWorkspaceStore extends ChangeNotifier {
   AiReasoningEffort reasoningEffort = AiReasoningEffort.off;
 
   AiPreflightResult? preflight;
-  bool sending = false;
+
+  /// **当前会话**是否有一轮在飞（输入区上方的"正在生成"归它管）。
+  ///
+  /// 自 2026-11-27 起它**只表示这一条会话**：不同会话各自跑自己的 Run，互不阻塞
+  /// （以前的全局 `sending` 让"在 A 里等回复"变成"在 B 里也发不出去、只能排队"）。
+  /// 真源是 [_activeRuns] 里当前会话那一条；其它会话的在飞状态看 [isConversationBusy]。
+  bool get sending => isConversationBusy(conversation?.id);
+
   bool loading = false;
   String? error;
 
@@ -613,33 +620,54 @@ class AiWorkspaceStore extends ChangeNotifier {
   AiUsageSummary get usageSummary => AiUsageSummary.of(messages);
 
   /// 正在执行的 Run（用于"停止"按钮，AIH-022）。
-  String? _activeRunId;
-  bool get running => _activeRunId != null;
-
-  /// 用户点了「停止」。取消**不是**失败：收尾时据此跳过失败通知。
   ///
-  /// 每次发起新一轮时清零（`sendMessage` / `retry`），`_consumeRun` 收尾时消费掉。
-  bool _stopRequested = false;
+  /// **按会话记**（2026-11-27 起）：`conversationId → runId`。一个 App 里可以同时跑
+  /// 好几条（不同会话各一轮），同一会话仍然只有一轮 —— 那一条的后续提问进队列。
+  /// 这里存的是**用户自己的预期**（哪条会话在跑），不是后端的事实，所以切会话时不清空。
+  final Map<String, String> _activeRuns = {};
+
+  /// 这条会话有没有一轮在飞。
+  ///
+  /// ⚠ 收尾顺序：`_consumeRun` 的 `finally` 里**先删 [_activeRuns] 再 `await`**（对齐库、
+  /// 同步推拉）。否则"最后几行 await 期间发下一条"会看到旧状态，被当成"正忙"而进队列，
+  /// 而队列泵只在这个 Run 真正结束时才跑一次 —— 那条提问就一直等到下一条消息才发。
+  bool isConversationBusy(String? conversationId) =>
+      conversationId != null && _activeRuns.containsKey(conversationId);
+
+  /// 全部空闲（没有任何会话在跑）。
+  bool get anyRunning => _activeRuns.isNotEmpty;
+
+  /// 用户点了「停止」的会话集合。取消**不是**失败：收尾时据此跳过失败通知。
+  ///
+  /// 每次发起新一轮时把**这条会话**清掉（`_sendNow` / `retry`），`_consumeRun` 收尾时
+  /// 消费掉自己那一条。按会话记，是因为同时可能有好几条在跑：在 A 点停止，
+  /// 不能让 B 那一轮的收尾也当成"用户停止"而漏掉失败通知。
+  final Set<String> _stopRequested = {};
 
   /// **正在流式生成的那条助手消息**：
   /// 「AI 正在生成」的转圈动画要画在**它自己那个气泡的底部**，而不是页脚浮层。
   ///
-  /// 两个条件缺一不可：
-  ///   · `sending` —— **这一轮还活着**。光看消息状态是不够的：库里可能留着一条
-  ///     `streaming` 的旧回复（流中断、App 被杀），只按状态画就会让那条老气泡
-  ///     永远转圈，而它其实早就没人推了；
+  /// 三条件缺一不可：
+  ///   · 这条消息所属的会话在飞（[_activeRuns]）—— **这一轮还活着**。
+  ///     光看消息状态是不够的：库里可能留着一条 `streaming` 的旧回复（流中断、App 被杀），
+  ///     只按状态画就会让那条老气泡永远转圈，而它其实早就没人推了；
+  ///     也不能只看"当前会话在飞"：同时跑着两条会话时，B 的那条流式气泡
+  ///     会被画到 A 的头上（转圈挂在不该转的那一格）；
   ///   · 列表里最后一条助手消息状态是 `streaming` —— 正在写的就是它。
   ///
   /// 不另存一个 id 字段：那样就多了一份可能与 `messages` 不一致的状态，
   /// 而重试（助手消息 id 会换一条）正好是容易忘记同步的地方。
   AiMessage? get streamingMessage {
-    if (!sending) return null;
     for (var i = messages.length - 1; i >= 0; i--) {
       final m = messages[i];
       if (m.isUser) continue;
-      if (m.status == 'streaming') return m;
-      // 末尾的助手消息已经是终态，说明这一轮没有在飞的了
-      return null;
+      if (m.status != 'streaming') {
+        // 末尾的助手消息已经是终态，说明这一轮没有在飞的了
+        return null;
+      }
+      // 这条消息不属于任何在飞的会话：要么是别的会话的旧流式气泡，要么它那一轮
+      // 早就不推了（App 被杀 / 流中断），两种情况都不该再转圈。
+      return _activeRuns.containsKey(m.conversationId) ? m : null;
     }
     return null;
   }
@@ -680,8 +708,19 @@ class AiWorkspaceStore extends ChangeNotifier {
       }
     }
 
-    for (final list in _liveToolCalls.values) {
-      for (final call in list) {
+    // 只有**属于当前会话**的那几条才算：并发之后别的会话的实时工具调用也挂在这里，
+    // 不按会话分开的话，A 在等回答时切到 B，输入区也会被 A 那张卡接管。
+    final current = conversation?.id;
+    bool onThisPage(String messageId) {
+      final owner = _ownerOfMessage(messageId);
+      // 没有归属记录的（历史消息 / 老路径）按"就在这一页上"处理，不能因为缺一条
+      // 记录就把提问吞掉 —— 那会让加载出来的老会话里已有的提问卡突然消失。
+      return owner == null || owner == current;
+    }
+
+    for (final entry in _liveToolCalls.entries) {
+      if (!onThisPage(entry.key)) continue;
+      for (final call in entry.value) {
         consider(call, byName: true);
       }
     }
@@ -694,8 +733,9 @@ class AiWorkspaceStore extends ChangeNotifier {
     if (best != null) return best;
     // 兜底：**不看名字**，只看"有没有一条还没回答的提问"。
     // 而"是否存在提问"这一事实已足够（否则输入区不会接管）。
-    for (final list in _liveToolCalls.values) {
-      for (final call in list) {
+    for (final entry in _liveToolCalls.entries) {
+      if (!onThisPage(entry.key)) continue;
+      for (final call in entry.value) {
         consider(call, byName: false);
       }
     }
@@ -708,6 +748,10 @@ class AiWorkspaceStore extends ChangeNotifier {
     return null;
   }
 
+  /// 这条消息属于哪条会话（先看"作为某轮助手消息开跑"的记录，再看插气泡时的记录）。
+  String? _ownerOfMessage(String messageId) =>
+      _activeRunOwners[messageId] ?? _messageOwners[messageId];
+
   /// **整张提问卡**：与 [pendingQuestion] 同一组（同 `groupId`）的所有题，按题号排。
   ///
   /// 多问改造（2026-09-22）之后，一次 `ask_user_question` 会生成 N 条同组的提问，
@@ -718,8 +762,11 @@ class AiWorkspaceStore extends ChangeNotifier {
     if (one == null) return const [];
     List<AiQuestion> groupOf(AiToolCallState call) =>
         call.allQuestions.where((q) => q.key == one.key).toList();
-    for (final list in _liveToolCalls.values) {
-      for (final call in list) {
+    final current = conversation?.id;
+    for (final entry in _liveToolCalls.entries) {
+      final owner = _ownerOfMessage(entry.key);
+      if (owner != null && owner != current) continue;
+      for (final call in entry.value) {
         final g = groupOf(call);
         if (g.isNotEmpty) return g;
       }
@@ -753,6 +800,12 @@ class AiWorkspaceStore extends ChangeNotifier {
       _streamFlush = null;
       if (!_streamDirty) return;
       _streamDirty = false;
+      // **后台会话的逐字回包不通知界面**（并发之后这条尤其重要）：
+      // A 在后台长正文、用户正在看 B，若照常通知，B 那边每一帧都会跟着重建，
+      // 长回复 + 长对话就会在"别的会话正在生成"时卡顿。
+      // 正文本身照旧攒在 `_liveText` / 实时段里，切回 A 时由 `_overlayInflight`
+      // 一次性盖回去，一个字都不丢。
+      if (!_activeRunOwners.containsValue(conversation?.id)) return;
       notifyListeners();
     });
   }
@@ -2022,7 +2075,11 @@ class AiWorkspaceStore extends ChangeNotifier {
         // 要重启 App 才刷新"。读一次本机清单很便宜（桌面是一次本地 GET），
         // 而且 [_refreshConversations] 只在**内容真的变了**时才通知，
         // 不会把"每 25 秒一次"变成侧栏每 25 秒重建一次。
-        if (!running) {
+        // ⚠ 判据是"**任何**会话在跑"，不是当前会话：手机上的同步会整行改写本机库，
+        // 任何一条会话还在流式时拉下来都会把 Live 状态搅乱。按会话并发之后
+        // 用 `sending`（只看当前会话）判断，就会出现"B 在跑、A 页面上做了一次拉取"，
+        // 正好把 B 那一轮正在长的那条消息冲掉。
+        if (!anyRunning) {
           final listChanged = await _refreshConversations();
           if (listChanged || r.applied > 0) {
             // **库变了，界面得跟着变**（2026-11-09 真机）：
@@ -2241,15 +2298,17 @@ class AiWorkspaceStore extends ChangeNotifier {
     _pullTimer?.cancel();
     _pullTimer = Timer(_pullDelay, () async {
       _pullTimer = null;
-      // 正在跑 Run（流式回包）时不拉：别把 Live 状态搅乱；等 Run 收尾 / 回前台再拉。
-      if (_pullPaused || !_canAutoPull || running) {
+      // 任何一条会话在跑 Run（流式回包）时不拉：别把 Live 状态搅乱；
+      // 等 Run 收尾 / 回前台再拉。按会话并发之后这里必须看 `anyRunning` ——
+      // 只看当前会话的话，A 页面上的一次自动拉取会落到正在跑的 B 那一轮身上。
+      if (_pullPaused || !_canAutoPull || anyRunning) {
         if (!_pullPaused) _startPullTimer();
         return;
       }
       await pullChanges();
       // 失败已经在 `pullChanges` 里累计，下一次按退避间隔排；
       // 切后台 / dispose 之后绝不再排（`_pullPaused`）。
-      if (!_pullPaused && _canAutoPull && !running) _startPullTimer();
+      if (!_pullPaused && _canAutoPull && !anyRunning) _startPullTimer();
     });
   }
 
@@ -3211,7 +3270,7 @@ class AiWorkspaceStore extends ChangeNotifier {
       _enqueue(message);
       return;
     }
-    await _sendNow(message);
+    await _sendNow(message, conversationId: conversation?.id);
     // 这一轮结束后，把排队里的下一条接上（若这是队列泵出来的调用，循环在 `_pumpQueue` 里）。
     await _pumpQueue();
   }
@@ -3234,14 +3293,25 @@ class AiWorkspaceStore extends ChangeNotifier {
 
   /// 按顺序把队列里的提问发出去（自动接续 / 立即推送都走这里）。
   ///
-  /// 判据是"当前不在发送中"：一条跑完（[sending] 落回 false）才发下一条。
+  /// 判据是"**那条会话**不在发送中"：Run 现在按会话各跑各的，一条会话里排队的
+  /// 提问只等它自己的那一轮结束 —— 别的会话还在跑不该继续压着它。
+  ///
+  /// 队列按提交顺序扫：跳过"那条会话还在跑"的，发出第一条能发的。
   Future<void> _pumpQueue() async {
     if (_pumping) return;
     _pumping = true;
     try {
-      while (!sending && queuedMessages.isNotEmpty) {
-        final next = queuedMessages.removeAt(0);
-        await _sendQueued(next);
+      var sentAny = true;
+      while (sentAny) {
+        sentAny = false;
+        for (var i = 0; i < queuedMessages.length; i++) {
+          final next = queuedMessages[i];
+          if (isConversationBusy(next.conversationId)) continue;
+          queuedMessages.removeAt(i);
+          await _sendQueued(next);
+          sentAny = true;
+          break;
+        }
       }
     } finally {
       _pumping = false;
@@ -3252,12 +3322,19 @@ class AiWorkspaceStore extends ChangeNotifier {
   Future<void> _sendQueued(AiQueuedMessage item) async {
     // 这条提问属于哪条会话，回答就落在哪条：用户排队后切走了也不许发错地方。
     final target = item.conversationId;
-    if (target != null && conversation?.id != target) {
-      await openConversation(target);
+    if (target != null) {
       if (conversation?.id != target) {
-        // 会话打不开（被删 / 库里没有）：如实说并跳过，别把问题发到别的会话里。
-        notice = '排队的问题发不出去，已跳过：${item.shortPreview()}（打开原来的会话失败）';
-        notifyListeners();
+        await openConversation(target);
+        if (conversation?.id != target) {
+          // 会话打不开（被删 / 库里没有）：如实说并跳过，别把问题发到别的会话里。
+          notice = '排队的问题发不出去，已跳过：${item.shortPreview()}（打开原来的会话失败）';
+          notifyListeners();
+          return;
+        }
+      } else if (isConversationBusy(target)) {
+        // 兜底：调用方（`_pumpQueue`）已经按会话跳过了，走到这里说明状态在扫完之后
+        // 又变了（同一条会话刚开了新一轮）。放回队首，等它那一轮结束再接。
+        queuedMessages.insert(0, item);
         return;
       }
     }
@@ -3280,21 +3357,26 @@ class AiWorkspaceStore extends ChangeNotifier {
       return;
     }
     notice = '正在回答排队的问题：${item.shortPreview()}';
-    await _sendNow(item.message);
+    // 落进**它自己那条会话**：上面那次 `openConversation` 里还夹着 await，
+    // 这期间用户可能已经切走，不能拿"此刻屏幕上那条"当代替。
+    await _sendNow(item.message, conversationId: target ?? conversation?.id);
   }
 
-  /// 立刻推送排队里的一条：挪到队首；当前正在回答时让这一轮**在动作边界**收尾。
+  /// 立刻推送排队里的一条：挪到队首；**那条会话**正在回答时让这一轮在动作边界收尾。
   ///
   /// "动作边界"由后端执行器的软取消实现（`?mode=after_action`）：已经生成的正文
   /// 说完、当前工具调用跑完才收尾，不会把半句话截断。手机本机 harness 还不认这个
   /// 语义，那边会立即取消。
+  ///
+  /// ⚠ 只等**它自己那条会话**（`item.conversationId`）的那一轮：别的会话还在跑时
+  /// 本就不挡它，没必要为此停掉一条无关的回复。
   Future<void> pushQueuedNow(String id) async {
     final index = queuedMessages.indexWhere((item) => item.id == id);
     if (index < 0) return;
     final item = queuedMessages.removeAt(index);
     queuedMessages.insert(0, item);
-    if (sending) {
-      await stop(atActionEnd: true);
+    if (isConversationBusy(item.conversationId)) {
+      await _stopConversation(item.conversationId, atActionEnd: true);
       notice = '当前这一轮结束就回答：${item.shortPreview()}';
       notifyListeners();
       return;
@@ -3334,7 +3416,15 @@ class AiWorkspaceStore extends ChangeNotifier {
   }
 
   /// 真正的发送动作（准入已通过、队列已让路）。
-  Future<void> _sendNow(OutgoingMessage message) async {
+  ///
+  /// [conversationId] 是这条提问**要落进哪条会话**。必须由调用方定死，不许在这里
+  /// 现读 `conversation`：排队接续（[_sendQueued]）会先切到目标会话，而它前面那次
+  /// `openConversation` 里还夹着 await —— 这期间用户再切走一次，就会把 A 排着的
+  /// 问题发进用户正在看的 B 里（并发之后这条路径天天走）。
+  Future<void> _sendNow(
+    OutgoingMessage message, {
+    required String? conversationId,
+  }) async {
     final text = message.text;
     final body = text.trim();
     final visible = message.displayText.trim();
@@ -3361,18 +3451,18 @@ class AiWorkspaceStore extends ChangeNotifier {
           ]
         : const <Map<String, Object?>>[];
 
-    sending = true;
     error = null;
     // 附件没换成桌面 id = 桌面拿不到那几个文件：必须说出来，不能只在日志里留一行
     // （2026-11-16 真机：一边说"发出去了"，一边电脑端只有一个回形针）。
     notice = attachmentsOnDesktop
         ? null
         : '有附件没能传到电脑上：这条消息里的图只发给了手机上的模型，电脑端看不到这几个文件。';
-    // 新一轮开始：上一次的「停止」不能影响这一轮的通知判断
-    _stopRequested = false;
 
+    // 这一次落库的是**哪条**会话：就是调用方指定的那一条（见参数注释），
+    // 只有"还没建出会话"时才现建一条。
+    var convId = conversationId ?? '';
     try {
-      if (conversation == null) {
+      if (convId.isEmpty) {
         final titleSource = visible.isNotEmpty ? visible : body;
         final conv = await _source.createConversation(
           title: titleSource.length > 20
@@ -3382,16 +3472,27 @@ class AiWorkspaceStore extends ChangeNotifier {
           modelId: model.id,
         );
         conversations = [conv, ...conversations];
+        // 新会话是**刚刚为眼前这条提问建的**：切到它一定是对的（哪怕期间用户点过别处，
+        // 那一下也只是"打开了别的会话"，新的这条本来就该出现在屏幕上）。
         conversation = conv;
+        convId = conv.id;
       }
-      final conv = conversation!;
+      // 到这里这条会话就算"在跑"了：再发下一条要排队（[isConversationBusy]）。
+      // 登记放在 `startRun` 之前，是为了让"等了半天还没回来"的那一格立刻显示在生成，
+      // 也让同一会话的第二次提交当场进队列而不是开出第二个 Run。
+      _activeRuns[convId] = '';
+      // 新一轮开始：上一次的「停止」不能影响这一轮的通知判断
+      _stopRequested.remove(convId);
       // **顺序是这条 bug 的关键**：这条会话的草稿（文字 + 附件）必须在任何
       // `notifyListeners()` **之前**清掉。页面收到通知会去"取回草稿"，
       // 此时草稿若仍存在，会把刚发送的内容重新写回输入框
       // （表现为"特定情况下一条消息会复制后再次发送"）。
       // 以前这一步在 `startRun` 之后才做（几十毫秒以后），中间那次通知正好落在这个空档。
-      await _clearDraft(conv.id);
-      notifyListeners(); // 到这里：发送中 + 这条会话的草稿已作废
+      //
+      // ⚠ 所以这里**先清草稿、再通知**：并发之后"这一格开始跑了"要立刻显示出来，
+      // 但那次通知必须落在清完之后（顺序反过来就是把上面那条 bug 原样请回来）。
+      await _clearDraft(convId);
+      notifyListeners();
       // 模型没声明推理能力时不带这个字段（后端也会再挡一次，AIH-056）
       final effort =
           (model.supportsReasoningEffort && reasoningEffort.sendsParameter)
@@ -3399,7 +3500,7 @@ class AiWorkspaceStore extends ChangeNotifier {
           : null;
       final start = await _source.startRun(
         RunStartRequest(
-          conversationId: conv.id,
+          conversationId: convId,
           text: text,
           displayText: message.displayText,
           mentions: message.mentions,
@@ -3419,7 +3520,7 @@ class AiWorkspaceStore extends ChangeNotifier {
           localAttachments: localAttachments,
         ),
       );
-      _activeRunId = start.runId;
+      _activeRuns[convId] = start.runId;
       // 事件源必须把**库里那条**助手消息的 id 给回来：界面靠它认自己插的流式气泡。
       // 拿不到就当场失败 —— 悄悄兜一个本地 id 会让"事件一条不少、界面一个字都不长"，
       // 而那正是最难查的一类故障（M3.2 ① 修的就是它）。
@@ -3429,6 +3530,22 @@ class AiWorkspaceStore extends ChangeNotifier {
           '事件源没有回传助手消息 id（${_source.isLocal ? "本地 harness" : "远端后端"}）',
         );
       }
+      // 同理，"这一轮还在跑"要靠它认出来 —— 没有这一项，`streamingMessage` 就找不到
+      // 正在写的那条气泡，转圈动画不会出现。切回来那份正文也靠它（见 `_overlayInflight`）。
+      _liveText[assistantId] = '';
+      _settledStatuses.remove(assistantId);
+      // 它属于**哪条会话**：必须在插气泡之前就记上，否则这一轮在 `messages`
+      // 里是一条"没有归属"的流式气泡，重试 / 提问都会被当成不属于任何会话。
+      _activeRunOwners[assistantId] = convId;
+      // 屏幕上这两条气泡各属于哪条会话同样记下：并发之后"标着别人的 id 的实时工具卡"
+      // 与"这一页的气泡"是两件事，提问卡、实时段都要按会话分开。
+      _messageOwners[assistantId] = convId;
+      final askMessageId = start.userMessageId;
+      if (askMessageId != null && askMessageId.isNotEmpty) {
+        _runUserMessageIds[assistantId] = askMessageId;
+        _runAskTexts[assistantId] = visible.isNotEmpty ? message.displayText : text;
+        _messageOwners[askMessageId] = convId;
+      }
       // 记下"助手消息 → Run"的关联：失败后的「重试」要把它作为 retryOfRunId 带回去（AIH-024）。
       // 在请求返回时就记，而不是等 `run.started` 事件 —— 后者在流中断时根本收不到。
       _runIds[assistantId] = start.runId;
@@ -3437,68 +3554,75 @@ class AiWorkspaceStore extends ChangeNotifier {
 
       // 乐观插入：请求消息 + 空的助手流式消息，收到 delta 后就地增长。
       // 请求消息也附带 attachment 块：气泡中立即显示缩略图，无需重新拉取历史。
-      messages = [
-        ...messages,
-        AiMessage(
-          id: start.userMessageId ?? 'local-user',
-          conversationId: conv.id,
-          seq: messages.length + 1,
-          role: 'user',
-          status: 'complete',
-          text: text,
-          parts: [
-            // 卡片 / 技能引用放在正文前面，与后端落库顺序一致：
-            // 界面按 parts 顺序画，模型按同一顺序读。
-            for (final mention in message.mentions)
-              AiMessagePart(
-                type: 'mention',
-                payload: {
-                  'kind': mention.kind,
-                  'name': mention.name,
-                  if (mention.modelText != null) 'modelText': mention.modelText,
-                  if (mention.snapshot != null) 'snapshot': mention.snapshot,
-                },
-              ),
-            if (visible.isNotEmpty)
-              AiMessagePart(type: 'text', text: message.displayText),
-            for (final a in attachments)
-              AiMessagePart(
-                type: 'attachment',
-                text: a.name,
-                attachmentId: a.id,
-              ),
-          ],
-        ),
-        AiMessage(
-          id: assistantId,
-          conversationId: conv.id,
-          seq: messages.length + 2,
-          role: 'assistant',
-          status: 'streaming',
-          text: '',
-          modelId: model.id,
-          reasoningEffort: effort,
-        ),
-      ];
-      attachments.clear();
-      preflight = null;
-      // 乐观插入的两条也要计入"当前会话消息数"
-      _syncConversationStats();
+      //
+      // 只有"还停在这条会话上"才就地追加：`startRun` 是异步的，期间用户切到了别的
+      // 会话时整页归那条会话所有（切回来时由 [_reloadMessages] + [_overlayInflight]
+      // 把这一轮如实补上），这里不去改别人的页面。
+      if (conversation?.id == convId) {
+        messages = [
+          ...messages,
+          AiMessage(
+            id: start.userMessageId ?? 'local-user',
+            conversationId: convId,
+            seq: messages.length + 1,
+            role: 'user',
+            status: 'complete',
+            text: text,
+            parts: [
+              // 卡片 / 技能引用放在正文前面，与后端落库顺序一致：
+              // 界面按 parts 顺序画，模型按同一顺序读。
+              for (final mention in message.mentions)
+                AiMessagePart(
+                  type: 'mention',
+                  payload: {
+                    'kind': mention.kind,
+                    'name': mention.name,
+                    if (mention.modelText != null)
+                      'modelText': mention.modelText,
+                    if (mention.snapshot != null) 'snapshot': mention.snapshot,
+                  },
+                ),
+              if (visible.isNotEmpty)
+                AiMessagePart(type: 'text', text: message.displayText),
+              for (final a in attachments)
+                AiMessagePart(
+                  type: 'attachment',
+                  text: a.name,
+                  attachmentId: a.id,
+                ),
+            ],
+          ),
+          AiMessage(
+            id: assistantId,
+            conversationId: convId,
+            seq: messages.length + 2,
+            role: 'assistant',
+            status: 'streaming',
+            text: '',
+            modelId: model.id,
+            reasoningEffort: effort,
+          ),
+        ];
+        attachments.clear();
+        preflight = null;
+        // 乐观插入的两条也要计入"当前会话消息数"
+        _syncConversationStats();
+      }
       // 草稿在上面（第一次 notify 之前）就已经清掉了 —— 这里补一次没有意义，
       // 但也绝不能省掉上面那次：顺序错了就会把刚发出去的话灌回输入框。
       notifyListeners();
 
-      await _consumeRun(start.runId, assistantId, conv.id);
+      await _consumeRun(start.runId, assistantId, convId);
     } on AiApiException catch (e) {
+      _activeRuns.remove(convId);
       error = '启动失败，${e.message}';
-      sending = false;
       notifyListeners();
-      _notifyReplyFailure(conversation?.id, error!);
+      _notifyReplyFailure(convId.isEmpty ? null : convId, error!);
     } catch (e) {
+      _activeRuns.remove(convId);
       error = '发送失败，$e';
-      sending = false;
       notifyListeners();
-      _notifyReplyFailure(conversation?.id, error!);
+      _notifyReplyFailure(convId.isEmpty ? null : convId, error!);
     }
   }
 
@@ -3517,6 +3641,12 @@ class AiWorkspaceStore extends ChangeNotifier {
     _liveSegments.remove(assistantMessageId);
     _liveToolCalls.remove(assistantMessageId);
     _liveText.remove(assistantMessageId);
+    // 一开始就登记一条空串：此时用户马上切走再切回来，`_overlayInflight` 靠它
+    // 在库里那份还没这条记录时补出"正在生成的占位"，否则整条回复要等到
+    // 第一个字到达才重新出现。
+    _liveText[assistantMessageId] = '';
+    // 若这个 id 是重试**就地复用**的旧气泡：上一条的终态记录必须作废
+    _settledStatuses.remove(assistantMessageId);
     try {
       await for (final event in _source.events(runId)) {
         switch (event.type) {
@@ -3731,6 +3861,7 @@ class AiWorkspaceStore extends ChangeNotifier {
           case 'message.completed':
             completed = true;
             streamed = event.text ?? streamed;
+            _settledStatuses[assistantMessageId] = 'complete';
             // parts 是**权威的有序块**（正文 / 思考 / 工具调用 / 工具结果交错）；
             // 老后端不给 parts 时退回实时累积，二者取其一，不混用。
             final parts = event.parts;
@@ -3753,6 +3884,7 @@ class AiWorkspaceStore extends ChangeNotifier {
             );
             _notifyNow();
           case 'run.failed':
+            _settledStatuses[assistantMessageId] = 'failed';
             _replaceMessage(
               assistantMessageId,
               text: streamed,
@@ -3767,6 +3899,7 @@ class AiWorkspaceStore extends ChangeNotifier {
             );
           case 'run.cancelled':
             cancelled = true;
+            _settledStatuses[assistantMessageId] = 'cancelled';
             _replaceMessage(
               assistantMessageId,
               text: streamed,
@@ -3777,9 +3910,9 @@ class AiWorkspaceStore extends ChangeNotifier {
           // 不等待本次 Run 结束 —— AppBar 上立即可见会话名称。
           case 'conversation.updated':
             final newTitle = event.data['title']?.toString();
-            final convId =
-                event.data['conversationId']?.toString() ?? conversation?.id;
-            if (newTitle != null && newTitle.isNotEmpty && convId != null) {
+            // 兜底用**这一次的**会话，不是"此刻屏幕上的那条"：并发时那可能是别人。
+            final convId = event.data['conversationId']?.toString() ?? conversationId;
+            if (newTitle != null && newTitle.isNotEmpty) {
               _applyConversationTitle(convId, newTitle);
               _notifyNow();
             }
@@ -3800,17 +3933,31 @@ class AiWorkspaceStore extends ChangeNotifier {
       if (failure.isEmpty) failure = '事件流中断，$e';
       _replyFailures[assistantMessageId] = AiReplyFailure(message: failure);
     } finally {
-      _activeRunId = null;
-      sending = false;
+      // ⚠ **先把这条会话从"在跑"里摘掉，再 await 任何东西**。
+      //
+      // 后面几步（对齐库、同步推拉）可能拖好几秒；若等到它们做完才摘，期间：
+      //   · 用户在这条会话里发下一条 → 被当成"正忙"排进队列；
+      //   · 而队列泵只认"某条会话空出来"才接续，这一刻的 `_pumpQueue` 已经错过 ——
+      //     那条提问会一直干等到下次发消息。
+      // 摘掉之后"这一轮真的结束了"立刻生效，库里那几条按 id 对，不依赖它是否还在跑。
+      _activeRuns.remove(conversationId);
       // 与服务端对齐一次（seq、状态、usage 都以库为准）
       await _reloadMessages(conversationId);
-      conversations = await _safeListConversations();
+      // 会话列表是全工作台的：别的会话还在流式时也会走到这里，
+      // 合并时不能把它们在本机乐观长出来的条数 / 时间戳冲回后端的旧值。
+      _mergeConversationList(await _safeListConversations());
       // 通知要在"对齐会话列表之后、推拉同步之前"发：标题可能刚被后端自动生成，
       // 而手机离线时的上行 / 下行可能拖好几秒，不能把提醒拖到那时候。
-      final wasStopped = cancelled || _stopRequested;
-      _stopRequested = false;
+      final wasStopped = cancelled || _stopRequested.remove(conversationId);
+      // 这一轮是"答成了"还是"没答成"，按**事件流**判定。
+      //
+      // ⚠ `completed` 只看事件到达，不看屏幕上那条气泡的状态：并发时这一轮可能
+      // 正在给用户看**别的会话**，本页的 `messages` 里没有它，`_replaceMessage`
+      // 找不到就什么也不改（那是正确的）。结论命中"没答完"的分支也要如实上报，
+      // 不能因为"气泡不在屏幕上"就当成成功 —— 那等于静默吞掉一次失败。
+      final unfinished = !completed || failure.isNotEmpty;
       if (!wasStopped) {
-        if (completed && failure.isEmpty) {
+        if (!unfinished) {
           _notifyReplySuccess(conversationId, streamed);
         } else {
           _notifyReplyFailure(
@@ -3819,16 +3966,33 @@ class AiWorkspaceStore extends ChangeNotifier {
           );
         }
       }
+      if (unfinished) {
+        // 这一轮没答完：内存里那份"正在长"的正文**也要一起清掉**。
+        // 留着它会被 `_overlayInflight` 当成"仍在生成"，在气泡上一直转圈；
+        // 而库里已经如实记下了失败与已输出的部分，切回来以库为准。
+        // 只清这一条 —— 另外几条会话还在长的那些各有各的 id，不受影响。
+        _liveText.remove(assistantMessageId);
+      }
       // 这一刻库里已经是权威（正文 / parts 都落库了）：内存里那份"正在长"的正文功成身退。
       // ⚠ 必须在 _reloadMessages **之后**清 —— 对齐时还要靠它兜"库里没落全"的底。
       _liveText.remove(assistantMessageId);
-      _activeAssistantId = null;
+      _activeRunOwners.remove(assistantMessageId);
+      _runUserMessageIds.remove(assistantMessageId);
+      _runAskTexts.remove(assistantMessageId);
+      _messageOwners.remove(assistantMessageId);
+      // 只在它还是"当前这条流式消息"时才清：并发下另一条会话可能已经把它顶掉了。
+      if (_activeAssistantId == assistantMessageId) {
+        // 顶上一条**还在跑**的会话的流式消息（取最后到达的那一条）
+        _activeAssistantId = _liveText.keys.isEmpty ? null : _liveText.keys.last;
+      }
       // 一轮结束即"内容定稿"时刻：同时把本机会话/消息推给桌面（M4）。
       // 桌面不在线时它只记一句"还有几条没上去"，不拦任何东西。
       await syncOutbox();
       // 同时把桌面那份的变化拉下来（同一个理由：这是"内容定稿"的时刻，
       // 接下来可能查看 / 继续该对话，两边的镜像需要对齐）。
       await pullChanges();
+      // 这条会话空出来了：它排着队的提问现在可以接（别的会话在跑不影响它）。
+      unawaited(_pumpQueue());
       _notifyNow();
     }
   }
@@ -3910,14 +4074,28 @@ class AiWorkspaceStore extends ChangeNotifier {
   ///
   /// [atActionEnd] = true 时是**软取消**：当前这一轮（含正在执行的动作）跑完再收尾，
   /// 已经说出去的话一个字都不丢。界面用它实现"立即推送排队的提问"。
-  Future<void> stop({bool atActionEnd = false}) async {
-    final runId = _activeRunId;
+  ///
+  /// 只停**当前这条会话**那一轮：别的会话正在跑的那一轮与这里无关。
+  Future<void> stop({bool atActionEnd = false}) =>
+      _stopConversation(conversation?.id, atActionEnd: atActionEnd);
+
+  /// 停掉某条会话正在跑的那一轮（[stop] 与「立即推送」共用）。
+  Future<void> _stopConversation(
+    String? conversationId, {
+    required bool atActionEnd,
+  }) async {
+    if (conversationId == null) return;
+    final runId = _activeRuns[conversationId];
     if (runId == null) return;
     // 取消不是失败：收尾时据此跳过失败通知（见 `_consumeRun`）。
-    _stopRequested = true;
+    _stopRequested.add(conversationId);
     try {
       await _source.cancelRun(runId, afterAction: atActionEnd);
-      notice = atActionEnd ? '当前动作结束后停止这一轮，然后回答排队的问题…' : '已请求停止…';
+      // 登记那一刻 Run 还没建出来（`_activeRuns` 里是空串）：这期间点停止，
+      // 请求到不了任何一条 Run —— 如实说，别让用户以为停了而那一轮还在跑。
+      notice = runId.isEmpty
+          ? '这一轮还在启动，停止请求可能来不及生效；它启动后再点一次停止。'
+          : (atActionEnd ? '当前动作结束后停止这一轮，然后回答排队的问题…' : '已请求停止…');
     } catch (e) {
       error = '停止失败，$e';
     }
@@ -3931,7 +4109,6 @@ class AiWorkspaceStore extends ChangeNotifier {
   /// 失败/取消的助手消息**有内容就留着**、重试另起一条气泡；只有空壳才就地换掉
   /// （判据在后端 `AiMessageDto.isEmptyReply()`，本机靠返回的 `assistantMessageId` 是否变化来分辨）。
   Future<void> retry(String assistantMessageId) async {
-    if (sending) return;
     final conv = conversation;
     final p = selectedProvider;
     final m = selectedModel;
@@ -3940,6 +4117,8 @@ class AiWorkspaceStore extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    // 判据是**这条会话**在不在跑：别的会话还在跑时，照样可以重试当前这条。
+    if (isConversationBusy(conv.id)) return;
     final index = messages.indexWhere((x) => x.id == assistantMessageId);
     if (index <= 0) {
       error = '无法重试，找不到这条回复对应的提问';
@@ -3956,10 +4135,10 @@ class AiWorkspaceStore extends ChangeNotifier {
       return;
     }
 
-    sending = true;
+    _activeRuns[conv.id] = '';
     error = null;
     notice = null;
-    _stopRequested = false;
+    _stopRequested.remove(conv.id);
     notifyListeners();
 
     try {
@@ -3982,7 +4161,7 @@ class AiWorkspaceStore extends ChangeNotifier {
           retryOfRunId: _runIdOf(assistantMessageId),
         ),
       );
-      _activeRunId = start.runId;
+      _activeRuns[conv.id] = start.runId;
       // 理由同 `send()`：拿不到就当场失败，不悄悄兜底
       final freshAssistantId = start.assistantMessageId;
       if (freshAssistantId == null || freshAssistantId.isEmpty) {
@@ -3994,6 +4173,7 @@ class AiWorkspaceStore extends ChangeNotifier {
       _runIds[freshAssistantId] = start.runId;
       // 这条就是"正在流式"的那条（与 send() 同：切走会话再切回来要靠它找回正文）
       _activeAssistantId = freshAssistantId;
+      _activeRunOwners[freshAssistantId] = conv.id;
 
       AiMessage streamingPlaceholder(int seq) => AiMessage(
         id: freshAssistantId,
@@ -4006,34 +4186,41 @@ class AiWorkspaceStore extends ChangeNotifier {
         reasoningEffort: effort,
       );
 
+      // 重试的这条会话也可能在 `startRun` 期间被切走：只有还停在它上面才能就地换气泡
+      // （原因与 `_sendNow` 里那次判断相同 —— 否则会把这次的流式占位塞进别人的对话）。
+      final onThisConversation = conversation?.id == conv.id;
       if (freshAssistantId == assistantMessageId) {
         // 后端**就地复用**了那条失败气泡（它是空的）→ 同样就地换成流式占位，不新增气泡
         _replyFailures.remove(assistantMessageId);
-        messages = [
-          for (final msg in messages)
-            if (msg.id == assistantMessageId)
-              streamingPlaceholder(msg.seq)
-            else
-              msg,
-        ];
+        if (onThisConversation) {
+          messages = [
+            for (final msg in messages)
+              if (msg.id == assistantMessageId)
+                streamingPlaceholder(msg.seq)
+              else
+                msg,
+          ];
+        }
       } else {
         // 后端**另起**了一条：原来那条失败回复里有内容（正文 / 思考 / 工具卡 / 产物入口卡），
         // 必须原样保留 —— 此前无条件就地替换，点一次「重试」会把 AI 已输出的内容
         // 全部清除（429 截断后"看不到已经完成的内容"）。
         // 新的流式占位追加在末尾（后端取的 seq 就是 max+1）。
-        messages = [...messages, streamingPlaceholder(messages.length + 1)];
+        if (onThisConversation) {
+          messages = [...messages, streamingPlaceholder(messages.length + 1)];
+        }
       }
       _syncConversationStats();
       notifyListeners();
       await _consumeRun(start.runId, freshAssistantId, conv.id);
     } on AiApiException catch (e) {
+      _activeRuns.remove(conv.id);
       error = '重试失败，${e.message}';
-      sending = false;
       notifyListeners();
       _notifyReplyFailure(conv.id, error!);
     } catch (e) {
+      _activeRuns.remove(conv.id);
       error = '重试失败，$e';
-      sending = false;
       notifyListeners();
       _notifyReplyFailure(conv.id, error!);
     }
@@ -4385,8 +4572,14 @@ class AiWorkspaceStore extends ChangeNotifier {
   /// 清了它，切回来的就是一条空气泡。
   void _pruneLiveState() {
     final ids = messages.map((m) => m.id).toSet();
+    // **所有在跑的会话**的那一条都不算孤儿（不是只认最后到的那个）：
+    // A 和 B 同时生成时，B 页面上的一次刷新若只保住 B 那一条，
+    // A 的思考 / 工具卡就会被当成孤儿清掉 —— 切回 A 时只剩一条空气泡。
+    ids.addAll(_activeRunOwners.keys);
     final active = _activeAssistantId;
     if (active != null) ids.add(active);
+    // 实时段与工具卡按**消息**记，只有属于当前页面的那些才需要留：
+    // 别的会话的那几条留在内存里也无害（切回来还要用），所以这里不误删。
     _liveReasoning.removeWhere((k, _) => !ids.contains(k));
     _liveSegments.removeWhere((k, _) => !ids.contains(k));
     _liveToolCalls.removeWhere((k, _) => !ids.contains(k));
@@ -4401,13 +4594,112 @@ class AiWorkspaceStore extends ChangeNotifier {
   /// 正在长的那份抹掉。修法：重读之后把还活着的那条盖回去（正文取更长的那份，
   /// 状态仍是 streaming）；思考与工具卡由 [_pruneLiveState] 的"活跃条目不清理"保住。
   List<AiMessage> _overlayInflight(List<AiMessage> fresh) {
-    final liveId = _activeAssistantId;
-    if (liveId == null) return fresh;
-    final live = _liveText[liveId];
-    return [
+    // 并发之后可能有好几条会话同时在长：把**每一条**还在跑的流式消息都盖回去，
+    // 并且按它自己属于的那条会话判断该不该出现在这一页上。
+    // 早先只认 `_activeAssistantId`（"最后到达的那一条"）：切回 A 时 A 那份就被漏掉，
+    // 看起来像"在别处聊天之后，A 正在写的回复没了"。
+    final inflight = <String, String>{
+      for (final id in _liveText.keys)
+        if (_activeRunOwners[id] != null) id: _liveText[id] ?? '',
+    };
+    if (inflight.isEmpty) return fresh;
+    final out = [
       for (final m in fresh)
-        if (m.id == liveId && (live ?? '').length > m.text.length)
-          m.copyWith(text: live, status: 'streaming')
+        if (inflight.containsKey(m.id) && m.status != 'complete')
+          // 库里那条要等整轮跑完才有正文，所以还在跑的这一条**不论内容谁长**
+          // 都要以内存里那份为准（早先按"内存更长"判断，用户一发出提问、
+          // 库里连这条都没落时段里那份是空串，切走再切回来正文就没了）。
+          m.copyWith(text: inflight[m.id]!, status: 'streaming')
+        else
+          m,
+    ];
+    // 库里连这条都没读回来（刚发出、还没落库）：按**本轮真正插进去的**两条补占位，
+    // 否则"切走再切回来"这一轮**整条**消失（提问 + 回复都不见了），只能等它跑完才再冒出来。
+    //
+    // ⚠ 补的这两条用的是开跑时记下的**真实消息 id**（不是 `local-user` 这种假 id）：
+    // 屏幕上那条真正的用户消息还在时，按真 id 才认得出来、不会重复补一条。
+    final current = conversation?.id;
+    final present = {for (final m in out) m.id};
+    for (final entry in inflight.entries) {
+      final owner = _activeRunOwners[entry.key];
+      if (owner == null || owner != current || present.contains(entry.key)) {
+        continue;
+      }
+      final askId = _runUserMessageIds[entry.key] ?? '';
+      // 提问已经在这份里了 → 这一轮已完整落库（只是助手那条被算成终态了），不必补。
+      if (askId.isNotEmpty && present.contains(askId)) continue;
+      if (askId.isNotEmpty) {
+        out.add(
+          AiMessage(
+            id: askId,
+            conversationId: owner,
+            seq: out.length + 1,
+            role: 'user',
+            status: 'complete',
+            text: _runAskTexts[entry.key] ?? '',
+          ),
+        );
+        present.add(askId);
+      }
+      out.add(
+        AiMessage(
+          id: entry.key,
+          conversationId: owner,
+          seq: out.length + 1,
+          role: 'assistant',
+          status: 'streaming',
+          text: entry.value,
+        ),
+      );
+      present.add(entry.key);
+    }
+    return out;
+  }
+
+  /// 正在流传的助手消息 → 它属于哪条会话。
+  ///
+  /// 为什么需要它：并发之后 `_activeAssistantId` 只说"最后一次到达的是哪条"，
+  /// 切回另一条会话时得知道**这一条**该不该盖回屏幕上。
+  final Map<String, String> _activeRunOwners = {};
+
+  /// 开跑时记下的**请求消息 id**（助手消息 id → 请求消息 id）。
+  ///
+  /// 为什么要它：[`_overlayInflight`] 在库里还没落进这一轮的提问时，要凭它认出
+  /// "屏幕上那条用户消息已经是这次提问了" —— 认不出就会再补一条占位，
+  /// 同一条提问在气泡里出现两次。
+  final Map<String, String> _runUserMessageIds = {};
+
+  /// 屏幕上的消息 id → 它属于哪条会话。
+  ///
+  /// 为什么不能只看"当前会话"：提问卡与实时段是按**消息 id** 记的，而并发之后
+  /// `messages` 里可能混着刚切走那条会话的尾巴、实时工具卡也可能属于别的会话。
+  /// 有了这份"消息 → 会话"，判断就能精确到"这条属于本条会话吗"。
+  final Map<String, String> _messageOwners = {};
+
+  /// 这次提问的正文（助手消息 id → 提问正文）：占位补出来时要显示它。
+  final Map<String, String> _runAskTexts = {};
+
+  /// 这一轮**已经收到终态事件**的助手消息 → 终态（`failed` / `cancelled` / `complete`）。
+  ///
+  /// 收尾时"与服务端对齐"读的是库，而库里那条的终态**可能比事件晚到**
+  /// （`run.failed` 先发、Run 终态后落库）。用户此刻若正看着这条会话，
+  /// 覆盖成库里的 `streaming` 就会让失败的气泡一直转圈、连「重试」都不给。
+  /// 所以：终态以事件为准，库里的内容（正文 / parts）照用，**只把状态钉成终态**。
+  ///
+  /// 什么时候失效：命中一次对齐之后即消费掉；用户重试（同一条 id 重新开始流式）
+  /// 时也会清掉（见 `_consumeRun` 开头）。
+  final Map<String, String> _settledStatuses = {};
+
+  /// 把 [_settledStatuses] 里记下的终态盖到当前消息清单上（正文 / parts 仍是库里那份）。
+  void _applySettledStatuses() {
+    if (_settledStatuses.isEmpty) return;
+    messages = [
+      for (final m in messages)
+        if (_settledStatuses.containsKey(m.id))
+          m.copyWith(
+            status: _settledStatuses[m.id],
+            // 复用 old 的其余字段；状态用事件判定的那个
+          )
         else
           m,
     ];
@@ -4427,7 +4719,13 @@ class AiWorkspaceStore extends ChangeNotifier {
     List<AiMessagePart>? parts,
   }) {
     final index = messages.indexWhere((m) => m.id == id);
-    if (index < 0) return;
+    // 这一条不在**屏幕上的那一页**（并发时用户正在看别的会话）：不改屏，但要把
+    // 终态记下来 —— 之后对齐库时，库里那条可能还停在 `streaming`（后端状态落库
+    // 晚于事件），不记的话屏幕会一直转圈，而它其实早就失败了。
+    if (index < 0) {
+      if (status != null) _settledStatuses[id] = status;
+      return;
+    }
     final next = List<AiMessage>.of(messages);
     next[index] = messages[index].copyWith(
       text: text,
@@ -4464,21 +4762,35 @@ class AiWorkspaceStore extends ChangeNotifier {
       updatedAt: DateTime.now(),
     );
     conversation = updated;
+    // ⚠ 只就地替换**这一条**，不要把它挪到列表最前面：`conversation` 反映的是
+    // "这一页显示的那条会话在跑"，并发之后它完全可能是**后台**的那一条 ——
+    // 用户正在看的 B 并没有新长消息，把 A 顶到最前会让同一条标题出现两次
+    // （AppBar 一次、列表一次）。列表顺序由后端的 `updated_at DESC` 与
+    // `_mergeConversationList` 决定。
     conversations = [
-      updated,
       for (final c in conversations)
-        if (c.id != conv.id) c,
+        if (c.id == conv.id) updated else c,
     ];
   }
 
   Future<void> _reloadMessages(String conversationId) async {
     try {
-      // 已切换到其他会话：本次对齐针对**那条**会话，不能把旧会话的消息
-      // 盖进当前屏幕（否则 B 会话里会突然冒出 A 会话的消息）。
-      if (conversation?.id != conversationId) return;
       final fresh = await _source.listMessages(conversationId);
+      // ⚠ 这一句必须在 **await 之后**再判断一次（取回消息是需要时间的）。
+      //
+      // 并发之后"切到别的会话"是常态：A 跑完时用户可能正在看 B，这时 A 那一份
+      // 从库里读回来的消息**绝不能盖到 B 的屏幕上**（表现为 B 里突然冒出 A 的对话）。
+      // 注释一直这么写，但早先把它放在 await 之前 —— 检查的是"发起时"，
+      // 而真正会出错的是"回来时"。
+      if (conversation?.id != conversationId) return;
       // 后端可能还没落 parts（消息仍在写库）：保留事件里拿到的那些，别把工具卡擦掉
       final known = {for (final m in messages) m.id: m.parts};
+      // 正文同理：库里那条整轮跑完才落库，用户点回这条会话时屏幕上那条**已经有内容**，
+      // 这一次对齐读回来的却是空的 —— 不能拿空串把已经显示的答复冲掉。
+      final knownText = {
+        for (final m in messages)
+          if (m.text.isNotEmpty) m.id: m,
+      };
       // 同理，正文 / 状态以"内存里正在长的那份"兜底（库里要等整轮跑完才有）
       messages = _overlayInflight([
         for (final m in fresh)
@@ -4487,6 +4799,21 @@ class AiWorkspaceStore extends ChangeNotifier {
           else
             m,
       ]);
+      // 同一条消息：库里那份更空（正文丢了 / 还没写）就保留本页这份
+      messages = [
+        for (final m in messages)
+          if (knownText.containsKey(m.id) &&
+              m.text.isEmpty &&
+              m.status != 'failed')
+            knownText[m.id]!.copyWith(
+              status: _settledStatuses[m.id] ?? knownText[m.id]!.status,
+              parts: m.parts.isNotEmpty ? m.parts : knownText[m.id]!.parts,
+            )
+          else
+            m,
+      ];
+      // 事件已判定的终态优先于库里那份（库里可能还停在 running / streaming）
+      _applySettledStatuses();
       _pruneLiveState();
       _pruneQuestionAnswers();
       // 失败原因只跟着"仍然失败"的那条：重试成功 / 状态被改写之后，
@@ -4508,6 +4835,48 @@ class AiWorkspaceStore extends ChangeNotifier {
     }
   }
 
+  /// 用后端那份会话列表刷新本机列表，但**不冲掉还在跑的那几条会话**。
+  ///
+  /// 并发下这条路径不再只属于"当前会话"，而是每条跑完的会话各走一次；后端那份里
+  /// 正在生成的助手消息**还没落库**（整轮跑完才写），于是它的 `messageCount` 仍是
+  /// 旧值。直接整表覆盖，列表上那条会话的消息数会从"刚发出的 N 条"跳回 N-1，
+  /// 看起来像消息丢了。所以：在跑的会话，条数与时间戳保留本机乐观值；
+  /// 列表的**顺序**仍以后端为准（最近有动静的排前面），后端漏掉的会话追加在后。
+  void _mergeConversationList(List<AiConversation> fresh) {
+    final local = {for (final c in conversations) c.id: c};
+    // 正在显示的那条：它在本机的乐观值同样要保住（后端那份在整轮跑完前是旧值，
+    // 整表覆盖会让标题栏的"N 条消息"跳回 N-1，看起来像消息丢了）。
+    // 别的会话跑完时也会走到这里，而此刻用户看着的可能是**另一条**会话。
+    final viewing = conversation?.id;
+    final merged = <AiConversation>[];
+    for (final c in fresh) {
+      final mine = local[c.id];
+      final keepMine = _activeRuns.containsKey(c.id) || c.id == viewing;
+      if (mine != null && keepMine) {
+        if (mine.messageCount <= c.messageCount) {
+          merged.add(c);
+          continue;
+        }
+        final mineAt = mine.updatedAt;
+        final serverAt = c.updatedAt;
+        final later = mineAt == null
+            ? serverAt
+            : (serverAt == null || mineAt.isAfter(serverAt) ? mineAt : serverAt);
+        merged.add(
+          c.copyWith(messageCount: mine.messageCount, updatedAt: later),
+        );
+      } else {
+        merged.add(c);
+      }
+    }
+    final seen = {for (final c in merged) c.id};
+    merged.addAll([
+      for (final c in conversations)
+        if (!seen.contains(c.id)) c,
+    ]);
+    conversations = merged;
+  }
+
   void clearNotice() {
     notice = null;
     notifyListeners();
@@ -4527,3 +4896,4 @@ class AiWorkspaceStore extends ChangeNotifier {
 extension _FirstOrNull<T> on Iterable<T> {
   T? get firstOrNull => isEmpty ? null : first;
 }
+

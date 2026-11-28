@@ -201,15 +201,25 @@ void main() {
     expect(source.started[1].conversationId, 'c2');
     expect(store.sending, isTrue);
 
-    // 两条会话各自在跑；A 的队列还在，B 的队列是空的。
-    expect(store.queuedMessages, isEmpty);
+    // 两条会话各自在跑：队列是**一条列表**，容纳各会话排着的提问；
+    // 这里只有 A 排着的「甲的第二问」，B 那条不在队列里（它已经真的发出去了）。
+    expect(store.queuedMessages.map((e) => e.preview), ['甲的第二问']);
+    expect(
+      store.queuedMessages.every((e) => e.conversationId == 'c1'),
+      isTrue,
+      reason: 'B 的提问不该被排进队列',
+    );
     await store.openConversation('c1');
     expect(store.sending, isTrue);
     expect(store.queuedMessages.map((e) => e.preview), ['甲的第二问']);
 
     // 后台会话收尾不能盖掉当前屏幕的消息。
     await store.openConversation('c2');
+    // 假源的库里没有消息（`listMessages` 恒空），所以屏幕上是本机乐观插入的
+    // **提问 + 助手占位**两条（刚发出、库里还没落进这一轮）。
     expect(store.messages, hasLength(2));
+    expect(store.messages.last.conversationId, 'c2');
+    expect(store.messages.last.status, 'streaming');
     source.emit('r1', const AiRunEvent('text.delta', {'text': '甲还在写'}));
     await source.finish('r1', text: '甲答完了');
     // A 的队列接上第二条：这是**同一条会话自己的**接续，不会影响 B。
@@ -219,7 +229,14 @@ void main() {
     );
     expect(source.started[2].conversationId, 'c1');
     expect(source.started[2].text, '甲的第二问');
-    expect(store.messages, hasLength(2), reason: 'A 收尾只重读 A，不能动 B 的气泡');
+    // ⚠ 上面那次 `_waitFor` 让出过控制权：A 的接续把它自己切成了当前会话，这不算错 ——
+    // 要验的是"A 的操作没有把 A 的气泡写进 B 的页面"，所以先把用户手动切回 B 再验。
+    await store.openConversation('c2');
+    expect(
+      store.messages.every((m) => m.conversationId == 'c2'),
+      isTrue,
+      reason: 'A 收尾只重读 A，不能把 A 的气泡塞进 B（实际：${store.messages.map((m) => '${m.id}/${m.conversationId}/${m.status}').join(', ')}）',
+    );
     expect(store.sending, isTrue, reason: 'B 的这一轮还在跑');
 
     await source.finish('r3', text: '甲第二问的答复');
