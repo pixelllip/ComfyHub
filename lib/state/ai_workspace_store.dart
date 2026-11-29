@@ -2142,7 +2142,7 @@ class AiWorkspaceStore extends ChangeNotifier {
       next.insert(0, current);
     }
     // 顺序以后端那份为准（`updated_at DESC`），只把"新对话"提到第一条
-    final placed = _placeNewConversation(next);
+    final placed = _placeCurrent(next);
     if (_sameConversationList(conversations, placed)) return false;
     conversations = placed;
     notifyListeners();
@@ -2150,46 +2150,34 @@ class AiWorkspaceStore extends ChangeNotifier {
   }
 
   // -----------------------------------------------------------------------
-  //  列表顺序：**只有"新对话"在第一条**，其余一条都不动
+  //  列表顺序：**当前这条排最前，其余一动不动**
   // -----------------------------------------------------------------------
 
-  /// 正在编辑、且允许"置顶"的那条会话（**只有空的新对话**，见 [newConversation]）。
+  /// 把**当前会话**放到列表最前，其余会话保持原来的相对顺序。
   ///
-  /// 规则（2026-11-29 用户两次纠正后定稿）：
-  ///   * **只有"新对话"（一条消息都没有）排第一** —— 冷启动落在的那条 / 点「新建对话」
-  ///     建出来的那条；
-  ///   * **点一条历史会话，什么都不挪**：用户是去看它，不是要把它从原位置揪出来
-  ///     （前一版"点哪条哪条到最前"被用户否掉了）；
-  ///   * 冷启动复用哪条空壳，就把它放到第一条 —— 这样第一条**永远就是当前打开的那条**，
-  ///     否则会出现"正在聊的和列表第一条是两个东西"。
-  ///
-  /// 除这一条之外，顺序完全交给后端的 `updated_at DESC`（以及后端刷新时带回来的
-  /// 那一份），前端不按时间重排 —— 整体重排曾经把两条记录"对调"（见 docs/pitfalls.md）。
-  AiConversation? _topNewConversation;
-
-  /// 把 [items] 里的 [_topNewConversation] 挪到第一条，其余相对顺序原样。
-  List<AiConversation> _placeNewConversation(List<AiConversation> items) {
-    final top = _topNewConversation;
-    if (top == null) return List.of(items);
+  /// 踩过的坑：第一版把"其余"按 `updatedAt` 重排了一遍，而空壳会话的 `updated_at`
+  /// 是它被建出来那一刻（几天前）—— 于是"当前那条沉底 + 其余按时间跳"，界面上就是
+  /// "点一条，两条记录对调"。所以这里只挪当前这一条。
+  List<AiConversation> _placeCurrent(List<AiConversation> items) {
+    final current = conversation;
+    if (current == null) return List.of(items);
     final rest = <AiConversation>[];
     AiConversation? hit;
     for (final c in items) {
-      if (c.id == top.id) {
+      if (c.id == current.id) {
         hit ??= c;
         continue;
       }
       if (rest.any((x) => x.id == c.id)) continue;
       rest.add(c);
     }
-    return [hit ?? top, ...rest];
+    return [hit ?? current, ...rest];
   }
 
-  /// 就地把"新对话"挪到最前（其余顺序不变）。
-  ///
-  /// 内容没变时连列表实例都不换：`_ConversationList` 是"实例变了才重绘"的。
-  void _moveNewConversationToTop() {
+  /// 就地把当前会话挪到最前（其余顺序不变）。
+  void _moveCurrentToTop() {
     if (conversations.isEmpty) return;
-    final placed = _placeNewConversation(conversations);
+    final placed = _placeCurrent(conversations);
     var same = placed.length == conversations.length;
     for (var i = 0; same && i < placed.length; i++) {
       if (!identical(placed[i], conversations[i])) same = false;
@@ -2559,7 +2547,7 @@ class AiWorkspaceStore extends ChangeNotifier {
     }
     // 冷启动落在哪条空壳上，那条就是"新对话"，排在第一条（其余一条都不动）——
     // 否则会出现"正在聊的那条在列表中间、第一条却是另一条空壳"。
-    _topNewConversation = reusable.first;
+
     _openEmptyConversation(reusable.first);
   }
 
@@ -2722,7 +2710,6 @@ class AiWorkspaceStore extends ChangeNotifier {
       // 复用的对象只认**本次运行里自己新建的**空壳，桌面下来的会话一行都不碰。
       final shell = await _reusableShell();
       if (shell != null) {
-        _topNewConversation = shell;
         _openEmptyConversation(shell);
         await _clearDraft(shell.id);
       } else {
@@ -2766,17 +2753,14 @@ class AiWorkspaceStore extends ChangeNotifier {
     );
     _sessionShells.add(conv.id);
     conversations = [conv, ...conversations];
-    _topNewConversation = conv;
     _openEmptyConversation(conv);
   }
 
   /// 切到一条空会话：消息、附件托盘、流式状态一起清干净。
   ///
-  /// ⚠ **只把"新对话"挪到第一条**（[_topNewConversation] 已由调用方设好），
-  /// 不拿"当前会话"去置顶：用户点开一条历史会话只是去看它，不代表它要换位置。
   void _openEmptyConversation(AiConversation conv) {
     conversation = conv;
-    _moveNewConversationToTop();
+    _moveCurrentToTop();
     messages = const [];
     // 按需取回的正文只属于**上一页那一份** `messages`：不带过去
     _loadedBodies.clear();
@@ -2791,13 +2775,13 @@ class AiWorkspaceStore extends ChangeNotifier {
 
   /// 打开历史会话。切走时**不删**上一条（哪怕它看着是空的）。
   ///
-  /// ⚠ **列表顺序一条都不动**（2026-11-29 用户明确要求）：只有"新对话"在第一条，
-  /// 点开哪条历史会话都只是在原地打开它 —— 上一版"点哪条哪条到最前"被否掉了。
+  /// 点哪一条，就把那一条挪到列表最前，其余顺序原样。
   Future<void> openConversation(String id) async {
     if (conversation?.id == id) return;
     try {
       await _stashAttachments();
       conversation = conversations.firstWhere((c) => c.id == id);
+      _moveCurrentToTop();
       // 按需取回的正文只属于**上一页那一份** `messages`：换会话就作废
       _loadedBodies.clear();
       _bodyErrors.clear();
@@ -5064,7 +5048,7 @@ class AiWorkspaceStore extends ChangeNotifier {
       for (final c in merged)
         if (!conversations.any((x) => x.id == c.id)) c,
     ];
-    conversations = _placeNewConversation(placed);
+    conversations = _placeCurrent(placed);
   }
 
   void clearNotice() {
