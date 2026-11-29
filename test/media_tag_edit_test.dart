@@ -19,6 +19,7 @@ import 'package:viewer/core/settings_store.dart';
 import 'package:viewer/pages/media_detail_page.dart';
 import 'package:viewer/state/library_store.dart';
 import 'package:viewer/state/nsfw_store.dart';
+import 'test_helpers.dart';
 
 Map<String, dynamic> _mediaJson(List<String> ownTags) => {
   'id': 1,
@@ -58,6 +59,7 @@ Map<String, dynamic> _promptJson() => {
 };
 
 void main() {
+  disableDetailWindowsForTest();
   testWidgets('详情页：能编辑产物标签，保存后重新加载', (tester) async {
     tester.view.physicalSize = const Size(1200, 900);
     tester.view.devicePixelRatio = 1.0;

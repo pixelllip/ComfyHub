@@ -40,15 +40,9 @@ dependencies:
   intl: ^0.20.3
 
   # --- 媒体播放 ---
-  # Windows 视频：media_kit（libmpv + GPU 渲染/硬解），libplacebo 做视频 tone mapping。
-  # 本地缓冲开大：4K 高码率文件来回拖动时不至于频繁重新读盘/解码。
-  media_kit: ^1.2.6
-  media_kit_video: ^2.0.1
-  media_kit_libs_windows_video: ^1.0.11
-  # 安卓 / iOS 走**官方** video_player（`video_player_win` 只有 Windows 实现，
-  # 手机上的表现曾经是"当前平台不支持内嵌播放"）。两份实现由
-  # lib/widgets/video_view.dart 的 PlatformVideoView 按平台分派 ——
-  # 它们不是二选一：**两个都要留着**。
+  # Windows 视频：改用系统播放器（见 widgets/windows_video_card.dart），
+  # 不再内嵌 libmpv（media_kit），省 ~30MB 且解决 4K 掉帧问题。
+  # 安卓 / iOS 走**官方** video_player 内嵌播放。
   video_player: ^2.14.0
   audioplayers: ^6.8.1
 

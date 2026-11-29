@@ -334,7 +334,9 @@ foreach ($c in $manifest.components) {
                 # App 使用其中的旧库启动）。
                 # ⚠ 仅**不复制**：源目录中的文件不删除（该数据可能是唯一一份旧库，
                 # 见 bundle_backend.cmake ④ 的实测）。
-                $runtimeJunk = @('.db/**', 'storage/**', '.run/**', 'app-support/**', '_leftover-data/**')
+                $runtimeJunk = @('.db/**', 'storage/**', '.run/**', 'app-support/**', '_leftover-data/**',
+                                 'comfyui/**', 'backend/*.bak-*',
+                                 'skills/builtin/aesthetic-direction/references/11-26/**')
                 if ($srcFull -eq $dstFull) {
                     Say '    就地装配：Flutter 产物本来就在输出目录里，跳过拷贝' 'DarkGray'
                     Say '    运行期数据在装配时已经挪进 _leftover-data\，不进包也不删' 'DarkGray'

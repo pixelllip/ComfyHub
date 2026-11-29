@@ -22,6 +22,7 @@ import 'package:viewer/pages/media_detail_page.dart';
 import 'package:viewer/state/library_store.dart';
 import 'package:viewer/state/nsfw_store.dart';
 import 'package:viewer/widgets/zoomable_image_view.dart';
+import 'test_helpers.dart';
 
 Map<String, dynamic> _mediaJson(
   int id, {
@@ -139,6 +140,7 @@ void _surface(WidgetTester tester, Size size) {
 }
 
 void main() {
+  disableDetailWindowsForTest();
   // -------------------------------------------------------------------------
   //  ① 窄屏不许 overflow
   // -------------------------------------------------------------------------

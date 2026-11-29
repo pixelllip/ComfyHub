@@ -17,6 +17,7 @@ import 'package:viewer/core/settings_store.dart';
 import 'package:viewer/pages/media_detail_page.dart';
 import 'package:viewer/state/library_store.dart';
 import 'package:viewer/state/nsfw_store.dart';
+import 'test_helpers.dart';
 
 Map<String, dynamic> _mediaJson() => {
   'id': 1,
@@ -55,6 +56,7 @@ Map<String, dynamic> _promptJson() => {
 };
 
 void main() {
+  disableDetailWindowsForTest();
   testWidgets('存为预设：请求体带上源提示词的 id，工作流一起复制', (tester) async {
     tester.view.physicalSize = const Size(1200, 900);
     tester.view.devicePixelRatio = 1.0;

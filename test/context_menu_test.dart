@@ -23,6 +23,7 @@ import 'package:viewer/pages/gallery_page.dart';
 import 'package:viewer/pages/media_detail_page.dart';
 import 'package:viewer/state/library_store.dart';
 import 'package:viewer/widgets/zoomable_image_view.dart';
+import 'test_helpers.dart';
 
 const _positive =
     'cyberpunk city street at night, heavy rain, neon signs reflecting on wet asphalt';
@@ -167,6 +168,7 @@ List<String> _captureClipboard(WidgetTester tester) {
 bool _called(String prefix) => _log.any((e) => e.startsWith(prefix));
 
 void main() {
+  disableDetailWindowsForTest();
   setUp(() {
     _log = [];
     // 用例期望的地址是出厂默认 `http://127.0.0.1:8080`。而后端端口现在是**自动挑的**

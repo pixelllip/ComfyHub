@@ -23,6 +23,7 @@ import 'package:viewer/pages/prompt_detail_page.dart';
 import 'package:viewer/state/library_store.dart';
 import 'package:viewer/widgets/common.dart';
 import 'package:viewer/widgets/zoomable_image_view.dart';
+import 'test_helpers.dart';
 
 // ---------------------------------------------------------------------------
 //  假数据
@@ -190,6 +191,7 @@ Future<void> _tapVisible(WidgetTester tester, Finder finder) async {
 bool _called(String prefix) => _log.any((e) => e.startsWith(prefix));
 
 void main() {
+  disableDetailWindowsForTest();
   setUp(() => _log = []);
 
   testWidgets('画廊能渲染出后端返回的产物', (tester) async {

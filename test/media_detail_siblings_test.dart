@@ -26,6 +26,7 @@ import 'package:viewer/pages/media_detail_page.dart';
 import 'package:viewer/state/library_store.dart';
 import 'package:viewer/state/nsfw_store.dart';
 import 'package:viewer/models/models.dart';
+import 'test_helpers.dart';
 
 Map<String, dynamic> _mediaJson(
   int id, {
@@ -117,6 +118,7 @@ void _surface(WidgetTester tester, Size size) {
 }
 
 void main() {
+  disableDetailWindowsForTest();
   TestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets('传了示例组就只在这一组里切换，不再问画廊集合', (tester) async {

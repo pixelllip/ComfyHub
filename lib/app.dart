@@ -18,6 +18,7 @@ import 'core/system_notifications.dart';
 import 'core/theme.dart';
 import 'models/models.dart';
 import 'pages/ai_home_page.dart';
+import 'pages/detail_window_manager.dart';
 import 'pages/gallery_page.dart';
 import 'pages/prompts_page.dart';
 import 'pages/settings_page.dart';
@@ -119,6 +120,17 @@ class ComfyHubApp extends StatelessWidget {
           theme: _themeFor(Brightness.light),
           darkTheme: _themeFor(Brightness.dark),
           home: const HomeShell(),
+          // 桌面端多窗口：详情页在独立原生窗口中打开（Flutter 3.50 Windowing API）。
+          // DetailWindowHost 持有所有详情窗口的 Window widget，
+          // 它们在主窗口中不可见，但必须在 widget 树中才能渲染到原生窗口。
+          builder: DetailWindowManager.supported
+              ? (context, child) => Stack(
+                    children: [
+                      ?child,
+                      const DetailWindowHost(),
+                    ],
+                  )
+              : null,
         ),
       ),
     );

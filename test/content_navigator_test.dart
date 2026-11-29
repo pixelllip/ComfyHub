@@ -28,6 +28,7 @@ import 'package:viewer/pages/prompts_page.dart';
 import 'package:viewer/state/ai_workspace_store.dart';
 import 'package:viewer/state/library_store.dart';
 import 'package:viewer/state/nsfw_store.dart';
+import 'test_helpers.dart';
 
 Map<String, dynamic> _mediaJson() => {
   'id': 1,
@@ -109,6 +110,7 @@ Future<Widget> _shell() async {
 }
 
 void main() {
+  disableDetailWindowsForTest();
   testWidgets('产物详情压在内容区里：侧边栏仍在、位置不变', (tester) async {
     tester.view.physicalSize = const Size(1600, 1100);
     tester.view.devicePixelRatio = 1.0;

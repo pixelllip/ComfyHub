@@ -2,7 +2,6 @@ import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
-import 'package:media_kit/media_kit.dart';
 
 import 'app.dart';
 import 'core/app_presence.dart';
@@ -21,15 +20,8 @@ Future<void> main() async {
   // （`local_notifier.setup`，见 core/system_notifications.dart 的 init）。
   // 失败只留日志：通知是顺带提醒，不能拦住启动。
   await SystemNotifications.init();
-  // ⚠ **只在有 libmpv 的平台上初始化**（Windows）。
-  //
-  // 安卓 / iOS 的内嵌播放走官方 `video_player`（见 `widgets/video_view.dart` 的
-  // `PlatformVideoView`），APK 里根本没有 `libmpv.so`。以前这行无条件调用，
-  // 于是在真机上 `MediaKit.ensureInitialized` 直接抛 `Cannot find libmpv.so`，
-  // `main()` 在 `runApp` 之前就结束了 —— 现象是**黑屏卡在启动页**（2026-11-15 真机）。
-  if (!kIsWeb && Platform.isWindows) {
-    MediaKit.ensureInitialized();
-  }
+  // media_kit 已移除：Windows 视频改用系统播放器（见 widgets/windows_video_card.dart），
+  // 手机端走官方 video_player。media_kit 已移除，不再需要初始化。
   // 必须在第一次碰 SharedPreferences 之前装（见 portable_paths.dart 文件头）：
   // 受限会话里 ComfyHub.exe 写不了 %APPDATA%，偏好保存一直报 errno 5；
   // 默认位置写得进的正常机器上这一步是空操作。

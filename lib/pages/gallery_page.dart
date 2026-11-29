@@ -20,6 +20,7 @@ import '../widgets/paged_swipe.dart';
 import '../widgets/tag_editor.dart';
 import '../widgets/upload_sheet.dart';
 import 'media_detail_page.dart';
+import 'detail_window_manager.dart';
 import 'prompts_page.dart' show confirmDialog;
 
 class GalleryPage extends StatefulWidget {
@@ -160,7 +161,15 @@ class GalleryPageState extends State<GalleryPage> {
   Future<void> refreshOnEnter() => context.read<LibraryStore>().refreshAll();
 
   /// 打开详情页，回来后刷新（删除 / 收藏 / 打标签都会改变列表）。
+  ///
+  /// Windows 桌面：在**独立窗口**中打开（Flutter 3.50 Windowing API），
+  /// 主窗口保持画廊不变，详情窗口可以独立调整大小、移动、关闭。
+  /// 其他平台：Navigator.push 覆盖当前页。
   Future<void> _openDetail(int mediaId) async {
+    if (DetailWindowManager.supported) {
+      DetailWindowManager.openMediaDetail(context, mediaId: mediaId);
+      return;
+    }
     final store = context.read<LibraryStore>();
     await Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => MediaDetailPage(mediaId: mediaId)),

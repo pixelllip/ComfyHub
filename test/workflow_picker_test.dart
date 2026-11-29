@@ -3,11 +3,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:viewer/models/models.dart';
 import 'package:viewer/widgets/workflow_blueprint_page.dart';
 import 'package:viewer/widgets/workflow_picker.dart';
+import 'test_helpers.dart';
 
 /// 「选择现有工作流」对话框：修改日期 / 来源 / 蓝图入口 / 只读锁。
 ///
 /// 只喂假数据，不碰网络。
 void main() {
+  disableDetailWindowsForTest();
   ComfyWorkflowFile file({int galleryMediaCount = 2}) => ComfyWorkflowFile(
     name: 'moss t2i.json',
     path: r'D:\comfy\workflows\moss t2i.json',

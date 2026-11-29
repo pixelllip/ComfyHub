@@ -77,3 +77,16 @@ http-body-util = "0.1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # 夹具要写**带 tEXt 文本块的真 PNG**（ComfyUI 就是把 prompt 写在那儿）——png 会自动算 CRC
 png = "0.17"
+
+# ── Release 体积优化 ──────────────────────────────────────────────
+# 默认 release 不做 LTO、不 strip，二进制里带着完整的符号表和未内联的跨 crate 调用。
+#   lto = "thin"       —— 轻量链接时优化（fat LTO 内存不够，thin 效果接近且省内存）
+#   strip = true       —— 剥掉符号表
+#   opt-level = "z"    —— 以体积为首要目标优化
+#   panic = "abort"    —— 去掉 unwinding 运行时（后端是单文件服务，
+#                         panic 时进程退出由 App 重启，不需要 catch_unwind）
+[profile.release]
+lto = "thin"
+strip = true
+opt-level = "z"
+panic = "abort"

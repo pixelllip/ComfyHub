@@ -11,6 +11,7 @@ import '../widgets/adaptive_layout.dart';
 import '../widgets/common.dart';
 import '../widgets/nsfw_blur.dart';
 import 'media_detail_page.dart';
+import 'detail_window_manager.dart';
 
 /// 卡片种类。角色卡与画风卡**同等地位**，只是语义与文案不同。
 enum CardKind {
@@ -330,6 +331,14 @@ class CardsViewState extends State<CardsView> {
       return;
     }
     if (store.api.baseUrl.isEmpty) return;
+    if (DetailWindowManager.supported) {
+      DetailWindowManager.openMediaDetail(
+        context,
+        mediaId: media.id,
+        siblings: card.examples,
+      );
+      return;
+    }
     Navigator.of(context).push(
       MaterialPageRoute(
         // 详情页的左右切换只在这张卡挂载的示例中进行 —— 不传入时它会按

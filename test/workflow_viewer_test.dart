@@ -22,6 +22,7 @@ import 'package:viewer/pages/media_detail_page.dart';
 import 'package:viewer/pages/prompt_detail_page.dart';
 import 'package:viewer/state/library_store.dart';
 import 'package:viewer/widgets/workflow_viewer.dart';
+import 'test_helpers.dart';
 
 // ---------------------------------------------------------------------------
 //  假数据
@@ -182,6 +183,7 @@ List<String> _captureClipboard(WidgetTester tester) {
 }
 
 void main() {
+  disableDetailWindowsForTest();
   testWidgets('读取过程中先转圈，读完再显示内容', (tester) async {
     final completer = Completer<String?>();
     await tester.pumpWidget(

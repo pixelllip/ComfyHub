@@ -25,6 +25,7 @@ import 'package:viewer/core/settings_store.dart';
 import 'package:viewer/pages/ai_home_page.dart';
 import 'package:viewer/state/ai_workspace_store.dart';
 import 'package:viewer/widgets/workflow_blueprint_page.dart';
+import 'test_helpers.dart';
 
 /// 每次创建 Run 的请求体（按顺序）。
 final List<Map<String, dynamic>> runBodies = [];
@@ -381,6 +382,7 @@ bool _containsSignature(Uint8List haystack) {
 }
 
 void main() {
+  disableDetailWindowsForTest();
   setUp(() {
     runBodies.clear();
     uploadCalls = 0;

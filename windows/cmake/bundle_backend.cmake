@@ -109,6 +109,24 @@ foreach(_junk ".db" "storage" ".run" "app-support")
   endif()
 endforeach()
 
+# ④b 清理不该进发布包的开发残留（直接删除，这些不是用户数据）
+#   comfyui/          —— 开发期的 ComfyUI 配置/输出残留
+#   backend/*.bak-*   —— 旧后端备份
+#   skills 参考图片   —— aesthetic-direction 的测试参考图（~16MB）
+if(EXISTS "${_bundle}/comfyui")
+  file(REMOVE_RECURSE "${_bundle}/comfyui")
+  message(STATUS "ComfyHub: 已清理 comfyui/ 开发残留")
+endif()
+file(GLOB _bak_files "${_bundle}/backend/*.bak-*")
+if(_bak_files)
+  file(REMOVE ${_bak_files})
+  message(STATUS "ComfyHub: 已清理 backend/*.bak-* 旧备份")
+endif()
+if(EXISTS "${_bundle}/skills/builtin/aesthetic-direction/references/11-26")
+  file(REMOVE_RECURSE "${_bundle}/skills/builtin/aesthetic-direction/references/11-26")
+  message(STATUS "ComfyHub: 已清理 skills 参考图片（~16MB）")
+endif()
+
 # ⑤ 数据目录指针跟着走：`data-dir.json` 有就带进产物
 #
 # 复制出的构建需要仍是**同一份数据**。指针在别的机器上

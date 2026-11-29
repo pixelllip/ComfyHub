@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import '../core/layout_constants.dart';
 import '../core/theme.dart';
 import '../core/workflow_blueprint.dart';
+import '../pages/detail_window_manager.dart';
 import 'app_menu.dart';
 import 'markdown_view.dart';
 import 'workflow_blueprint_painter.dart';
@@ -33,6 +34,9 @@ typedef BlueprintSave = Future<SavedWorkflow> Function(
 ///
 /// 蓝图**不在弹窗里**：弹窗正文被 clamp 在 760×460，而库内真实工作流的坐标包围盒
 /// 实测约 9600×2400 —— 塞进去初始缩放只有 8%，没法看（研究文档 §6.4）。
+///
+/// Windows 桌面：在**独立窗口**中打开（Flutter 3.50 Windowing API），
+/// 主窗口保持当前页面不变，蓝图窗口可以独立调整大小、移动、关闭。
 Future<void> showWorkflowBlueprint(
   BuildContext context, {
   required String title,
@@ -42,6 +46,18 @@ Future<void> showWorkflowBlueprint(
   bool readOnly = false,
   String? readOnlyReason,
 }) {
+  if (DetailWindowManager.supported) {
+    DetailWindowManager.openWorkflowBlueprint(
+      context,
+      title: title,
+      raw: raw,
+      diagnose: diagnose,
+      save: save,
+      readOnly: readOnly,
+      readOnlyReason: readOnlyReason,
+    );
+    return Future.value();
+  }
   return Navigator.of(context, rootNavigator: true).push<void>(
     MaterialPageRoute<void>(
       fullscreenDialog: true,

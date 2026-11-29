@@ -33,6 +33,7 @@ import 'package:viewer/pages/media_detail_page.dart';
 import 'package:viewer/state/ai_workspace_store.dart';
 import 'package:viewer/state/library_store.dart';
 import 'package:viewer/widgets/nsfw_blur.dart';
+import 'test_helpers.dart';
 
 /// 记录这次用例里后端收到的请求，用来断言"界面上的动作真的打到了对的接口"。
 class _Recorder {
@@ -563,6 +564,7 @@ Future<LibraryStore> _libraryStore(List<String> calls) async {
 }
 
 void main() {
+  disableDetailWindowsForTest();
   // 纯 dart 用例也要用 SharedPreferences 的 mock（草稿 / 上次模型记录）
   TestWidgetsFlutterBinding.ensureInitialized();
 

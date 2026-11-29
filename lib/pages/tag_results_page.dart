@@ -7,6 +7,7 @@ import '../widgets/common.dart';
 import '../widgets/media_thumb.dart';
 import 'media_detail_page.dart';
 import 'prompt_detail_page.dart';
+import 'detail_window_manager.dart';
 
 /// 单个标签的搜索结果页：同时列出该标签下的提示词与生成产物。
 /// 这是「提示词可用 tag 搜索」最直观的入口。
@@ -130,17 +131,23 @@ class _TagResultsPageState extends State<TagResultsPage>
                               ),
                               trailing: const Icon(Icons.chevron_right),
                               onTap: () async {
-                                await Navigator.of(context).push(
-                                  MaterialPageRoute(
-                                    // 从标签页进来 = 看"这张图/这段词当初怎么配的"，
-                                    // 所以要带生成参数（预设视角才不带）
-                                    builder: (_) => PromptDetailPage(
-                                      promptId: p.id,
-                                      showParams: true,
+                                if (DetailWindowManager.supported) {
+                                  DetailWindowManager.openPromptDetail(
+                                    context,
+                                    promptId: p.id,
+                                    showParams: true,
+                                  );
+                                } else {
+                                  await Navigator.of(context).push(
+                                    MaterialPageRoute(
+                                      builder: (_) => PromptDetailPage(
+                                        promptId: p.id,
+                                        showParams: true,
+                                      ),
                                     ),
-                                  ),
-                                );
-                                await _load();
+                                  );
+                                  await _load();
+                                }
                               },
                             ),
                           );
@@ -153,8 +160,6 @@ class _TagResultsPageState extends State<TagResultsPage>
                       )
                     : GridView.builder(
                         padding: const EdgeInsets.all(16),
-                        // 同画廊网格：RepaintBoundary 由 delegate 自动加，
-                        // 这里只关掉用不上的 keep-alive 包装
                         addAutomaticKeepAlives: false,
                         gridDelegate:
                             const SliverGridDelegateWithMaxCrossAxisExtent(
@@ -167,13 +172,20 @@ class _TagResultsPageState extends State<TagResultsPage>
                         itemBuilder: (context, i) => MediaThumb(
                           media: _media[i],
                           onTap: () async {
-                            await Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (_) =>
-                                    MediaDetailPage(mediaId: _media[i].id),
-                              ),
-                            );
-                            await _load();
+                            if (DetailWindowManager.supported) {
+                              DetailWindowManager.openMediaDetail(
+                                context,
+                                mediaId: _media[i].id,
+                              );
+                            } else {
+                              await Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) =>
+                                      MediaDetailPage(mediaId: _media[i].id),
+                                ),
+                              );
+                              await _load();
+                            }
                           },
                         ),
                       ),

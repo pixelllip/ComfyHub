@@ -14,6 +14,7 @@ import '../widgets/paged_swipe.dart';
 import '../widgets/scroll_linked_title.dart';
 import '../widgets/tag_editor.dart';
 import 'cards_page.dart';
+import 'detail_window_manager.dart';
 import 'preset_run.dart';
 import 'prompt_detail_page.dart';
 import 'prompt_edit_page.dart';
@@ -288,12 +289,17 @@ class PromptsPageState extends State<PromptsPage>
     switch (_section) {
       case PresetSection.prompts:
         return FloatingActionButton.extended(
-          onPressed: () async {
-            final created = await Navigator.of(context).push<Prompt>(
-              MaterialPageRoute(builder: (_) => const PromptEditPage()),
-            );
-            if (created != null && mounted) {
-              context.read<LibraryStore>().refreshAll();
+          onPressed: () {
+            if (DetailWindowManager.supported) {
+              DetailWindowManager.openPromptEdit(context);
+            } else {
+              Navigator.of(context).push<Prompt>(
+                MaterialPageRoute(builder: (_) => const PromptEditPage()),
+              ).then((created) {
+                if (created != null && mounted) {
+                  context.read<LibraryStore>().refreshAll();
+                }
+              });
             }
           },
           icon: const Icon(Icons.add),
@@ -670,6 +676,10 @@ class PromptsPageState extends State<PromptsPage>
   );
 
   Future<void> _openDetail(BuildContext context, Prompt prompt) async {
+    if (DetailWindowManager.supported) {
+      DetailWindowManager.openPromptDetail(context, promptId: prompt.id);
+      return;
+    }
     await Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => PromptDetailPage(promptId: prompt.id)),
     );
@@ -1256,13 +1266,17 @@ class PromptCard extends StatelessWidget {
           final messenger = ScaffoldMessenger.of(context);
           switch (v) {
             case 'edit':
-              await Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => PromptEditPage(prompt: prompt),
-                ),
-              );
-              if (context.mounted) {
-                context.read<LibraryStore>().refreshAll();
+              if (DetailWindowManager.supported) {
+                DetailWindowManager.openPromptEdit(context, prompt: prompt);
+              } else {
+                await Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => PromptEditPage(prompt: prompt),
+                  ),
+                );
+                if (context.mounted) {
+                  context.read<LibraryStore>().refreshAll();
+                }
               }
               break;
             case 'toggleLock':

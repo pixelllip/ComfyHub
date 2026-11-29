@@ -11,6 +11,7 @@ import '../widgets/tag_editor.dart';
 import '../widgets/upload_sheet.dart';
 import '../widgets/workflow_viewer.dart';
 import 'media_detail_page.dart';
+import 'detail_window_manager.dart';
 import 'prompt_edit_page.dart';
 import 'prompts_page.dart' show confirmDialog;
 
@@ -478,12 +479,19 @@ class _MediaGrid extends StatelessWidget {
           itemBuilder: (context, i) => MediaThumb(
             media: media[i],
             onTap: () async {
-              await Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => MediaDetailPage(mediaId: media[i].id),
-                ),
-              );
-              await onChanged();
+              if (DetailWindowManager.supported) {
+                DetailWindowManager.openMediaDetail(
+                  context,
+                  mediaId: media[i].id,
+                );
+              } else {
+                await Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => MediaDetailPage(mediaId: media[i].id),
+                  ),
+                );
+                await onChanged();
+              }
             },
           ),
         );

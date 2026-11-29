@@ -39,6 +39,7 @@ import '../widgets/workflow_picker.dart';
 import '../widgets/workflow_viewer.dart';
 import '../widgets/zoomable_image_view.dart';
 import 'media_detail_page.dart';
+import 'detail_window_manager.dart';
 import 'train_page.dart';
 
 part 'ai_home_ask_card.dart';
@@ -1929,16 +1930,24 @@ class _MessageBubble extends StatelessWidget {
           mediaThumbUrlOf: mediaThumbUrlOf,
           // 同 `_ProducedMediaCard`：手机上的缩略图要靠这个头才不是破图
           mediaHeaders: attachmentPreviewHeaders(),
-          onOpenMedia: (mediaId, mediaIds) => Navigator.of(context).push(
-            MaterialPageRoute<void>(
-              builder: (_) => MediaDetailPage(
+          onOpenMedia: (mediaId, mediaIds) {
+            if (DetailWindowManager.supported) {
+              DetailWindowManager.openMediaDetail(
+                context,
                 mediaId: mediaId,
-                // 回执上的这一批就是详情页里的"一组"：只在这几张里左右切换，
-                // 不退回它们在画廊各自所属的分组。
                 siblingIds: mediaIds,
-              ),
-            ),
-          ),
+              );
+            } else {
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => MediaDetailPage(
+                    mediaId: mediaId,
+                    siblingIds: mediaIds,
+                  ),
+                ),
+              );
+            }
+          },
         ),
       ];
     }
@@ -3022,16 +3031,18 @@ class _ProducedMediaCard extends StatelessWidget {
   );
 
   void _openDetail(BuildContext context, int mediaId) {
+    if (DetailWindowManager.supported) {
+      DetailWindowManager.openMediaDetail(
+        context,
+        mediaId: mediaId,
+        siblingIds: mediaIds,
+      );
+      return;
+    }
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => MediaDetailPage(
           mediaId: mediaId,
-          // 这一批产物就是详情页里的"一组"：卡上能看到的几张，左右切换也只在这几张里走。
-          // 只有一张时也传（这一组就一张，不再展开到画廊里的分组）。
-          //
-          // 只传 id（缩略图条里只有 id，元数据由详情页补齐）。不传的话详情页
-          // 会按 `collectionId` 去列画廊集合 —— 一批产物可能来自多次提交，
-          // 在画廊里落在各自的分组里，于是点开哪一张就进它自己那个分组。
           siblingIds: mediaIds,
         ),
       ),
