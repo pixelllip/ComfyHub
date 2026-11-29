@@ -99,39 +99,42 @@ class ComfyHubApp extends StatelessWidget {
       // 外观跟着偏好走：`settings` 是 ChangeNotifier，切一次主题只重建**这一层**
       // （MultiProvider 里各个 store、以及 `HomeShell` 的页面状态都不受影响 ——
       // 它们挂在 Provider 上，不在这棵子树的 State 里）。
+      //
+      // 桌面端多窗口在 `MaterialApp` **外面**包一层 `DetailWindowHost`（Flutter 3.50
+      // Windowing API）：详情窗口的 `Window` 自带视图、必须挂在非渲染区（见
+      // `detail_window_manager.dart` 里 `DetailWindowHost` 的注释）。包在外面而不是放进
+      // `MaterialApp.builder`：`builder` 在 `Stack` 里，`Window` 的渲染根挂不上；
+      // 而且这里的 `child` 是主界面，`MaterialApp` 仍在它里面（别在这里查 `Theme`）。
       child: ListenableBuilder(
         listenable: settings,
-        builder: (context, _) => MaterialApp(
-          title: 'ComfyHub',
-          debugShowCheckedModeBanner: false,
-          // 界面里的所有系统级菜单（文本框右键的「复制 / 全选 / 粘贴」、
-          // 返回按钮 tooltip、日期选择器…）都由 MaterialLocalizations 提供。
-          // 不显式指定 zh_CN 的话，即使界面自身是中文，这些菜单也会是英文。
-          locale: const Locale('zh', 'CN'),
-          // Flutter 3.50 起 Material / Cupertino 的本地化 delegate 移进
-          // `material_ui`：这一个常量已经包含 Cupertino 与 Widgets 两套，
-          // 不再需要 `flutter_localizations`。
-          localizationsDelegates: GlobalMaterialLocalizations.delegates,
-          supportedLocales: const [Locale('zh', 'CN'), Locale('en')],
-          // 外观默认深色，可在设置页切浅色 / 跟随系统（`SettingsStore.themeMode`）
-          themeMode: settings.themeMode.material,
-          // 字体 / 字号 / 行高在 core/theme.dart 里统一按"中文友好"调过；
-          // 种子色来自平台强调色（取不到就是默认紫，见 core/system_accent.dart）
-          theme: _themeFor(Brightness.light),
-          darkTheme: _themeFor(Brightness.dark),
-          home: const HomeShell(),
+        builder: (context, _) {
+          // 不支持多窗口（非 Windows）时不包：主树保持原样，不引入多余的一层。
+          final app = MaterialApp(
+            title: 'ComfyHub',
+            debugShowCheckedModeBanner: false,
+            // 界面里的所有系统级菜单（文本框右键的「复制 / 全选 / 粘贴」、
+            // 返回按钮 tooltip、日期选择器…）都由 MaterialLocalizations 提供。
+            // 不显式指定 zh_CN 的话，即使界面自身是中文，这些菜单也会是英文。
+            locale: const Locale('zh', 'CN'),
+            // Flutter 3.50 起 Material / Cupertino 的本地化 delegate 移进
+            // `material_ui`：这一个常量已经包含 Cupertino 与 Widgets 两套，
+            // 不再需要 `flutter_localizations`。
+            localizationsDelegates: GlobalMaterialLocalizations.delegates,
+            supportedLocales: const [Locale('zh', 'CN'), Locale('en')],
+            // 外观默认深色，可在设置页切浅色 / 跟随系统（`SettingsStore.themeMode`）
+            themeMode: settings.themeMode.material,
+            // 字体 / 字号 / 行高在 core/theme.dart 里统一按"中文友好"调过；
+            // 种子色来自平台强调色（取不到就是默认紫，见 core/system_accent.dart）
+            theme: _themeFor(Brightness.light),
+            darkTheme: _themeFor(Brightness.dark),
+            home: const HomeShell(),
+          );
+          if (!DetailWindowManager.supported) return app;
           // 桌面端多窗口：详情页在独立原生窗口中打开（Flutter 3.50 Windowing API）。
-          // DetailWindowHost 持有所有详情窗口的 Window widget，
-          // 它们在主窗口中不可见，但必须在 widget 树中才能渲染到原生窗口。
-          builder: DetailWindowManager.supported
-              ? (context, child) => Stack(
-                    children: [
-                      ?child,
-                      const DetailWindowHost(),
-                    ],
-                  )
-              : null,
-        ),
+          // `DetailWindowHost` 持有所有详情窗口的 `Window`，并挂在 `ViewAnchor` 的
+          // `view` 槽里（`Window` 自带视图，只能从非渲染区挂起）。
+          return DetailWindowHost(child: app);
+        },
       ),
     );
   }

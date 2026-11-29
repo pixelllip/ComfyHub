@@ -263,6 +263,15 @@ class DetailWindowManager {
     _windows.clear();
   }
 
+  /// 用例专用：往窗口宿主的窗口表里塞一条内容（不建原生窗口）。
+  @visibleForTesting
+  static void addWindowForTest(Widget child) =>
+      _DetailWindowHost.instance.addWindowForTest(child);
+
+  @visibleForTesting
+  static void clearWindowsForTest() =>
+      _DetailWindowHost.instance.clearWindowsForTest();
+
   /// 把建窗失败的原因写进 `<根>\.run\dart.log`。
   ///
   /// 为什么不用 `debugPrint`：Release 版的 `debugPrint` 是空实现，
@@ -306,6 +315,24 @@ class _DetailWindowHost {
   final _windows = <WindowController, Widget>{};
   final _listeners = <VoidCallback>[];
 
+  /// 用例用：不建原生窗口，直接把"窗口内容"放进窗口表。
+  ///
+  /// 建窗要 `WindowingOwner`（VM 里没有），但"窗口宿主把窗口挂在哪"是纯 widget 树
+  /// 的判据 —— 不测它的话，宿主一旦退回 `Stack`，只有 debug 版真机上才会崩。
+  final _testWindows = <Widget>[];
+
+  @visibleForTesting
+  void addWindowForTest(Widget child) {
+    _testWindows.add(child);
+    _notify();
+  }
+
+  @visibleForTesting
+  void clearWindowsForTest() {
+    _testWindows.clear();
+    _notify();
+  }
+
   void addWindow(WindowController controller, Widget child) {
     _windows[controller] = Window(controller: controller, child: child);
     _notify();
@@ -325,12 +352,34 @@ class _DetailWindowHost {
     }
   }
 
-  List<Widget> buildWindows() => _windows.values.toList();
+  List<Widget> buildWindows() => [..._windows.values, ..._testWindows];
 }
 
 /// 主应用需要挂载的 widget：持有所有详情窗口。
+///
+/// # 为什么是 `ViewAnchor` 的 `view` 槽，而不是 `Stack`
+///
+/// `Window` 底下是一个 `View`（`_window.dart` 的 `Window.build`）—— 它在渲染树里
+/// **自成一棵树**（自带 `PipelineOwner` / `RenderView`），只能从**非渲染区**挂起。
+/// 以前这里是 `Stack(children: [windows...])`，`Stack` 是渲染组件：debug 版
+/// `RenderTreeRootElement` 会当场抛
+///
+///   The RenderObject for _RawViewInternal-[…] cannot maintain an independent
+///   render tree at its current location.
+///
+/// 建窗时注入的那层 Listener 把异常接走，界面只说一句「无法新建多窗口」；
+/// Release 版没有这条断言，所以这个缺陷只在 debug 版上看得见。
+/// `ViewAnchor` 的 `view` 槽正是「在一棵渲染树里为另一个视图留出口」的官方写法
+/// （`view.dart` 的 `ViewAnchor` 文档：它必须位于渲染区，而 `view` 槽开始一个
+/// 非渲染区）。
+///
+/// 位置：`view` 槽挂在 `MaterialApp` 之上，不能被 `HomeShell` 里那层启动覆盖物
+/// 挡住 —— 后端还在启动时点开一张产物，窗口照样要出来。
 class DetailWindowHost extends StatefulWidget {
-  const DetailWindowHost({super.key});
+  const DetailWindowHost({super.key, this.child});
+
+  /// 主界面。详情窗口挂在它外面（`ViewAnchor` 的 `child` 仍然画在主窗口里）。
+  final Widget? child;
 
   @override
   State<DetailWindowHost> createState() => _DetailWindowHostState();
@@ -356,7 +405,14 @@ class _DetailWindowHostState extends State<DetailWindowHost> {
   @override
   Widget build(BuildContext context) {
     final windows = _DetailWindowHost.instance.buildWindows();
-    if (windows.isEmpty) return const SizedBox.shrink();
-    return Stack(children: windows);
+    // 没有窗口时**不套 ViewAnchor**：主界面还是原来那棵树，
+    // 不因为「多了一个可能为空的包装」就多出一次非渲染区的边界。
+    if (windows.isEmpty) {
+      return widget.child ?? const SizedBox.shrink();
+    }
+    return ViewAnchor(
+      view: ViewCollection(views: windows),
+      child: widget.child ?? const SizedBox.shrink(),
+    );
   }
 }

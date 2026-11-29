@@ -9,12 +9,18 @@
 // enabled` —— 而界面表现只是"点了没反应"（2026-11-29 用 3.50.1 stable 原样踩到）。
 //
 // 用例跑在 VM 里、没有 WindowOwner，**建窗行为本身测不到**（只能 `flutter run -d
-// windows` 上手验）。所以这里只钉两件在源码里查得到的事：
+// windows` 上手验）。所以这里只钉三件在源码 / widget 树里查得到的事：
 //   ① 本机 Flutter SDK 的 windowing feature 对**当前 channel** 是可用的；
-//   ② 详情页四个入口都接了 `DetailWindowManager`，没有哪一处漏成了只走 Navigator。
+//   ② 详情页四个入口都接了 `DetailWindowManager`，没有哪一处漏成了只走 Navigator；
+//   ③ 详情窗口的宿主只能是 `ViewAnchor` 的 `view` 槽，不能塞进 `Stack` 这类渲染组件
+//      （2026-11-29 debug 版现场：`Stack` 下挂 `Window` 直接抛 "cannot maintain an
+//      independent render tree"，建窗被兜底成"无法新建多窗口"）。
 import 'dart:io';
+import 'dart:ui' show FlutterView, Scene, SemanticsUpdate;
 
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:viewer/pages/detail_window_manager.dart';
 
 /// 从 `flutter --version` 读出 channel（与 SDK 自己 `getBranchName()` 同源）。
 String _flutterChannel() {
@@ -25,6 +31,34 @@ String _flutterChannel() {
   final text = '${r.stdout}${r.stderr}';
   final m = RegExp(r'channel\s+(\S+)').firstMatch(text);
   return m?.group(1) ?? '';
+}
+
+/// 与 SDK 用例里的 `FakeView` 同一套做法：另起一个 viewId，但不真的往引擎提交场景。
+class _FakeView extends TestFlutterView {
+  _FakeView(FlutterView view, {this.viewId = 100})
+    : super(
+        view: view,
+        platformDispatcher: view.platformDispatcher as TestPlatformDispatcher,
+        display: view.display as TestDisplay,
+      );
+
+  @override
+  final int viewId;
+
+  @override
+  void render(Scene scene, {Size? size}) {}
+
+  @override
+  void updateSemantics(SemanticsUpdate update) {}
+}
+
+/// 一个"自带视图"的子树：结构与 `Window.build` 一致（`WindowScope` 之下的 `View`）。
+/// 每个视图要有自己的 viewId（渲染绑定按 viewId 登记，重复会命中断言）。
+Widget _viewLike(WidgetTester tester, {int viewId = 100, Widget? child}) {
+  return View(
+    view: _FakeView(tester.view, viewId: viewId),
+    child: child ?? const SizedBox.expand(),
+  );
 }
 
 void main() {
@@ -97,4 +131,97 @@ void main() {
       );
     }
   });
+
+  // ③ 的回归防线：把"详情窗口往哪儿挂"这件事验成结构断言。
+  //
+  // 真机上 debug 版抛的是 `RenderTreeRootElement` 的那句 "cannot maintain an
+  // independent render tree"。VM 里没有 windowing 特性，连 `Window` 都建不出来，
+  // 所以这里只用**普通 `View`**（与 `Window.build` 同形：`View(view: …)`）验证
+  // 宿主给它的位置是对的 —— 要么在 `ViewAnchor.view` 槽里，要么（没窗口时）
+  // 根本不出现，绝不能出现在某个渲染组件的下面。
+  group('详情窗口只能挂在 ViewAnchor 的 view 槽里', () {
+    testWidgets('塞进 Stack（渲染组件）会被调试断言抓住', (tester) async {
+      await tester.pumpWidget(
+        wrapWithView: false,
+        // 与真机同构：整棵树长在"主窗口"那个 View 里，被测的只是一个普通渲染组件。
+        _viewLike(
+          tester,
+          viewId: 1,
+          // Directionality 必须给：Stack 的 alignment 默认是 directional，
+          // 不给就会先报"找不到 Directionality"，根本走不到渲染树根那条断言。
+          child: Directionality(
+            textDirection: TextDirection.ltr,
+            child: Stack(
+              children: [
+                const SizedBox.expand(),
+                _viewLike(tester, viewId: 100),
+              ],
+            ),
+          ),
+        ),
+      );
+      final errors = <Object>[];
+      Object? e;
+      while ((e = tester.takeException()) != null) {
+        errors.add(e!);
+      }
+      // 关键断言：必须报的是**渲染树根位置**那条，而不是别的（比如测试夹具自己的
+      // viewId 冲突）。只看"有没有异常"是空断言 —— View 一旦挂不上会抛一串无关错误。
+      expect(
+        errors.any(
+          (e) => e.toString().contains(
+                'cannot maintain an independent render tree',
+              ),
+        ),
+        isTrue,
+        reason: 'Stack 下挂 View 没报渲染树根错误 —— 判据变了，用例要重写。实际：$errors',
+      );
+    });
+
+    testWidgets('放进 ViewAnchor 的 view 槽能挂起', (tester) async {
+      await tester.pumpWidget(
+        wrapWithView: false,
+        _viewLike(
+          tester,
+          viewId: 1,
+          // 主窗口这棵树的 ViewAnchor 里挂详情窗口（另起一个 viewId）。
+          child: ViewAnchor(
+            view: ViewCollection(views: [_viewLike(tester, viewId: 100)]),
+            child: const SizedBox.expand(),
+          ),
+        ),
+      );
+      expect(tester.takeException(), isNull);
+      // 主窗口那个 View 之外，多出来的就是详情窗口那一个。
+      expect(find.byType(View), findsNWidgets(2));
+    });
+
+    testWidgets('DetailWindowHost 没有窗口时就是主界面本身，不套 ViewAnchor',
+        (tester) async {
+      await tester.pumpWidget(
+        wrapWithView: false,
+        _viewLike(tester, viewId: 1, child: const DetailWindowHost(child: SizedBox.expand())),
+      );
+      expect(tester.takeException(), isNull);
+      expect(find.byType(ViewAnchor), findsNothing);
+      expect(find.byType(ViewCollection), findsNothing);
+      expect(find.byType(View), findsOneWidget);
+    });
+
+    testWidgets('有窗口时 DetailWindowHost 把它放进 ViewAnchor，而不是 Stack',
+        (tester) async {
+      // 借宿主自带的窗口表塞一个"窗口"（与真机同构：View 作为那棵树的根），
+      // 验证挂载点（不建原生窗口）。
+      DetailWindowManager.addWindowForTest(_viewLike(tester, viewId: 100));
+      addTearDown(DetailWindowManager.clearWindowsForTest);
+      await tester.pumpWidget(
+        wrapWithView: false,
+        _viewLike(tester, viewId: 1, child: const DetailWindowHost(child: SizedBox.expand())),
+      );
+      expect(tester.takeException(), isNull);
+      expect(find.byType(ViewAnchor), findsOneWidget);
+      expect(find.byType(Stack), findsNothing, reason: '详情窗口不能挂在渲染组件下面');
+    });
+  });
 }
+
