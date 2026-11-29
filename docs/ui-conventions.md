@@ -140,8 +140,21 @@ App 文案本来就是中文，但文本框选择菜单、返回按钮 tooltip �
 - **画廊 / 预设 / 标签**的搜索 + 筛选条是 `band` 档；列表与网格回到 `content` 档；卡片 / 集合面板用 `raised`。`PageBar` 本来就是 `band`，不要再改。
 - 回归：`test/theme_surfaces_test.dart`（角色 ↔ 步数、凹槽比面板更远、描边按对比度算、菜单 / 底部面板 / 输入框都走同一角色）、`test/ai_home_test.dart`（AI 工作台输入框在 `fill` 底盘上有可见边框）、`test/settings_layout_test.dart`（分类栏与正文两档底色、900 宽逐项不溢出）、`test/settings_desktop_shell_test.dart`（次级页留在右侧、切分类保留各自路由栈）。
 
-## 11. AI 工作台输入区
+## 11. 多窗口（2026-11-29 建立）
 
+**桌面端把"看内容"的页面放进独立原生窗口，主窗口留在列表上不动**。用户原话："可以调用 flutter 的新特性独立打开窗口，然后拆分桌面端的预览详情页到新窗口。"
+
+- 唯一入口是 `lib/pages/detail_window_manager.dart` 的 `DetailWindowManager`，页面里**不要**自己 `WindowController(...)`：
+  - `openMediaDetail` / `openPromptDetail` / `openPromptEdit` / `openWorkflowBlueprint` 四个口子；
+  - 同一个 key（如 `media:2074`）只开一个窗口，重复点不会叠窗口；
+  - 调用方一律写成"支持就开窗、否则退回 `Navigator.push`"（模板见 `gallery_page.dart` 的 `_openDetail`）。**手机端永远走 `Navigator`**：`supported` 判据只在 Windows 为真。
+- 窗口里的页面是**全新 widget 子树**（自带 `MaterialApp`），主题由 `AppTheme.build` 按当前偏好现算，所以外观与主窗口一致；共享状态（`LibraryStore` / `NsfwStore` / `SettingsStore`）通过 `MultiProvider.value` 传进去，两个窗口看到的是同一份数据。
+- `DetailWindowHost` 必须挂在 `MaterialApp.builder` 里（见 `app.dart`）：它把每个 `Window` widget 渲染到各自的原生窗口，在**主窗口里不可见**。删掉它，窗口会建出来但永远空白。
+- **建窗失败必须说出来，并退回应用内打开**：`WindowController` 在 Windowing 未启用时抛 `UnsupportedError`，异常没人接的表现就是"点了没反应"。`_openWindow` 已经接住它，弹 `SnackBar` 并把原因追加到 `<根>\.run\dart.log`（Release 下 `debugPrint` 是空的，只能靠这个文件查）。
+- ⚠ **这个功能要求 Flutter `master` 分支**：stable 上 `windowingFeature` 的 `available` 为假，`flutter config --enable-windowing` 会被静默忽略。排查顺序写在 [`environment.md`](environment.md) §1 的"Flutter 必须用 master"一行。
+- 回归：`test/detail_window_manager_test.dart`（平台判据、`closeAll` 幂等）。**真正的建窗只能在 `flutter run -d windows` 上手验**：用例跑在 VM 里没有 `WindowOwner`，测试全绿不代表窗口弹得出来 —— 2026-11-29 就是这么在 stable 上"测过了、其实开不出窗口"。
+
+## 12. AI 工作台输入区
 - **底行只放能操作的控件**（附件 / 权限档 / 模型 / 思考强度 + 发送）。纯展示的信息不进这一排：「本对话 ↑… ↓…」这类统计放在**输入区最底部单独一行、贴右**（2026-11-19 用户定稿）—— 夹在控件与发送之间时既像操作项，又把发送往左挤。
 - **底行的文字密度按「操作组自己的可用宽度」判定**，不按整行、更不按窗口：右侧还有「发送」，生成中再多一枚「停止」，它们占掉的宽度不是可用空间。判据要放在 `Expanded` **里面**的 `LayoutBuilder` 里量。默认启动分辨率 1440×920 的实测：整行 900、不生成时操作组 **806**（全称 + 两枚徽标，内容 711）、生成中 **675**（全称、不要徽标，内容 633）—— 两种状态**都必须排成一行**（2026-11-19 用户截图：生成中折成两行，根因就是判据拿整行 900 比门限）。
 - **位置不够时先让徽标、不让文字**：能力徽标只是"能力缩写"（tooltip 里一直有全称），而「自动允许（无需批准）」这类限定词丢了就看不出档位的范围。所以徽标单独一个门槛（全称档门限 + 每枚 40 × 枚数）。

@@ -1,9 +1,31 @@
 # 桌面多窗口：可拆位置与落地方案
 
-2026-11-13 随 Flutter 3.50 升级调研。结论是**这次升级不提供可用的官方多窗口**，
+2026-11-13 随 Flutter 3.50 升级调研。结论是**那次升级（stable）不提供可用的官方多窗口**，
 但应用里已经有几处适合拆成独立窗口，本文记录拆哪里、怎么拆、先拆哪个。
 
-## 1. 结论：3.50 的官方多窗口还不能用
+> ## ⚠ 2026-11-29 更新：官方多窗口已经落地，本文第 1 节的结论作废
+>
+> 换到 Flutter **master**（3.51.0-0.2.pre）后，官方 Windowing API **在 release 上就能用**，
+> 已完成接入并**真机验证通过**（画廊点开产物 → 弹出标题为「产物详情」的独立原生窗口，
+> 主窗口留在画廊）。落地方式见 [`ui-conventions.md`](ui-conventions.md) §11「多窗口」，
+> 代码在 `lib/pages/detail_window_manager.dart`。
+>
+> 推翻第 1 节的具体依据（本次实测）：
+>   · `features.dart` 的 `windowingFeature` **只有 `master: FeatureChannelSetting(available: true)`** ——
+>     stable 上 `available` 为假，`flutter config --enable-windowing` 会被 `isEnabled()` 静默忽略，
+>     于是 `WindowController(...)` 抛 `Unsupported operation: Windowing APIs are not enabled`。
+>     **这不是"debug flag 才可用"，而是"master 才可用"** —— 第 12-13 行的判断不准确。
+>   · 换 master 并确认 `flutter --version` 显示 `channel master` 后，同一份 release 构建直接建窗成功。
+>   · 副窗口**不需要改 runner 的 C++**：引擎的 `HostWindow` 自带 `WndProc` 与 `FlutterWindow`
+>     子视图，`main.cpp` 里 `GetMessage(nullptr, …)` 的主线程循环本来就会分发副窗口消息。
+>     第 2 节第 3 条、第 5 节第 5 条里"要多写原生"的顾虑不成立。
+>
+> 下面 A / B / C 三条路线里 **C 已选**；A（`desktop_multi_window`）与 B（第二进程）**不要再用** ——
+> 它们各自要付出"跨 isolate / 跨进程同步状态"的代价，而 C 天然共享同一棵 widget 树。
+>
+> 第 3 节"值得拆分的位置"与第 7 节"回归清单"仍然有效，是当前实现的依据。
+
+## 1. ~~结论：3.50 的官方多窗口还不能用~~（已作废，见上方更新）
 
 Flutter 3.50 的博客把多窗口写成"继续成熟"，但 SDK 里的实现仍是实验 API：
 
@@ -48,7 +70,9 @@ Flutter 3.50 的博客把多窗口写成"继续成熟"，但 SDK 里的实现仍
 
 ## 4. 三条落地路线
 
-### A. `desktop_multi_window`（推荐先试）
+> **2026-11-29：已选路线 C 并落地。A / B 仅作历史记录保留，不要再用。**
+
+### A. `desktop_multi_window`（**不采用**）
 
 pub.dev 上的 `desktop_multi_window` 0.3.1（2026-08 发布，Dart >=3.5），
 Windows / macOS / Linux 均有实现。一个进程内为每个窗口建一个 FlutterEngine，
@@ -59,7 +83,7 @@ Windows / macOS / Linux 均有实现。一个进程内为每个窗口建一个 F
   副窗口要自己建 `MaterialApp`（同主题、同 `localizationsDelegates`）、自己取数。
 - 必须验：副窗口里视频纹理、WebView、输入法、DPI、关闭主窗后副窗行为。
 
-### B. 第二进程（`ComfyHub.exe --window=media --id=42`）
+### B. 第二进程（`ComfyHub.exe --window=media --id=42`）（**不采用**）
 
 `main()` 解析启动参数，副进程只跑一个精简 `MaterialApp`（详情页 / 提示词页）。
 
@@ -68,10 +92,18 @@ Windows / macOS / Linux 均有实现。一个进程内为每个窗口建一个 F
   直接连已有后端、不启动第二个、退出也不 kill；只有主进程负责后端生命周期。
 - 适合做"最小验证"：改 `main()` + 一个只读窗口壳，不动现有 `HomeShell`。
 
-### C. 官方 `Window` / `WindowManager`
+### C. 官方 `Window` / `WindowManager`（**已采用**，2026-11-29 落地）
 
-当前只能在 debug feature flag 下跑，release 抛错；等转正后重做，届时窗口管理会
-上移到 `WidgetsApp` 之上，副窗口可以有独立导航栈。现在只保留观察，不写代码。
+> **前提是 Flutter master**。stable 上 `windowingFeature` 的 `available` 为假，
+> 开关会被静默忽略（详见文首更新）。本机 SDK 已停在 master，见
+> [`environment.md`](environment.md) §1 的"Flutter 必须用 master"。
+
+已经做到的：
+
+- 副窗口与主窗口在**同一棵 widget 树**里（`DetailWindowHost` 挂在 `MaterialApp.builder`），
+  `LibraryStore` / `NsfwStore` / `SettingsStore` 直接共享，**不需要第 5 节说的跨窗口同步**；
+- 副窗口自带 `MaterialApp`（同主题、同 `localizationsDelegates`），导航栈独立；
+- runner 的 C++ **一行没改** —— 引擎 `HostWindow` 自带 `WndProc`，主线程消息循环会分发。
 
 ## 5. 无论走 A 还是 B，都要先做的架构改造
 
