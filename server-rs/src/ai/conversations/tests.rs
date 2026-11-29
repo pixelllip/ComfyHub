@@ -58,3 +58,277 @@ fn 坏的_json_列按没有处理() {
     assert_eq!(parse_json_object(Some("12")), None);
     assert!(parse_json_object(Some(r#"{"a":1}"#)).is_some());
 }
+
+// ---------------------------------------------------------------------------
+//  打开会话时只取最后几条的完整正文（2026-11-29 用户报"打开历史会话卡数百毫秒"）
+// ---------------------------------------------------------------------------
+
+fn body_test_state() -> AppState {
+    let conn = crate::infra::db::open_memory().unwrap();
+    let schema = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("db")
+            .join("schema.sqlite.sql"),
+    )
+    .unwrap();
+    conn.execute_batch(&schema).unwrap();
+    AppState::new(conn, ":memory:", crate::infra::testpaths::scratch("media"))
+}
+
+/// 长思考正文（超过 `BODY_PART_KEEP_CHARS`，才会被判成"值得精简"）。
+fn long_text(tag: &str) -> String {
+    format!("{tag}{}", "思".repeat(BODY_PART_KEEP_CHARS + 50))
+}
+
+/// 一场"用户问 / 助手答（带长思考 + 工具卡）"的会话，条数够多才能有"较早的"消息。
+fn seed_long_conversation(state: &AppState, rounds: usize) {
+    for i in 0..rounds {
+        let ask = format!("提问 {i}");
+        let reply = format!("终稿正文 {i}");
+        let append = |id: String, role: &str, text: String, parts: Vec<AiMessagePartDto>| {
+            append_message(
+                state,
+                "c1",
+                &MessageAppend {
+                    role: role.to_string(),
+                    text,
+                    status: "complete".to_string(),
+                    provider_id: None,
+                    model_id: None,
+                    id: Some(id),
+                    parts,
+                },
+            )
+            .unwrap();
+        };
+        append(
+            format!("u{i}"),
+            "user",
+            ask.clone(),
+            vec![AiMessagePartDto {
+                r#type: "text".to_string(),
+                text: Some(ask),
+                attachment_id: Some(format!("att{i}")),
+                tool_call_id: None,
+                json_payload: None,
+            }],
+        );
+        append(
+            format!("a{i}"),
+            "assistant",
+            reply.clone(),
+            vec![
+                AiMessagePartDto {
+                    r#type: "reasoning".to_string(),
+                    text: Some(long_text("思考：")),
+                    attachment_id: None,
+                    tool_call_id: None,
+                    json_payload: None,
+                },
+                AiMessagePartDto {
+                    r#type: "tool_call".to_string(),
+                    text: Some(format!("call{i}")),
+                    attachment_id: None,
+                    tool_call_id: Some(format!("call{i}")),
+                    json_payload: Some(serde_json::json!({
+                        "name": "comfy_submit",
+                        // 参数常常是一整份提示词，几 KB
+                        "arguments": "x".repeat(BODY_PART_KEEP_CHARS * 4),
+                    })),
+                },
+                // 工具结果：产物入口卡靠 `mediaIds` / `capturedPromptId`（丢了就是"旧回复里的图没了入口"）
+                AiMessagePartDto {
+                    r#type: "tool_result".to_string(),
+                    text: Some(long_text("工具输出：")),
+                    attachment_id: None,
+                    tool_call_id: Some(format!("call{i}")),
+                    json_payload: Some(serde_json::json!({
+                        "name": "comfy_submit",
+                        "ok": true,
+                        "mediaIds": [100 + i],
+                        "capturedPromptId": 200 + i,
+                        "nsfwMediaIds": [],
+                    })),
+                },
+                AiMessagePartDto {
+                    r#type: "text".to_string(),
+                    text: Some(reply),
+                    attachment_id: None,
+                    tool_call_id: None,
+                    json_payload: None,
+                },
+            ],
+        );
+    }
+}
+
+/// 较早的助手消息只留"位置占位"，最后几条与所有用户消息一个字节都不动。
+#[test]
+fn 打开会话只给最后几条的完整正文_其余只留位置() {
+    let state = body_test_state();
+    state
+        .with(|conn| {
+            conn.execute("INSERT INTO ai_conversations (id, title) VALUES ('c1', 't')", [])?;
+            Ok(())
+        })
+        .unwrap();
+    let rounds = BODY_TAIL_MESSAGES + 3; // 保证至少有 3 条"较早的"助手消息
+    seed_long_conversation(&state, rounds);
+
+    let messages = list_messages(&state, "c1").unwrap();
+    assert_eq!(messages.len(), rounds * 2, "条数不变（界面靠它排列表）");
+
+    // 前置条件必须先钉住：这一项一旦不成立，下面全是"差了几条"的误报。
+    assert_eq!(BODY_TAIL_MESSAGES, 6, "尾部给全的消息条数");
+    assert_eq!(rounds, 9, "本轮条数（6 条尾巴 + 3 条较早的）");
+    // 尾部消息条数 × 2（每条一轮 = 一条提问 + 一条回复）
+    let tail_from: usize = 12;
+    assert_eq!(rounds - BODY_TAIL_MESSAGES, 3, "较早的轮数");
+
+    let older = &messages[0..tail_from];
+    for (i, m) in older.iter().enumerate() {
+        if m.role == "user" {
+            assert_eq!(
+                m.parts.len(),
+                1,
+                "用户消息不精简：一进来就要画附件与卡片引用"
+            );
+            assert!(m.parts[0].text.is_some());
+            assert!(m.parts_total.is_none(), "用户消息不算被精简");
+            continue;
+        }
+        assert_eq!(
+            m.parts.len(),
+            4,
+            "占位保留**块数**（{i}）：位置与流顺序不变"
+        );
+        assert_eq!(m.parts_total, Some(4), "真实块数要如实给出来");
+        assert_eq!(m.parts[0].r#type, "reasoning");
+        assert_eq!(m.parts[1].r#type, "tool_call");
+        assert_eq!(m.parts[2].r#type, "tool_result");
+        assert_eq!(m.parts[3].r#type, "text");
+        assert!(m.parts[0].text.is_none(), "长思考正文不随打开会话下发");
+        assert!(m.parts[2].text.is_none(), "工具输出原文不随打开会话下发");
+        // 工具卡：只留名字，参数等展开时再取
+        let call = m.parts[1].json_payload.as_ref().unwrap();
+        assert_eq!(call["name"], "comfy_submit");
+        assert_eq!(call["truncated"], true);
+        assert!(call.get("arguments").is_none(), "几 KB 的工具参数不下发");
+        // 工具结果：**产物入口卡靠的那几个键必须留着**
+        let result = m.parts[2].json_payload.as_ref().unwrap();
+        assert_eq!(result["name"], "comfy_submit");
+        assert_eq!(result["ok"], true);
+        assert_eq!(
+            result["mediaIds"][0].as_i64(),
+            Some(100 + (i / 2) as i64),
+            "产物 id 按轮次（i 是消息下标，一轮两条）"
+        );
+        assert_eq!(result["capturedPromptId"].as_i64(), Some(200 + (i / 2) as i64));
+        assert_eq!(result["truncated"], true);
+        // 正文块只留开头（气泡看的正是开头；整段正文在 `message.text` 里给全）
+        let text_part = m.parts[3].text.as_deref().unwrap_or_default();
+        assert!(
+            text_part.chars().count() <= BODY_PART_KEEP_CHARS + 1,
+            "较早回复的正文块只留开头"
+        );
+        // 终稿正文照旧**全给**：不展开也读得懂这段对话
+        assert_eq!(
+            m.text,
+            format!("终稿正文 {}", i / 2),
+            "终稿正文（预览用）照旧给全"
+        );
+    }
+    for (i, m) in messages[tail_from..].iter().enumerate() {
+        if m.role != "assistant" {
+            continue;
+        }
+        assert!(
+            m.parts_total.is_none(),
+            "最后几条给全，不标精简（seq={} role={}）head={:?}",
+            m.seq,
+            m.role,
+            m.text
+        );
+        if m.role == "assistant" {
+            assert!(
+                m.parts[0].text.as_deref().unwrap().chars().count() > BODY_PART_KEEP_CHARS,
+                "最后几条的思考正文一个字都不能少"
+            );
+        }
+    }
+}
+
+/// 「展开全文」那条路由：把**完整**的那一份给回来，且与消息里的形状逐字一致。
+#[test]
+fn 展开全文取回的是完整有序块() {
+    let state = body_test_state();
+    state
+        .with(|conn| {
+            conn.execute("INSERT INTO ai_conversations (id, title) VALUES ('c1', 't')", [])?;
+            Ok(())
+        })
+        .unwrap();
+    seed_long_conversation(&state, BODY_TAIL_MESSAGES + 1);
+
+    let truncated = list_messages(&state, "c1").unwrap();
+    let oldest_assistant = truncated.iter().find(|m| m.role == "assistant").unwrap();
+    assert!(oldest_assistant.parts_total.is_some(), "前提：它确实被精简了");
+
+    let full = list_body_parts(&state, &oldest_assistant.id).unwrap();
+    assert_eq!(full.len(), 4, "完整的那一份块数一致（占位也保留块数）");
+    assert!(
+        full[0].text.as_deref().is_some_and(|t| t.chars().count() > BODY_PART_KEEP_CHARS),
+        "思考正文要原样取回"
+    );
+    assert!(
+        full[2].text.as_deref().is_some_and(|t| t.chars().count() > BODY_PART_KEEP_CHARS),
+        "工具输出原文也要原样取回"
+    );
+    assert!(full[1].json_payload.as_ref().is_some_and(|v| v.get("arguments").is_some()));
+    assert_eq!(full[3].text.as_deref(), Some("终稿正文 0"));
+}
+
+/// 不存在的消息要说"它没了"，而不是回一个空数组（界面会以为"这条是空的"）。
+#[test]
+fn 展开全文对不存在的消息如实报错() {
+    let state = body_test_state();
+    let err = list_body_parts(&state, "没有这条").unwrap_err();
+    assert!(format!("{err:?}").contains("消息不存在"));
+}
+
+/// **写侧读回**必须是不精简的那份：追加 / 执行器都要完整正文。
+#[test]
+fn 追加消息读回的是完整正文() {
+    let state = body_test_state();
+    state
+        .with(|conn| {
+            conn.execute("INSERT INTO ai_conversations (id, title) VALUES ('c1', 't')", [])?;
+            Ok(())
+        })
+        .unwrap();
+    seed_long_conversation(&state, BODY_TAIL_MESSAGES + 1);
+    let appended = append_message(
+        &state,
+        "c1",
+        &MessageAppend {
+            role: "assistant".to_string(),
+            text: "新的一条".to_string(),
+            status: "complete".to_string(),
+            provider_id: None,
+            model_id: None,
+            id: None,
+            parts: vec![AiMessagePartDto {
+                r#type: "reasoning".to_string(),
+                text: Some(long_text("新思考：")),
+                attachment_id: None,
+                tool_call_id: None,
+                json_payload: None,
+            }],
+        },
+    )
+    .unwrap();
+    assert!(appended.parts_total.is_none());
+    assert!(appended.parts[0].text.as_deref().unwrap().chars().count() > BODY_PART_KEEP_CHARS);
+}
+

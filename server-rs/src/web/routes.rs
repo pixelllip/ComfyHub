@@ -306,7 +306,12 @@ pub fn router(state: AppState) -> Router {
             "/api/ai/conversations/{id}/messages",
             get(ai_conversation_messages).post(append_message),
         )
-        // Run 的生命周期（P4 第 28 步）：创建 202 → 事件流（SSE）→ 取消（AIH-020/021/022）
+        // 打开会话时 ToS 只给最后几条的完整正文（见 `conversations::BODY_TAIL_MESSAGES`）：
+        // 更早的旧回复由这条按需取回。
+        .route(
+            "/api/ai/messages/{id}/body-parts",
+            get(ai_message_body_parts),
+        )        // Run 的生命周期（P4 第 28 步）：创建 202 → 事件流（SSE）→ 取消（AIH-020/021/022）
         .route(
             "/api/ai/conversations/{id}/runs",
             axum::routing::post(start_run),
@@ -1017,11 +1022,26 @@ async fn ai_conversation(
 }
 
 /// `GET /api/ai/conversations/{id}/messages` —— 消息 + **有序块**（工具卡 / 思考段全靠它）。
+///
+/// 最后几条给全，更早的旧回复只给"位置占位"（`partsTotal`），理由见
+/// `conversations::truncate_older_bodies`。
 async fn ai_conversation_messages(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<Vec<crate::ai::conversations::AiMessageDto>>, ApiError> {
     Ok(Json(crate::ai::conversations::list_messages(&state, &id)?))
+}
+
+/// `GET /api/ai/messages/{id}/body-parts` —— 一条消息的**完整**有序块。
+///
+/// 用户点开某条较早回复的「展开全文」时才会打这条；形状与消息里的 `parts` 逐字一致。
+async fn ai_message_body_parts(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<crate::ai::conversations::AiMessagePartDto>>, ApiError> {
+    Ok(Json(crate::ai::conversations::list_body_parts(
+        &state, &id,
+    )?))
 }
 
 /// `GET /api/ai/run-kit` 的查询参数（手机按它选好的模型取环境头；两个都可选）。

@@ -18,6 +18,7 @@ fn message(role: &str, parts: Vec<AiMessagePartDto>) -> AiMessageDto {
         usage: None,
         failure: None,
         parts,
+        parts_total: None,
         created_at: None,
         updated_at: None,
     }

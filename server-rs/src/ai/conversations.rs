@@ -119,6 +119,13 @@ pub struct AiMessageDto {
     pub failure: Option<AiMessageFailureDto>,
     /// **一定是数组**：没有块就是 `[]`（前端按它渲染工具卡与思考段）
     pub parts: Vec<AiMessagePartDto>,
+    /// `parts` 被精简时**真实**的块数（没精简就不出现这个键）。
+    ///
+    /// 打开会话时只给最后几条消息的完整正文，更早的旧回复只给"位置占位"
+    /// （见 [`truncate_older_bodies`]）；界面靠这个数判断"这条的正文还没取全"，
+    /// 用户点「展开全文」时走 [`list_body_parts`] 取回。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parts_total: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -170,11 +177,198 @@ fn conversation_missing(id: &str) -> ApiError {
     ApiError::ai("CONFIG_ERROR", format!("会话不存在: {id}"))
 }
 
+/// 打开会话时**给全正文**的最后几条消息（数的是消息条数，不是块数）。
+///
+/// 20 多条消息的一段真实会话里，思考好几万字、工具结果两三万字：整段读出来
+/// 近 1MB，其中绝大多数是用户翻到那一条之前根本不会展开的思考过程与工具输出
+/// （2026-11-29 用户报"打开历史会话要卡数百毫秒"）。所以：
+///   * 最后 [`BODY_TAIL_MESSAGES`] 条：`parts` 全给（正在看的就是它们）；
+///   * 更早的助手消息：`text`（终稿正文）照给，`parts` 只留**位置**（类型与次序），
+///     内容等用户点「展开全文」时再走 `GET /api/ai/messages/{id}/body-parts`。
+///
+/// 用户消息一条都不精简：它们的 `parts` 里是附件与卡片引用，界面一进来就要画。
+pub const BODY_TAIL_MESSAGES: usize = 6;
+
+/// 单块正文超过这个字符数才值得精简（短块留在原位，省掉一次往返）。
+pub const BODY_PART_KEEP_CHARS: usize = 400;
+
+/// `GET /api/ai/messages/{id}/body-parts`：一条消息的**完整**有序块。
+///
+/// 与 [`list_messages`] 共用同一个 `part_from_row` —— 形状因此逐字一致，
+/// 前端拿到的就是"未精简时本该给它的那一份"。
+pub fn list_body_parts(
+    state: &AppState,
+    message_id: &str,
+) -> Result<Vec<AiMessagePartDto>, ApiError> {
+    let exists: i64 = state.with(|conn| {
+        Ok(conn.query_row(
+            "SELECT COUNT(*) FROM ai_messages WHERE id = ?1",
+            rusqlite::params![message_id],
+            |row| row.get(0),
+        )?)
+    })?;
+    if exists == 0 {
+        return Err(ApiError::ai(
+            "CONFIG_ERROR",
+            format!("消息不存在: {message_id}"),
+        ));
+    }
+    state.with(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT p.* FROM ai_message_parts p
+              WHERE p.message_id = ?1
+              ORDER BY p.ordinal",
+        )?;
+        let rows = stmt
+            .query_map(rusqlite::params![message_id], part_from_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    })
+}
+
+/// 把**较早的**助手消息的块精简成"位置占位"，让打开会话的响应小下来。
+///
+/// 判据只有一条：`messages` 尾部 [`BODY_TAIL_MESSAGES`] 条给全，其余助手消息
+/// 的 `parts` 换成一串占位，并带上真实的 `partsTotal`。占位保留**类型与次序**，
+/// 所以界面按流顺序排版的结果与完整版一模一样 —— 思考段、工具卡的位置都不会错。
+///
+/// 每个块只保留**界面真用得上的那一小块**：
+///   * `text`：只留开头 [`BODY_PART_KEEP_CHARS`] 个字符（气泡上看的正是开头，
+///     而一段工具循环里的阶段性正文经常有六七千字 —— 全留着仍然是大头）；
+///     `message.text`（终稿正文）**原样全给**，见下面的 ⚠；
+///   * `step` / `mention` / `attachment` 原样留下（都很短）；
+///   * `tool_call`：`jsonPayload` 换成 `{name, truncated: true}` —— 工具卡上要的是
+///     名字，参数（常常是一整份提示词 + 工作流覆盖项，几 KB）等展开时再取；
+///   * `tool_result`：`jsonPayload` 换成 `{name, ok, mediaIds, nsfwMediaIds,
+///     capturedPromptId, truncated: true}` —— 产物入口卡靠的是**这几个键**，丢了就等于
+///     "旧回复里的图没了入口"；其余原文同样等展开时再取；
+///   * `reasoning` / `tool_result` 的正文（几万字）一律置空。
+///
+/// ⚠ **用户消息与尾部那几条一个字节都不动**，而且 **`message.text` 永远给全**：
+/// 正文块被截短的那几条，气泡会退回用 `text` 整段渲染 —— 所以"不展开也读得懂这段
+/// 对话"这件事不依赖任何一次额外请求。
+pub fn truncate_older_bodies(messages: &mut [AiMessageDto]) {
+    let keep_from = messages.len().saturating_sub(BODY_TAIL_MESSAGES);
+    for message in messages.iter_mut().take(keep_from) {
+        if message.role == "user" || message.parts.is_empty() {
+            continue;
+        }
+        let total = message.parts.len();
+        // 没有任何"重块"就不精简：占位反而比真内容更绕，而且这个会话本来就不重。
+        let heavy = message.parts.iter().any(is_heavy_part);
+        if !heavy {
+            continue;
+        }
+        message.parts = message.parts.iter().map(placeholder_part).collect();
+        message.parts_total = Some(total as i64);
+    }
+}
+
+/// 这一块值不值得精简：正文超过 [`BODY_PART_KEEP_CHARS`]，或者负载本身就很大。
+fn is_heavy_part(part: &AiMessagePartDto) -> bool {
+    let text_heavy = part
+        .text
+        .as_deref()
+        .is_some_and(|t| t.chars().count() > BODY_PART_KEEP_CHARS);
+    let payload_heavy = part
+        .json_payload
+        .as_ref()
+        .is_some_and(|v| v.to_string().chars().count() > BODY_PART_KEEP_CHARS);
+    text_heavy || payload_heavy || part.r#type == "reasoning" || part.r#type == "tool_result"
+}
+
+/// 一个块的"位置占位"（保留排版与卡片需要的东西，丢掉大段正文）。
+fn placeholder_part(part: &AiMessagePartDto) -> AiMessagePartDto {
+    let payload = match part.r#type.as_str() {
+        // 工具卡：界面要名字；参数等展开时再取
+        "tool_call" => Some(serde_json::json!({
+            "name": tool_call_name(part),
+            "truncated": true,
+        })),
+        // 工具结果：产物入口卡要 mediaIds / capturedPromptId / nsfwMediaIds
+        "tool_result" => {
+            let source = part.json_payload.as_ref().and_then(|v| v.as_object());
+            let mut map = serde_json::Map::new();
+            if let Some(src) = source {
+                map.insert("name".into(), src.get("name").cloned().unwrap_or(Value::Null));
+                if let Some(ok) = src.get("ok") {
+                    map.insert("ok".into(), ok.clone());
+                }
+                for key in ["mediaIds", "nsfwMediaIds"] {
+                    if let Some(v) = src.get(key) {
+                        map.insert(key.into(), v.clone());
+                    }
+                }
+                if let Some(id) = src.get("capturedPromptId") {
+                    map.insert("capturedPromptId".into(), id.clone());
+                }
+            }
+            map.insert("truncated".into(), Value::Bool(true));
+            Some(Value::Object(map))
+        }
+        _ => part.json_payload.clone(),
+    };
+    let text = match part.r#type.as_str() {
+        // 思考 / 工具输出原文：几万字，展开时再取
+        "reasoning" | "tool_result" => None,
+        // 正文：只留开头一段（气泡上看到的正是开头；整段正文仍在 `message.text` 里）
+        "text" => part.text.as_deref().map(head_of),
+        // 环节 / 卡片引用：原样留下（都很短）
+        _ => part.text.clone(),
+    };
+    AiMessagePartDto {
+        r#type: part.r#type.clone(),
+        text,
+        attachment_id: part.attachment_id.clone(),
+        tool_call_id: part.tool_call_id.clone(),
+        json_payload: payload,
+    }
+}
+
+/// 一段正文的开头 [`BODY_PART_KEEP_CHARS`] 个字符（`chars()` 按码位取，不会切开代理对）。
+fn head_of(text: &str) -> String {
+    let mut out: String = text.chars().take(BODY_PART_KEEP_CHARS).collect();
+    if text.chars().count() > BODY_PART_KEEP_CHARS {
+        out.push('…');
+    }
+    out
+}
+
+/// `tool_call` / `tool_result` 块上的工具名（没有就空串）。
+///
+/// `tool_result` 在手机 harness 的"多工具轮次"里是**数组**（`[{id,name}, …]`），
+/// 这里同样认：取第一个带 `name` 的。
+fn tool_call_name(part: &AiMessagePartDto) -> String {
+    match part.json_payload.as_ref() {
+        Some(Value::Object(map)) => map
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .find_map(|v| v.get("name").and_then(|n| n.as_str()))
+            .unwrap_or_default()
+            .to_string(),
+        _ => String::new(),
+    }
+}
+
 /// `GET /api/ai/conversations/{id}/messages`。
 ///
 /// ⚠ 先确认会话存在（Kotlin 的 `AiConversationRepo.get(id) ?: throw`）：
 /// 对着一个不存在的会话回 `[]` 会让界面显示"这条会话是空的"，而不是"它没了"。
 pub fn list_messages(
+    state: &AppState,
+    conversation_id: &str,
+) -> Result<Vec<AiMessageDto>, ApiError> {
+    let mut messages = list_messages_full(state, conversation_id)?;
+    truncate_older_bodies(&mut messages);
+    Ok(messages)
+}
+
+/// [`list_messages`] 的**不精简**版本（执行器拼历史、写侧读回都要完整正文）。
+fn list_messages_full(
     state: &AppState,
     conversation_id: &str,
 ) -> Result<Vec<AiMessageDto>, ApiError> {
@@ -294,6 +488,8 @@ pub fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AiMessageDt
         // 失败原因不在消息表里（在 `ai_runs`）：由 `list_messages` 统一挂回来
         failure: None,
         parts: Vec::new(),
+        // 只有 `truncate_older_bodies` 会把它填上（其余路径给的一律是完整正文）
+        parts_total: None,
         created_at: iso_time(row.get::<_, Option<String>>("created_at")?.as_deref()),
         updated_at: iso_time(row.get::<_, Option<String>>("updated_at")?.as_deref()),
     })
@@ -568,8 +764,10 @@ pub fn append_message(
         Ok(())
     })?;
 
-    // 读回**落库后的那一行**（而不是把入参拼回去）：seq / 时间戳 / 块顺序都以库为准
-    list_messages(state, conversation_id)?
+    // 读回**落库后的那一行**（而不是把入参拼回去）：seq / 时间戳 / 块顺序都以库为准。
+    // ⚠ 必须走**不精简**的那份：`list_messages` 会给较早的消息只留下占位块，
+    // 而这里新追加的那条正是调用方要拿回去显示 / 继续用的完整消息。
+    list_messages_full(state, conversation_id)?
         .into_iter()
         .find(|m| m.id == id)
         .ok_or_else(|| ApiError::internal(format!("消息写入后读不到: {id}")))
