@@ -1676,6 +1676,13 @@ class _MessageBubbleSlotState extends State<_MessageBubbleSlot> {
   bool? _cachedSuperseded;
   String? _cachedFailure;
 
+  /// 「展开全文」那一行的状态：取不回的原因 / 正在取 / 已经展开。
+  ///
+  /// 三者都不改 `AiMessage` 实例、也不是实时版本号，漏进门控就会**点了没反应**：
+  /// 正文换进来了（实例变了，这一项本来就对），但"要点的那一行"自己不重画 —
+  /// 失败时既不显示原因、重试按钮也点不出来（2026-11-29 调试时撞到）。
+  String? _cachedBodyState;
+
   @override
   Widget build(BuildContext context) {
     final store = widget.store;
@@ -1696,6 +1703,11 @@ class _MessageBubbleSlotState extends State<_MessageBubbleSlot> {
         ? null
         : store.replyFailureOf(widget.message);
     final failureKey = failure?.display ?? '';
+    final bodyState = widget.message.isUser
+        ? ''
+        : '${store.bodyErrorOf(widget.message.id) ?? ''}'
+              '|${store.isLoadingBody(widget.message.id)}'
+              '|${store.bodyLoaded(widget.message.id)}';
     final unchanged =
         _cached != null &&
         identical(_cachedMessage, widget.message) &&
@@ -1704,7 +1716,8 @@ class _MessageBubbleSlotState extends State<_MessageBubbleSlot> {
         _cachedStreamingId == streamingId &&
         _cachedPermission == permission &&
         _cachedSuperseded == widget.superseded &&
-        _cachedFailure == failureKey;
+        _cachedFailure == failureKey &&
+        _cachedBodyState == bodyState;
     if (unchanged) return _cached!;
 
     final message = widget.message;
@@ -1715,6 +1728,7 @@ class _MessageBubbleSlotState extends State<_MessageBubbleSlot> {
     _cachedPermission = permission;
     _cachedSuperseded = widget.superseded;
     _cachedFailure = failureKey;
+    _cachedBodyState = bodyState;
     aiChatBubbleBuilds++;
     _cached = RepaintBoundary(
       child: _MessageBubble(
@@ -1999,6 +2013,15 @@ class _MessageBubble extends StatelessWidget {
         type = '';
       }
 
+      // 较早的助手回复里，正文块只留了开头（见 `AiMessage.bodyTruncated`）。
+      // 那一轮**还没点「展开全文」**时，就把那一块当不存在 —— 整段正文在 `m.text`
+      // 里是完整的，交给下面"退回整段正文"那条路渲染；否则同一个气泡里会出现
+      // "开头一半 + 下面再来一遍全文"。
+      //
+      // ⚠ 点过「展开全文」之后正文块就是真的了（`store.bodyLoaded`），
+      // 这时要按块渲染 —— 否则按流顺序插在正文之间的工具卡 / 思考段会整体错位。
+      final skipText = m.bodyTruncated && !store.bodyLoaded(m.id);
+
       for (final part in m.parts) {
         // 环节块**不参与合并**（哪怕相邻同名）：合并了就把两个环节粘成一个名字
         if (part.type == 'step') {
@@ -2007,6 +2030,12 @@ class _MessageBubble extends StatelessWidget {
           continue;
         }
         if (part.type == 'reasoning' || part.type == 'text') {
+          // 思考块在展开之前是占位（没有正文），直接跳过
+          if (part.type == 'reasoning' && part.text == null) continue;
+          if (part.type == 'text' && skipText) {
+            flush();
+            continue;
+          }
           if (part.type != type) {
             flush();
             type = part.type;
@@ -2293,6 +2322,17 @@ class _MessageBubble extends StatelessWidget {
                 // 后端给的 parts 就是权威的有序块；`segments` 是它的降级版本（只有思考与正文段），
                 // 流式过程中 parts 还没到，就用它 + 末尾追加还没归位的工具卡。
                 ...body,
+                // 打开会话时只给最后几条的完整正文（更早的只给"位置占位"，
+                // 见 `AiMessage.partsTotal`）。这一行就是补回那部分内容的入口 ——
+                // 不点它，思考过程与工具输出就只显示摘要，别的（终稿正文、工具卡位置）
+                // 一个都不少。
+                if (m.bodyTruncated && !store.bodyLoaded(m.id))
+                  _TruncatedBodyRow(
+                    messageId: m.id,
+                    partsTotal: m.partsTotal ?? m.parts.length,
+                    store: store,
+                    theme: theme,
+                  ),
                 // 附件块（只出现在请求轮）
                 for (final part in m.parts)
                   if (part.type == 'attachment')
@@ -3063,6 +3103,77 @@ class _ProducedMediaCard extends StatelessWidget {
       // 这次生成的产物就在画廊里 → 工作流是历史，蓝图只读。
       readOnly: true,
       saveBlueprint: (raw, name) => store.saveWorkflow(raw: raw, name: name),
+    );
+  }
+}
+
+/// 「展开全文」：这条回复的思考过程 / 工具输出**还没随会话一起取回来**。
+///
+/// 打开一次会话会把最近几条消息的完整正文取回来，更早的只取回"位置占位"
+/// （几十条消息里，思考好几万字、工具结果两三万字，全取等于一次读近 1MB ——
+/// 2026-11-29 用户报"打开历史会话卡数百毫秒"）。所幸**终稿正文、工具卡的名字与参数
+/// 本来就随会话一起回来了**，所以不点这一行也能读懂这段对话；点它才把思考全文与
+/// 工具结果原文补齐（走 `AiWorkspaceStore.loadFullBody`，一次取一条）。
+///
+/// 不自动取：那是"打开就卡"的原样重演 —— 用户下拉到某一条时才需要那一条的全文。
+class _TruncatedBodyRow extends StatelessWidget {
+  final String messageId;
+
+  /// 这一条真实的有序块条数（摘要上说清"还有多少没取回来"）。
+  final int partsTotal;
+  final AiWorkspaceStore store;
+  final ThemeData theme;
+
+  const _TruncatedBodyRow({
+    required this.messageId,
+    required this.partsTotal,
+    required this.store,
+    required this.theme,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final style = theme.textTheme.labelSmall?.copyWith(
+      color: theme.colorScheme.outline,
+    );
+    final failure = store.bodyErrorOf(messageId);
+    final busy = store.isLoadingBody(messageId);
+    return Padding(
+      padding: const EdgeInsets.only(top: 2, bottom: 6),
+      child: Row(
+        children: [
+          Icon(
+            failure == null ? Icons.unfold_more : Icons.error_outline,
+            size: 14,
+            color: failure == null
+                ? theme.colorScheme.outline
+                : theme.colorScheme.error,
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              // 失败要如实说原因，但不再喊「展开全文」—— 那一行点了也不会变。
+              failure ??
+                  '这条回复的思考过程与工具输出还没有取回，先显示摘要（共 $partsTotal 块）。',
+              style: failure == null
+                  ? style
+                  : style?.copyWith(color: theme.colorScheme.error),
+            ),
+          ),
+          if (failure != null)
+            TextButton(
+              // ⚠ 必须走 `reloadBody`：`loadFullBody` 见"这一条已经展开过"就当场返回，
+              // 失败之后原样再点一次只会什么也不发生（看着像按钮坏了）。
+              onPressed: busy ? null : () => store.reloadBody(messageId),
+              child: Text(busy ? '正在读取…' : '重试'),
+            )
+          else
+            TextButton(
+              onPressed: busy ? null : () => store.loadFullBody(messageId),
+              child: Text(busy ? '正在读取…' : '展开全文'),
+            ),
+        ],
+      ),
     );
   }
 }

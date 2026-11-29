@@ -183,6 +183,11 @@ class _FakeLocalSource implements RunEventSource, LocalSkillSource {
     ];
   }
 
+  /// 假源不做精简：没有"完整正文"可另取。
+  @override
+  Future<List<AiMessagePart>> messageBodyParts(String messageId) async =>
+      const [];
+
   final List<(String, String)> _started = [];
 
   @override

@@ -686,6 +686,7 @@ class AiConversation {
   final String? modelId;
   final bool archived;
   final int messageCount;
+  final DateTime? createdAt;
   final DateTime? updatedAt;
 
   const AiConversation({
@@ -695,6 +696,7 @@ class AiConversation {
     this.modelId,
     this.archived = false,
     this.messageCount = 0,
+    this.createdAt,
     this.updatedAt,
   });
 
@@ -707,9 +709,17 @@ class AiConversation {
     messageCount: (json['messageCount'] as num?)?.toInt() ?? 0,
     // 后端给的是 `Instant.toString()`（UTC，带 Z）；不转本地时区的话，
     // 列表里那个"最近一次对话"时间会整体偏掉一个时差（本机是 +08:00）。
+    createdAt: DateTime.tryParse((json['createdAt'] ?? '').toString())
+        ?.toLocal(),
     updatedAt: DateTime.tryParse((json['updatedAt'] ?? '').toString())
         ?.toLocal(),
   );
+
+  /// 最近一次改动（消息 / 标题）。给"在几条空壳之间挑最新的一条"用。
+  ///
+  /// 列表**排序**不要用它：空壳的 `updated_at` 是"被建出来那一刻"，而列表的规则是
+  /// "点哪条哪条到最前、其余不动"（见 `AiWorkspaceStore._placeCurrent`）。
+  DateTime? get lastTouched => updatedAt ?? createdAt;
 
   AiConversation copyWith({
     String? title,
@@ -722,6 +732,7 @@ class AiConversation {
     modelId: modelId,
     archived: archived,
     messageCount: messageCount ?? this.messageCount,
+    createdAt: createdAt,
     updatedAt: updatedAt ?? this.updatedAt,
   );
 }
@@ -914,6 +925,15 @@ class AiMessagePart {
   /// 见 [AiToolCallState.listFromParts]：数组形状在那里被展开成多张卡。
   final Object? rawPayload;
 
+  /// 后端只给了这一块的**位置**（类型与次序），内容要用户点开时才去取。
+  ///
+  /// 打开会话时后几条消息给全，更早的只给占位（见 [AiMessage.partsTotal]）：
+  /// 占位块照常参与"按流顺序排版"—— 思考 / 正文 / 工具卡的位置因此完全正确，
+  /// 只有内容缺着，点「展开全文」由 `AiWorkspaceStore.loadFullBody` 补齐。
+  /// 这也是内存版的 [AiMessagePart] 与"从库读回的那一份"之间唯一的差别，
+  /// 所以取回正文之后这块要补上真内容（不能留着一个占位）。
+  final bool truncated;
+
   const AiMessagePart({
     required this.type,
     this.text,
@@ -921,6 +941,7 @@ class AiMessagePart {
     this.toolCallId,
     this.payload,
     this.rawPayload,
+    this.truncated = false,
   });
 
   factory AiMessagePart.fromJson(Map<String, dynamic> json) => AiMessagePart(
@@ -1077,6 +1098,16 @@ class AiMessage {
   /// 与「重试」同一行 —— 不再作为一条关不掉的横幅挂在输入框上方（2026-11-18 用户要求）。
   final AiReplyFailure? failure;
 
+  /// 这条消息**真实**有序块的条数（`parts` 被精简时它才是真值）。
+  ///
+  /// 打开一次会话时只把最后几条消息的有序块取全了（思考好几万字、工具结果
+  /// 两三万字，20 多条消息就是近 1MB）：更早的助手消息只拿回正文与块的位置。
+  /// 那时 `parts` 里只有 `count` 个占位块 —— 位置对了、内容在用户点「展开全文」
+  /// 时才去取（`AiWorkspaceStore.loadFullBody`）。
+  ///
+  /// 为 null 表示 `parts` 就是全部（老后端 / 手机本地库都走这条路）。
+  final int? partsTotal;
+
   const AiMessage({
     required this.id,
     required this.conversationId,
@@ -1089,6 +1120,7 @@ class AiMessage {
     this.usage,
     this.reasoningEffort,
     this.failure,
+    this.partsTotal,
   });
 
   factory AiMessage.fromJson(Map<String, dynamic> json) => AiMessage(
@@ -1112,6 +1144,8 @@ class AiMessage {
             Map<String, dynamic>.from(json['failure'] as Map),
           )
         : null,
+    // 只有后端真的精简过时才会带这个键（见 `server-rs` 的 `list_messages`）
+    partsTotal: (json['partsTotal'] as num?)?.toInt(),
   );
 
   AiMessage copyWith({
@@ -1121,6 +1155,7 @@ class AiMessage {
     String? reasoningEffort,
     List<AiMessagePart>? parts,
     AiReplyFailure? failure,
+    int? partsTotal,
   }) => AiMessage(
     id: id,
     conversationId: conversationId,
@@ -1133,7 +1168,28 @@ class AiMessage {
     usage: usage ?? this.usage,
     reasoningEffort: reasoningEffort ?? this.reasoningEffort,
     failure: failure ?? this.failure,
+    // `partsTotal` **不跟着 `parts` 走**：
+    //   · 不给（null）= 原样保留 —— 流式过程中 `_overlayInflight` / `_reloadMessages`
+    //     只换正文、不动"这一条本来是精简的"这件事；
+    //   · 给了 `partsTotal: null` 才是显式清掉（调用方确认这份 `parts` 就是完整的）。
+    partsTotal: partsTotal ?? this.partsTotal,
   );
+
+  /// 有序块是否被精简过（正文 / 思考 / 工具卡都还在 `parts` 里，只是只剩占位）。
+  ///
+  /// 两条判据取"或"：
+  ///   ① 后端报的真实块数比给的多（`partsTotal`）；
+  ///   ② 块里带着"我只给了占位"的标记（[AiMessagePart.truncated]）。
+  /// ② 是必需的兜底：只由后端填的 `partsTotal` 在**从库里重读回来的那一份**上
+  /// （其它设备同步 / 本地 harness / 解析后重建的副本）可能不存在，而占位块里那
+  /// 三个标记是跟着块一起回来的。只看 ① 的话，那种消息的「展开全文」会直接消失
+  /// —— 用户没处点，静默少掉思考与工具输出。
+  ///
+  /// ⚠ 取回完整正文之后**不要**把它连同 `partsTotal` 一起置空：这一条"本来是精简的"
+  /// 要一直成立（展开与否由 `AiMessageStore.bodyLoaded` 另外记）。
+  bool get bodyTruncated =>
+      (partsTotal ?? parts.length) > parts.length ||
+      parts.any((p) => p.truncated);
 
   bool get isUser => role == 'user';
 }

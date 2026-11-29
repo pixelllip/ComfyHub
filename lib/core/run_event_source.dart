@@ -164,6 +164,14 @@ abstract class RunEventSource {
   /// 拉一条会话的消息（**含有序块 `parts`** —— 工具卡 / 思考段全靠它）。
   Future<List<AiMessage>> listMessages(String conversationId);
 
+  /// 一条消息的**完整**有序块（打开会话时只取回了最后几条的正文）。
+  ///
+  /// 为什么必须有兜底实现：手机（本地库）与老后端根本不做精简 —— 它们手里
+  /// 那一份就是完整的，照原样交回去即可。只有桌面后端会把更早的消息精简成
+  /// "位置占位"（见 [AiMessage.partsTotal]），那时才真的打一次接口。
+  Future<List<AiMessagePart>> messageBodyParts(String messageId) async =>
+      const [];
+
   /// 删掉一条会话（删的是**哪个库**由实现决定）。
   ///
   /// 为什么它必须在这个抽象里（M3.2 ③ 遗留问题）：界面切换会话时会同时清除"上一条空壳"
@@ -341,6 +349,11 @@ class RemoteRunEventSource implements RunEventSource {
   @override
   Future<List<AiMessage>> listMessages(String conversationId) =>
       _api.listMessages(conversationId);
+
+  /// 桌面：后端会精简旧消息的正文，所以这里真的打一次接口。
+  @override
+  Future<List<AiMessagePart>> messageBodyParts(String messageId) =>
+      _api.messageBodyParts(messageId);
 
   /// 桌面：删的是**后端库**里那一条（`DELETE /api/ai/conversations/{id}`）。
   @override
@@ -599,6 +612,18 @@ class LocalHarnessRunEventSource implements RunEventSource, LocalSkillSource {
       out.add(AiMessage.fromJson({...row, 'parts': parts}));
     }
     return out;
+  }
+
+  /// 手机不做精简：本地库读出来那一份 `parts` 就是完整的。
+  ///
+  /// ⚠ 必须**显式**实现（`implements` 不会继承抽象类里的默认实现）：
+  /// 漏了它整个类编译不过 —— 这正是"新增一个抽象方法要两端都想一遍"的提醒。
+  @override
+  Future<List<AiMessagePart>> messageBodyParts(String messageId) async {
+    final rows = await listParts(messageId);
+    return rows
+        .map((e) => AiMessagePart.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
   }
 
   /// 删掉**本地库**里这一条会话（M3.2 ③ 的第二块砖）。

@@ -85,6 +85,11 @@ class _SessionSource implements RunEventSource {
   @override
   Future<List<AiMessage>> listMessages(String conversationId) async => const [];
 
+  /// 假源不做精简：没有"完整正文"可另取。
+  @override
+  Future<List<AiMessagePart>> messageBodyParts(String messageId) async =>
+      const [];
+
   @override
   Future<void> deleteConversation(String conversationId) async {}
 

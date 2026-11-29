@@ -2135,10 +2135,66 @@ class AiWorkspaceStore extends ChangeNotifier {
   /// [refreshConversations] 的实现：内容真的变了才写回并通知，返回"变了没有"。
   Future<bool> _refreshConversations() async {
     final next = await _safeListConversations();
-    if (_sameConversationList(conversations, next)) return false;
-    conversations = next;
+    // 当前会话必须仍在列表里：否则侧栏点不到它，而正文区还在显示它。
+    // 后端只回最近 200 条，它一旦被挤出窗口就会"页面有、列表没有"。
+    final current = conversation;
+    if (current != null && !next.any((c) => c.id == current.id)) {
+      next.insert(0, current);
+    }
+    // 顺序以后端那份为准（`updated_at DESC`），只把"新对话"提到第一条
+    final placed = _placeNewConversation(next);
+    if (_sameConversationList(conversations, placed)) return false;
+    conversations = placed;
     notifyListeners();
     return true;
+  }
+
+  // -----------------------------------------------------------------------
+  //  列表顺序：**只有"新对话"在第一条**，其余一条都不动
+  // -----------------------------------------------------------------------
+
+  /// 正在编辑、且允许"置顶"的那条会话（**只有空的新对话**，见 [newConversation]）。
+  ///
+  /// 规则（2026-11-29 用户两次纠正后定稿）：
+  ///   * **只有"新对话"（一条消息都没有）排第一** —— 冷启动落在的那条 / 点「新建对话」
+  ///     建出来的那条；
+  ///   * **点一条历史会话，什么都不挪**：用户是去看它，不是要把它从原位置揪出来
+  ///     （前一版"点哪条哪条到最前"被用户否掉了）；
+  ///   * 冷启动复用哪条空壳，就把它放到第一条 —— 这样第一条**永远就是当前打开的那条**，
+  ///     否则会出现"正在聊的和列表第一条是两个东西"。
+  ///
+  /// 除这一条之外，顺序完全交给后端的 `updated_at DESC`（以及后端刷新时带回来的
+  /// 那一份），前端不按时间重排 —— 整体重排曾经把两条记录"对调"（见 docs/pitfalls.md）。
+  AiConversation? _topNewConversation;
+
+  /// 把 [items] 里的 [_topNewConversation] 挪到第一条，其余相对顺序原样。
+  List<AiConversation> _placeNewConversation(List<AiConversation> items) {
+    final top = _topNewConversation;
+    if (top == null) return List.of(items);
+    final rest = <AiConversation>[];
+    AiConversation? hit;
+    for (final c in items) {
+      if (c.id == top.id) {
+        hit ??= c;
+        continue;
+      }
+      if (rest.any((x) => x.id == c.id)) continue;
+      rest.add(c);
+    }
+    return [hit ?? top, ...rest];
+  }
+
+  /// 就地把"新对话"挪到最前（其余顺序不变）。
+  ///
+  /// 内容没变时连列表实例都不换：`_ConversationList` 是"实例变了才重绘"的。
+  void _moveNewConversationToTop() {
+    if (conversations.isEmpty) return;
+    final placed = _placeNewConversation(conversations);
+    var same = placed.length == conversations.length;
+    for (var i = 0; same && i < placed.length; i++) {
+      if (!identical(placed[i], conversations[i])) same = false;
+    }
+    if (!same) conversations = placed;
   }
 
   /// 两份会话清单是不是"看上去一样"（顺序、id、标题、条数、归档、更新时间都比）。
@@ -2485,10 +2541,25 @@ class AiWorkspaceStore extends ChangeNotifier {
         reusable.add(c);
       }
     }
+    // 复用**最新**的那一条空壳（与下面 `newConversation` 的"复用本次运行自己建的空壳"
+    // 同一个判据）：以前这里直接拿第一条，而"第一条"取决于后端的 `updated_at DESC`，
+    // 每次冷启动可能挑中不同的空壳 —— 左侧列表里那条被打开的"新对话"因此来回跳。
+    // 这里数的是**空壳之间**的新旧，所以用 `lastTouched`（它只在空壳之间比较）。
+    reusable.sort((a, b) {
+      final at = a.lastTouched;
+      final bt = b.lastTouched;
+      if (at == null && bt == null) return 0;
+      if (at == null) return 1;
+      if (bt == null) return -1;
+      return bt.compareTo(at);
+    });
     if (reusable.isEmpty) {
       await _createConversation();
       return;
     }
+    // 冷启动落在哪条空壳上，那条就是"新对话"，排在第一条（其余一条都不动）——
+    // 否则会出现"正在聊的那条在列表中间、第一条却是另一条空壳"。
+    _topNewConversation = reusable.first;
     _openEmptyConversation(reusable.first);
   }
 
@@ -2604,8 +2675,7 @@ class AiWorkspaceStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 把消息中记录的 `modelId` 转换为界面可读名称（
-  /// "如果本轮对话使用模型与上轮不同，需要在回复气泡显示出来"）。
+  /// 把消息中记录的 `modelId` 转换为界面可读名称（  /// "如果本轮对话使用模型与上轮不同，需要在回复气泡显示出来"）。
   ///
   /// 后端给每条助手消息都落了 `model_id`（`ai_messages.model_id`），所以**历史气泡**
   /// 也能如实显示当时用的是哪个模型 —— 不是"当前选中的模型"。
@@ -2652,6 +2722,7 @@ class AiWorkspaceStore extends ChangeNotifier {
       // 复用的对象只认**本次运行里自己新建的**空壳，桌面下来的会话一行都不碰。
       final shell = await _reusableShell();
       if (shell != null) {
+        _topNewConversation = shell;
         _openEmptyConversation(shell);
         await _clearDraft(shell.id);
       } else {
@@ -2695,13 +2766,21 @@ class AiWorkspaceStore extends ChangeNotifier {
     );
     _sessionShells.add(conv.id);
     conversations = [conv, ...conversations];
+    _topNewConversation = conv;
     _openEmptyConversation(conv);
   }
 
   /// 切到一条空会话：消息、附件托盘、流式状态一起清干净。
+  ///
+  /// ⚠ **只把"新对话"挪到第一条**（[_topNewConversation] 已由调用方设好），
+  /// 不拿"当前会话"去置顶：用户点开一条历史会话只是去看它，不代表它要换位置。
   void _openEmptyConversation(AiConversation conv) {
     conversation = conv;
+    _moveNewConversationToTop();
     messages = const [];
+    // 按需取回的正文只属于**上一页那一份** `messages`：不带过去
+    _loadedBodies.clear();
+    _bodyErrors.clear();
     attachments.clear();
     preflight = null;
     _liveReasoning.clear();
@@ -2711,11 +2790,17 @@ class AiWorkspaceStore extends ChangeNotifier {
   }
 
   /// 打开历史会话。切走时**不删**上一条（哪怕它看着是空的）。
+  ///
+  /// ⚠ **列表顺序一条都不动**（2026-11-29 用户明确要求）：只有"新对话"在第一条，
+  /// 点开哪条历史会话都只是在原地打开它 —— 上一版"点哪条哪条到最前"被否掉了。
   Future<void> openConversation(String id) async {
     if (conversation?.id == id) return;
     try {
       await _stashAttachments();
       conversation = conversations.firstWhere((c) => c.id == id);
+      // 按需取回的正文只属于**上一页那一份** `messages`：换会话就作废
+      _loadedBodies.clear();
+      _bodyErrors.clear();
       // 库里那条流式助手的 text 是空的（整轮跑完才落库）——切回来时用内存里
       // 那份正在生成的正文覆盖回去，否则界面显示为"前面的答复全部消失"
       messages = _overlayInflight(await _source.listMessages(id));
@@ -3474,6 +3559,7 @@ class AiWorkspaceStore extends ChangeNotifier {
         conversations = [conv, ...conversations];
         // 新会话是**刚刚为眼前这条提问建的**：切到它一定是对的（哪怕期间用户点过别处，
         // 那一下也只是"打开了别的会话"，新的这条本来就该出现在屏幕上）。
+        // 它建出来就带着眼前这条提问，所以**不是**"新对话"—— 不置顶，让后端排序说了算。
         conversation = conv;
         convId = conv.id;
       }
@@ -4468,6 +4554,101 @@ class AiWorkspaceStore extends ChangeNotifier {
     return _liveReasoning[message.id] ?? '';
   }
 
+  // -----------------------------------------------------------------------
+  //  按需取回旧消息的完整正文（打开会话时只取回了最后几条）
+  // -----------------------------------------------------------------------
+
+  /// 正在取正文的消息 id（冷启动 / 打开会话后用户点开某条旧回复时才有）。
+  final Set<String> _loadingBodies = {};
+
+  /// 取不回来的消息 id → 人话原因（气泡里据此显示"展开失败"与原因，**不静默**）。
+  final Map<String, String> _bodyErrors = {};
+
+  /// 这条消息的正文是不是正在取。
+  bool isLoadingBody(String messageId) => _loadingBodies.contains(messageId);
+
+  /// 取这条消息正文失败的原因（没失败就是 null）。
+  String? bodyErrorOf(String messageId) => _bodyErrors[messageId];
+
+  /// 这条消息的完整正文是不是**已经取回来了**。
+  ///
+  /// 与 `message.bodyTruncated` 不是一回事：打开一条会话之后，被精简的那些回复
+  /// 一律显示"摘要 + 展开全文"，点过的那一条才换成全文。
+  bool bodyLoaded(String messageId) => _loadedBodies.contains(messageId);
+
+  /// 已经取回完整正文的消息 id。**换会话时清空**：它对应的只是当前 `messages`
+  /// 里那一份（正文没有单独落盘，下次打开会话要从库里重新取）。
+  final Set<String> _loadedBodies = {};
+
+  /// 把一条**被精简过**的消息的有序块取全，并换进 [messages] 里那一份。
+  ///
+  /// 为什么放在 store 而不是气泡里：正文是 `messages` 的一部分，换进去之后
+  /// 气泡的重建闸门（比对实例）才会让它重画；放在 State 里则切走再切回来就丢了，
+  /// 而且同一个 id 万一有两处显示会出现两套内容。
+  ///
+  /// 纪律：
+  ///  - 同一条只发一次请求（重复点击 / 两处同时展开都只会打到一次）；
+  ///  - **不带内容的两条路都不许假装成功**：取回来是空的、块数对不上、或者一条
+  ///    带正文的块都没有，都落一句人话到 [bodyErrorOf] 并**保留原状**；
+  ///  - 成功之后**仍保留 `partsTotal`**（= 这一条"本来是精简的"这件事不翻面），
+  ///    由 [_loadedBodies] 记住"已经展开" —— 否则列表上的标题栏 / 之后一次
+  ///    `_reloadMessages` 都要重新算一遍"要不要给展开入口"。
+  Future<bool> loadFullBody(String messageId) async {
+    final i = messages.indexWhere((m) => m.id == messageId);
+    if (i < 0) return false;
+    final message = messages[i];
+    if (!message.bodyTruncated || _loadedBodies.contains(messageId)) return true;
+    if (_loadingBodies.contains(messageId)) return false;
+    _loadingBodies.add(messageId);
+    _bodyErrors.remove(messageId);
+    notifyListeners();
+    var ok = false;
+    try {
+      final parts = await _source.messageBodyParts(messageId);
+      // 取回来的是**占位**（后端没接这条路由、或者被反向代理解成了别的东西）：
+      // 当成失败，而不是拿一片空正文把原来的摘要冲掉。
+      // 两条判据缺一不可：
+      //   ① 块数不能比手里少（少了就是"缺了一块"，不是"补全了"）；
+      //   ② 至少要有**一块真的带内容** —— 一条被思考 / 工具输出撑重的回复，
+      //      取回完一定有几段长正文（`reasoning` / `tool_result` 在占位里是空的）。
+      //      只看块数的话，"后端把请求当成了别的路由、照样回了同样多的空块"
+      //      会被当成成功，用户点开就只看到一片空白。
+      final hasContent = parts.any(
+        (p) => (p.text ?? '').trim().isNotEmpty || p.payload != null,
+      );
+      if (parts.isEmpty || parts.length < message.parts.length || !hasContent) {
+        _bodyErrors[messageId] = '后端没有返回这条回复的完整内容，先显示摘要。';
+      } else {
+        final now = messages.indexWhere((m) => m.id == messageId);
+        if (now >= 0) {
+          final next = [...messages];
+          // ⚠ 不动 `partsTotal`：它记的是"这一条本来是精简过的"，
+          // "已经展开"由 [_loadedBodies] 记 —— 两个事实分开存，才不会互相冲掉。
+          next[now] = messages[now].copyWith(parts: parts);
+          messages = next;
+        }
+        _loadedBodies.add(messageId);
+        ok = true;
+      }
+    } catch (e) {
+      _bodyErrors[messageId] = '读取这条回复的完整内容失败，$e';
+    } finally {
+      _loadingBodies.remove(messageId);
+      notifyListeners();
+    }
+    return ok;
+  }
+
+  /// 重新取一次：用户点了「重试」。
+  ///
+  /// 与 [loadFullBody] 的唯一区别在**开头**：这里允许对"已经取回过 / 正在取"的这一条
+  /// 再发一次（用户明确点了重试），并且先清掉上一次失败的原因。
+  Future<bool> reloadBody(String messageId) async {
+    _bodyErrors.remove(messageId);
+    _loadedBodies.remove(messageId);
+    return loadFullBody(messageId);
+  }
+
   /// 插入 / 更新一条实时工具调用。
   ///
   /// 返回 `true` 表示这是**新出现**的一个调用号（调用方要靠它在实时段里记下位置）。
@@ -4874,7 +5055,16 @@ class AiWorkspaceStore extends ChangeNotifier {
       for (final c in conversations)
         if (!seen.contains(c.id)) c,
     ]);
-    conversations = merged;
+    // 合并保住了"本机乐观值"；顺序仍以**合并前这份列表**为准（别再按时间重排一遍，
+    // 否则用户眼前这几行的位置会在一次同步之后整体跳一下），只把"新对话"留在第一条
+    final byId = {for (final c in merged) c.id: c};
+    final placed = <AiConversation>[
+      for (final c in conversations)
+        if (byId[c.id] != null) byId[c.id]!,
+      for (final c in merged)
+        if (!conversations.any((x) => x.id == c.id)) c,
+    ];
+    conversations = _placeNewConversation(placed);
   }
 
   void clearNotice() {

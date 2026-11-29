@@ -923,6 +923,21 @@ class AiApiClient {
         .toList();
   }
 
+  /// 单条消息的**完整**有序块（打开会话时是精简过的，见 `listMessages`）。
+  ///
+  /// 参数叫 `bodyParts` 而不是"另一个端点"：它就是同一条 GET 的一个视图，
+  /// 用户点开某一条旧回复的思考 / 工具结果时才打一次。没被精简的后端会忽略它、
+  /// 照样回完整的 parts —— 两边形状因此完全一致。
+  Future<List<AiMessagePart>> messageBodyParts(String messageId) async {
+    final raw = await _get(
+      '/api/ai/messages/${Uri.encodeComponent(messageId)}/body-parts',
+    );
+    return (raw as List)
+        .whereType<Map>()
+        .map((e) => AiMessagePart.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
   Future<AiMessage> appendMessage(
     String conversationId, {
     required String role,

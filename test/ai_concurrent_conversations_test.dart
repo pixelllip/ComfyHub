@@ -114,6 +114,11 @@ class _PerConversationSource implements RunEventSource {
     ];
   }
 
+  /// 假源不做精简：没有"完整正文"可另取。
+  @override
+  Future<List<AiMessagePart>> messageBodyParts(String messageId) async =>
+      const [];
+
   @override
   Future<void> deleteConversation(String conversationId) async {}
 
