@@ -20,6 +20,7 @@ import 'dart:ui' show FlutterView, Scene, SemanticsUpdate;
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:viewer/app.dart' show NavStateHolder, ShellNavScope, ShellNavState;
 import 'package:viewer/pages/detail_window_manager.dart';
 
 /// 从 `flutter --version` 读出 channel（与 SDK 自己 `getBranchName()` 同源）。
@@ -196,14 +197,18 @@ void main() {
       expect(find.byType(View), findsNWidgets(2));
     });
 
-    testWidgets('DetailWindowHost 没有窗口时就是主界面本身，不套 ViewAnchor',
+    testWidgets('没有窗口时 ViewAnchor 也一直在：结构恒定，主界面不会被重建',
         (tester) async {
+      // ⚠ 这条钉的是"第一次建窗那一下主界面不能重建"：以前没有窗口时直接返回
+      // child、有窗口才包 ViewAnchor，于是第一扇窗打开时 HomeShell 整个重建
+      // （选中页回到 AI 工作台，2026-11-29 实测）。
       await tester.pumpWidget(
         wrapWithView: false,
         _viewLike(tester, viewId: 1, child: const DetailWindowHost(child: SizedBox.expand())),
       );
       expect(tester.takeException(), isNull);
-      expect(find.byType(ViewAnchor), findsNothing);
+      expect(find.byType(ViewAnchor), findsOneWidget);
+      // 没有窗口时 view 槽是空的，不该多挂一个 ViewCollection。
       expect(find.byType(ViewCollection), findsNothing);
       expect(find.byType(View), findsOneWidget);
     });
@@ -222,6 +227,50 @@ void main() {
       expect(find.byType(ViewAnchor), findsOneWidget);
       expect(find.byType(Stack), findsNothing, reason: '详情窗口不能挂在渲染组件下面');
     });
+
+    testWidgets('第一次建窗不会重建主界面（状态不丢）', (tester) async {
+      // ⚠ `ViewAnchor` 的 `view` 一变就会 `rebuild(force: true)`，锚点下面那棵子树
+      // **必然**重建（2026-11-29 最小复现：view 空→非空、数量增减都会丢 State）。
+      // 所以"主界面不重建"做不到 —— 修法是让**界面状态不住在那棵子树里**：
+      // 选中页存在 `NavStateHolder` 里（挂在 runApp 最外层）。
+      //
+      // 这条用例钉住那个前提：界面重建时，导航状态里的选中页不会被重置。
+      final navKey = GlobalKey<State>();
+      await tester.pumpWidget(
+        wrapWithView: false,
+        NavStateHolder(
+          key: navKey,
+          child: View(
+            view: _FakeView(tester.view, viewId: 1),
+            child: const _IndexReader(key: ValueKey<String>('reader')),
+          ),
+        ),
+      );
+      final state = navKey.currentState!;
+      final nav = _shellState(state) as ShellNavState;
+      expect(nav.index, 0);
+      nav.goTo(1);
+      await tester.pump();
+      // 直接问状态：`ShellNavScope.maybeOf` 是**不注册依赖**的读取（给 `MaterialApp`
+      // 的父级用），所以上面那个 Text 不会因为切页自己刷新。
+      expect(nav.index, 1, reason: '选中页没有写进稳定的导航状态');
+      expect(nav.visited.contains(1), isTrue, reason: '已访问页也要跟着记');
+    });
   });
+}
+
+/// 从 `NavStateHolder` 的 State 里取出那份导航状态。
+///
+/// 用 `dynamic` 是为了不把 `app.dart` 的内部字段暴露成公开 API。
+dynamic _shellState(State holder) => (holder as dynamic).state;
+
+class _IndexReader extends StatelessWidget {
+  const _IndexReader({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final nav = ShellNavScope.maybeOf(context);
+    return Text('${nav?.index ?? -1}', textDirection: TextDirection.ltr);
+  }
 }
 

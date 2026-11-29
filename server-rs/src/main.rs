@@ -302,18 +302,39 @@ fn bind_dual_stack(port: u16) -> std::io::Result<tokio::net::TcpListener> {
 }
 
 /// 绑监听：远程模式且 host 为"全部网卡"时使用双栈，否则按指定地址原样绑定。
+///
+/// # 监听 socket 上预设 `TCP_NODELAY`
+///
+/// 一条连接上的 Nagle 会让"响应头 + 一段 body"多等一次对端的 delayed ACK。本机回环上
+/// 这就足以让一页产物列表（18 条、120KB）在 App 里稳定慢 1.2–1.4s，而同参数 `curl`
+/// 只要 11ms（2026-11-29 debug 版实测；JSON 解码侧 1ms）。
+///
+/// ⚠ Windows 的 `listen()` 会**按监听 socket 的 TCP 参数给每条新连接定默认值**，
+/// 所以这里在 listen 之前设一次，accept 出来的连接就都是关掉 Nagle 的 ——
+/// `axum::serve` 不逐连接建 task，中间件里也拿不到 socket，这是不改路由表、不包
+/// `Listener`（那个类型没法实现 `Connected`）的唯一接入点。
+///
+/// 设不上（不受支持的老系统）就照常绑定：这只是延迟优化，不是正确性前提。
 async fn bind_listener(
     host: &str,
     port: u16,
     dual_stack: bool,
 ) -> std::io::Result<tokio::net::TcpListener> {
-    if dual_stack {
-        return bind_dual_stack(port);
+    let listener = if dual_stack {
+        bind_dual_stack(port)?
+    } else {
+        let addr: SocketAddr = format!("{host}:{port}")
+            .parse()
+            .unwrap_or_else(|_| panic!("地址不合法：{host}:{port}"));
+        tokio::net::TcpListener::bind(addr).await?
+    };
+    // 先转回 std 设置，再交回 tokio（`TcpListener::from_std` 要求非阻塞）。
+    let std_listener: std::net::TcpListener = listener.into_std()?;
+    if let Ok(socket) = socket2::SockRef::from(&std_listener).try_clone() {
+        let _ = socket.set_tcp_nodelay(true);
     }
-    let addr: SocketAddr = format!("{host}:{port}")
-        .parse()
-        .unwrap_or_else(|_| panic!("地址不合法：{host}:{port}"));
-    tokio::net::TcpListener::bind(addr).await
+    std_listener.set_nonblocking(true)?;
+    tokio::net::TcpListener::from_std(std_listener)
 }
 
 #[tokio::main]

@@ -1194,6 +1194,113 @@ pub fn media_count_of_preset(conn: &Connection, prompt_id: i64) -> Result<i64, W
     Ok(media_of_preset(conn, prompt_id)?.len() as i64)
 }
 
+/// **一页预设各关联几个产物** —— 与 [`media_count_of_preset`] 结果相同，但只扫一次库。
+///
+/// # 为什么要有它
+///
+/// 2026-11-29 实测：`/api/prompts` 一页 10 条要 1.13s，`size=1` 只要 127ms，
+/// **每多一条就多约 110ms** —— 因为每条预设都在调一次 [`media_of_preset`]：
+/// 那次调用会把同 kind 的产物**连同提示词全文**整批读回内存，再逐条跑
+/// [`same_group`]（内含分词 / 排序 / 去重）。一页 10 条就是 10 遍全量扫描。
+///
+/// 这里把同一件事反过来做一次：
+///   1. 只取这一页预设的 `(id, kind, 正提示词, 负提示词)`；
+///   2. 一次读回同 kind 产物引用的提示词，**每条只 [`normalize`] 一次**，按
+///      `(kind 大写, 规范化正提示词, 规范化负提示词)` 计数；
+///   3. 预设再按同样的 key 去查那张表。
+///
+/// 判据与 [`same_group`] **完全同源**（同一个 `normalize` / `normalize_negative`），
+/// 所以不会出现"卡片上的数字变了"。
+///
+/// 返回 `prompt_id → 产物数`；调用方对每个 id 都该能查到（查不到按 0 处理）。
+pub fn media_counts_of_presets(
+    conn: &Connection,
+    prompt_ids: &[i64],
+) -> Result<HashMap<i64, i64>, WriteError> {
+    let mut out: HashMap<i64, i64> = HashMap::new();
+    if prompt_ids.is_empty() {
+        return Ok(out);
+    }
+
+    /// 走散的产物 / 预设按这个 key 归并；`normalize` 结果本就有序去重，直接拼串。
+    fn key_of(kind: &str, positive: &str, negative: Option<&str>) -> String {
+        let pos = normalize(positive).join("\u{1}");
+        let neg = normalize_negative(negative).join("\u{1}");
+        format!(
+            "{}\u{0}{pos}\u{0}{neg}",
+            kind.trim().to_uppercase()
+        )
+    }
+
+    // 1) 这一页的预设（只读它自己的提示词，不读全库）
+    let mut want: Vec<(i64, String, String, Option<String>)> =
+        Vec::with_capacity(prompt_ids.len());
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, kind, positive_prompt, negative_prompt FROM prompts WHERE id = ?1",
+        )?;
+        for id in prompt_ids {
+            let row = stmt
+                .query_row(params![id], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                    ))
+                })
+                .optional()?;
+            // 查不到的 id（刚好被删了）不进结果，调用方按 0 处理。
+            if let Some(row) = row {
+                want.push(row);
+            }
+        }
+    }
+    if want.is_empty() {
+        return Ok(out);
+    }
+
+    // 2) 一次扫描同 kind 的产物：每行只 normalize 一次，累计到计数表
+    let kinds: Vec<String> = {
+        let mut v: Vec<String> = want
+            .iter()
+            .map(|(_, kind, _, _)| kind.trim().to_uppercase())
+            .collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    };
+    let mut counts: HashMap<String, i64> = HashMap::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT m.kind, p.positive_prompt, p.negative_prompt
+               FROM media_assets m JOIN prompts p ON p.id = m.prompt_id
+              WHERE UPPER(TRIM(m.kind)) = ?1",
+        )?;
+        for kind in &kinds {
+            let rows = stmt.query_map(params![kind], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (m_kind, positive, negative) = row?;
+                *counts
+                    .entry(key_of(&m_kind, &positive, negative.as_deref()))
+                    .or_insert(0) += 1;
+            }
+        }
+    }
+
+    // 3) 预设按同一个 key 取数
+    for (id, kind, positive, negative) in &want {
+        out.insert(*id, counts.get(&key_of(kind, positive, negative.as_deref())).copied().unwrap_or(0));
+    }
+    Ok(out)
+}
+
 /// **有**关联产物的提示词 id（"同款"判据，与 [`media_of_preset`] 同一份）。
 ///
 /// 「未关联产物」筛选吃它：一个预设的"有没有关联产物"不能只看

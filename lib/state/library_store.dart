@@ -2,11 +2,62 @@ import 'dart:async';
 import 'dart:ui' show Size;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart' show SchedulerBinding;
 
 import '../core/api_client.dart';
 import '../core/page_size.dart';
 import '../core/settings_store.dart';
 import '../models/models.dart';
+
+/// `LibraryStore` 的数据域：一次刷新只影响其中一域，页面只订阅自己那几域。
+///
+/// 为什么需要：整库一个 `ChangeNotifier` 时，切到预设页触发刷新会让**画廊页与标签页
+/// 一起重建**（它们的数据根本没变），实测每页 100ms 上下，两页叠成一帧 200ms。
+/// 分域之后，只有数据真变了的那一页重建。
+enum LibraryDomain {
+  /// 产物列表 / 分页缓存。
+  media,
+
+  /// 预设（提示词）列表 / 分页缓存。
+  prompts,
+
+  /// 标签词表与分类。
+  tags,
+
+  /// 顶部统计数字。
+  stats,
+
+  /// 全部（老调用方：`notifyListeners()` 一样会通知到所有域）。
+  all,
+}
+
+/// 按数据域分发通知。没注册的域就是没人关心，不必遍历所有监听者。
+class _DomainNotifier {
+  final Map<LibraryDomain, List<VoidCallback>> _listeners =
+      <LibraryDomain, List<VoidCallback>>{};
+
+  void add(Set<LibraryDomain> domains, VoidCallback listener) {
+    for (final d in domains) {
+      _listeners.putIfAbsent(d, () => <VoidCallback>[]).add(listener);
+    }
+  }
+
+  void remove(VoidCallback listener) {
+    for (final list in _listeners.values) {
+      list.remove(listener);
+    }
+  }
+
+  void notify(Set<LibraryDomain> domains) {
+    // 去重：一个页面同时订阅了两域、两域都变了时只重建一次。
+    final seen = <VoidCallback>{};
+    for (final d in domains) {
+      for (final l in _listeners[d] ?? const <VoidCallback>[]) {
+        if (seen.add(l)) l();
+      }
+    }
+  }
+}
 
 /// 全局数据仓库：提示词库 / 媒体画廊 / 标签词表 的搜索状态与缓存。
 class LibraryStore extends ChangeNotifier {
@@ -198,9 +249,84 @@ class LibraryStore extends ChangeNotifier {
     super.dispose();
   }
 
-  void _safeNotify() {
-    if (!_disposed) notifyListeners();
+  /// 同一帧内的多次变更**合并成一次通知**，并且**按数据域分开**。
+  ///
+  /// # 为什么合并
+  ///
+  /// `refreshAll()` 会同时发四路（产物 / 预设 / 标签 / 统计），每一路回来都通知一次；
+  /// 而画廊、预设页、标签页都 `watch<LibraryStore>()`，于是**同一屏内被重建 4 次**。
+  /// 每一页的 build 都要几十到上百毫秒，叠加起来就是切页时动辄 200ms+ 的长帧
+  /// （2026-11-29 实测：切到画廊那一帧 build=238ms，画廊页自己重建了 4 回）。
+  ///
+  /// # 为什么分域
+  ///
+  /// 合并之后仍然是"整库一有变化，所有页一起重建"：切到预设页刷新时，画廊与标签页
+  /// 明明什么都没变，也要重建一遍（实测每页 100ms 上下，两页就是一帧 200ms）。
+  /// 现在每路刷新声明自己的域，页面只订阅自己那份（见 [LibraryDomain]）。
+  ///
+  /// 用帧末回调而不是 `Timer(0)`：它和 Flutter 的绘制节奏对齐，不会在一帧里漏通知。
+  final Set<LibraryDomain> _pendingDomains = <LibraryDomain>{};
+  bool _notifyScheduled = false;
+
+  void _safeNotify([LibraryDomain domain = LibraryDomain.all]) {
+    if (_disposed) return;
+    _pendingDomains.add(domain);
+    // **没有 binding 时（纯 Dart 用例 / 命令行）不能排帧**：直接同步通知。
+    // 这里不能抛 —— 以前只用 `notifyListeners()`，用例里不初始化 binding 也能跑，
+    // 合并通知不该改变这个前提（2026-11-29 `gallery_paging_test` 全红即此）。
+    if (!_hasBinding) {
+      _flushDomains();
+      return;
+    }
+    if (_notifyScheduled) return;
+    _notifyScheduled = true;
+    final binding = SchedulerBinding.instance;
+    binding.addPostFrameCallback((_) {
+      _notifyScheduled = false;
+      if (_disposed) {
+        _pendingDomains.clear();
+        return;
+      }
+      _flushDomains();
+    });
+    binding.scheduleFrame();
   }
+
+  /// 把这一帧攒下的域一次性发出去。
+  void _flushDomains() {
+    if (_pendingDomains.isEmpty) return;
+    final domains = _pendingDomains.toList(growable: false);
+    _pendingDomains.clear();
+    // 全部域都变 = 整库变化，走无参 `notifyListeners`（老调用方不用改）。
+    if (domains.contains(LibraryDomain.all)) {
+      super.notifyListeners();
+    } else {
+      _domainNotifier.notify(domains.toSet());
+    }
+  }
+
+  /// 是否已经初始化过 Flutter binding（决定"排帧合并"还是"同步通知"）。
+  bool get _hasBinding {
+    try {
+      SchedulerBinding.instance;
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 分域通知器（页面通过 [addDomainListener] 订阅）。
+  final _DomainNotifier _domainNotifier = _DomainNotifier();
+
+  /// 订阅**某一域**的通知（而不是整库）。
+  ///
+  /// 页面用它替换 `context.watch<LibraryStore>()`：切页 / 刷新时只有数据真变了的
+  /// 那一页会重建。返回的监听可以 `removeDomainListener` 摘掉。
+  void addDomainListener(Set<LibraryDomain> domains, VoidCallback listener) =>
+      _domainNotifier.add(domains, listener);
+
+  void removeDomainListener(VoidCallback listener) =>
+      _domainNotifier.remove(listener);
 
   // -------------------------------------------------------------------------
   //  加载
@@ -222,7 +348,7 @@ class LibraryStore extends ChangeNotifier {
   Future<void> refreshStats() async {
     try {
       stats = await api.stats();
-      _safeNotify();
+      _safeNotify(LibraryDomain.stats);
     } catch (_) {
       // 统计失败不影响主流程
     }
@@ -236,7 +362,7 @@ class LibraryStore extends ChangeNotifier {
     final requested = promptPage;
     loadingPrompts = true;
     promptsError = null;
-    _safeNotify();
+        _safeNotify(LibraryDomain.prompts);
     try {
       var result = await _listPrompts(page: requested);
       if (seq != _promptSeq || gen != _promptGen) return;
@@ -263,7 +389,7 @@ class LibraryStore extends ChangeNotifier {
       // 否则旧请求回来会把 loading 提前关掉、把页码改回旧页。
       if (seq == _promptSeq) {
         loadingPrompts = false;
-        _safeNotify();
+        _safeNotify(LibraryDomain.prompts);
       }
     }
   }
@@ -290,7 +416,7 @@ class LibraryStore extends ChangeNotifier {
       final result = await _listPrompts(page: page);
       if (_disposed || gen != _promptGen) return;
       _promptPages[page] = result;
-      _safeNotify();
+      _safeNotify(LibraryDomain.prompts);
     } catch (_) {
       // 预取是 best-effort，见 [ensurePromptPage]
     } finally {
@@ -352,7 +478,7 @@ class LibraryStore extends ChangeNotifier {
     final requested = mediaPage;
     loadingMedia = true;
     mediaError = null;
-    _safeNotify();
+        _safeNotify(LibraryDomain.media);
     try {
       var result = await _listMedia(page: requested);
       if (seq != _mediaSeq || gen != _mediaGen) return;
@@ -377,7 +503,7 @@ class LibraryStore extends ChangeNotifier {
     } finally {
       if (seq == _mediaSeq) {
         loadingMedia = false;
-        _safeNotify();
+        _safeNotify(LibraryDomain.media);
       }
     }
   }
@@ -404,7 +530,7 @@ class LibraryStore extends ChangeNotifier {
       final result = await _listMedia(page: page);
       if (_disposed || gen != _mediaGen) return;
       _mediaPages[page] = result;
-      _safeNotify();
+      _safeNotify(LibraryDomain.media);
     } catch (_) {
       // 预取是 best-effort，见 [ensureMediaPage]
     } finally {
@@ -452,7 +578,7 @@ class LibraryStore extends ChangeNotifier {
   Future<void> refreshTags() async {
     loadingTags = true;
     tagsError = null;
-    _safeNotify();
+      _safeNotify(LibraryDomain.tags);
     try {
       final results = await Future.wait([
         api.listTags(sort: 'popular'),
@@ -466,7 +592,7 @@ class LibraryStore extends ChangeNotifier {
       tagsError = '$e';
     } finally {
       loadingTags = false;
-      _safeNotify();
+      _safeNotify(LibraryDomain.tags);
     }
   }
 
@@ -544,7 +670,7 @@ class LibraryStore extends ChangeNotifier {
       promptsError = null;
       loadingPrompts = false;
       prompts = cached;
-      _safeNotify();
+    _safeNotify(LibraryDomain.prompts);
       _prefetchPromptNeighbours(page);
       return;
     }
@@ -632,7 +758,7 @@ class LibraryStore extends ChangeNotifier {
       mediaError = null;
       loadingMedia = false;
       media = cached;
-      _safeNotify();
+    _safeNotify(LibraryDomain.media);
       _prefetchMediaNeighbours(page);
       return;
     }

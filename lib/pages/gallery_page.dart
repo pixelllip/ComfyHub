@@ -135,7 +135,29 @@ class GalleryPageState extends State<GalleryPage> {
   void dispose() {
     _searchController.dispose();
     _titleProgress.dispose();
+    _galleryStore?.removeDomainListener(_onMediaChanged);
     super.dispose();
+  }
+
+  /// 只订阅"产物"这一域（[LibraryDomain.media]）。
+  ///
+  /// 以前整页 `context.watch<LibraryStore>()`：预设 / 标签 / 统计任何一路刷新都会
+  /// 把画廊重建一遍（几十张卡片，实测 100ms 上下）。切页时几页叠在同一帧，
+  /// 就是 317ms 长帧的来源（2026-11-29 实测）。
+  LibraryStore? _galleryStore;
+
+  void _onMediaChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final store = context.read<LibraryStore>();
+    if (identical(store, _galleryStore)) return;
+    _galleryStore?.removeDomainListener(_onMediaChanged);
+    _galleryStore = store
+      ..addDomainListener({LibraryDomain.media}, _onMediaChanged);
   }
 
   void _exitSelection() {
@@ -157,8 +179,12 @@ class GalleryPageState extends State<GalleryPage> {
   ///
   /// 页面在 `IndexedStack` 里**常驻**，切页不会重建、也就不会重新拉数据；
   /// 不补这一下，AI 工作台刚生成 / 删掉的产物要手动点刷新才出现。
-  /// 用 `refreshAll`：画廊同时显示产物、标签与提示词关联，只刷产物会留下旧的标签计数。
-  Future<void> refreshOnEnter() => context.read<LibraryStore>().refreshAll();
+  ///
+  /// ⚠ **只刷产物这一域**（2026-11-29）：以前这里调 `refreshAll()`，四路全刷 ——
+  /// 每次切到画廊，预设页与标签页也会跟着重建（它们那一域的数据其实没变），
+  /// 两页叠在同一帧就是一次 60–100ms 的卡顿。
+  /// 画廊只看产物与标签计数，够了；要全量刷新时用 AppBar 上的刷新按钮。
+  Future<void> refreshOnEnter() => context.read<LibraryStore>().refreshMedia();
 
   /// 打开详情页，回来后刷新（删除 / 收藏 / 打标签都会改变列表）。
   ///
@@ -192,7 +218,7 @@ class GalleryPageState extends State<GalleryPage> {
 
   @override
   Widget build(BuildContext context) {
-    final store = context.watch<LibraryStore>();
+    final store = context.read<LibraryStore>();
     // 电脑端标题**始终在 AppBar 里**；
     // 手机端保留"大标题在正文里、滚走后在 AppBar 淡入"的联动。
     // 判据是**平台**，不是窗口宽度 —— 电脑窗口拉窄不该长成手机的样子。

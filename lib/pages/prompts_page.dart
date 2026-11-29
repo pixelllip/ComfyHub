@@ -105,7 +105,28 @@ class PromptsPageState extends State<PromptsPage>
     _searchController.dispose();
     _tabs.dispose();
     _titleProgress.dispose();
+    _promptsStore?.removeDomainListener(_onPromptsChanged);
     super.dispose();
+  }
+
+  /// 只订阅"预设"这一域（[LibraryDomain.prompts]），不再整库 watch。
+  ///
+  /// 整库 watch 时，产物 / 标签 / 统计任何一路刷新都会把预设页重建一遍
+  /// （实测 100–300ms：它同时挂着三个页签）。2026-11-29 实测切页长帧的主要来源。
+  LibraryStore? _promptsStore;
+
+  void _onPromptsChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final store = context.read<LibraryStore>();
+    if (identical(store, _promptsStore)) return;
+    _promptsStore?.removeDomainListener(_onPromptsChanged);
+    _promptsStore = store
+      ..addDomainListener({LibraryDomain.prompts}, _onPromptsChanged);
   }
 
   void _switchSection(int index) {
@@ -121,7 +142,10 @@ class PromptsPageState extends State<PromptsPage>
 
   void _refreshCurrent() {
     if (_section == PresetSection.prompts) {
-      context.read<LibraryStore>().refreshAll();
+      // **只刷预设这一域**（2026-11-29）：以前调 `refreshAll()`，四路全刷 ——
+      // 切到预设页时画廊与标签页也跟着重建（数据没变却要重排几十张卡片），
+      // 两页叠在同一帧就是一次 60–300ms 的卡顿。
+      context.read<LibraryStore>().refreshPrompts();
     } else {
       _cardViews[_section.cardKind]?.currentState?.reload();
     }
@@ -149,7 +173,7 @@ class PromptsPageState extends State<PromptsPage>
 
   @override
   Widget build(BuildContext context) {
-    final store = context.watch<LibraryStore>();
+    final store = context.read<LibraryStore>();
     final section = _section;
     final fab = _buildFab();
     // 电脑端标题始终在 AppBar；手机端保留滚动联动。

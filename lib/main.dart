@@ -51,5 +51,12 @@ Future<void> main() async {
   // `<运行根>\backend\comfyhub-server-rs.exe`（见 lib\core\backend_paths.dart），
   // 无需预先手动操作，也不依赖 PowerShell。
   final launcher = BackendLauncher(settings);
-  runApp(ComfyHubApp(settings: settings, launcher: launcher));
+  // 导航状态（选中哪一页）挂在**整棵树的最外层**：桌面端打开详情窗口时，多窗口宿主
+  // 底下的界面会被整个重建（`ViewAnchor` 的固有行为），状态放在界面里就会丢
+  // —— 现象是"第一次点开详情，主界面跳回 AI 工作台"（见 `ShellNavState`）。
+  runApp(
+    NavStateHolder(
+      child: ComfyHubApp(settings: settings, launcher: launcher),
+    ),
+  );
 }

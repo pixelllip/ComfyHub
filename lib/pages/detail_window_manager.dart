@@ -405,13 +405,17 @@ class _DetailWindowHostState extends State<DetailWindowHost> {
   @override
   Widget build(BuildContext context) {
     final windows = _DetailWindowHost.instance.buildWindows();
-    // 没有窗口时**不套 ViewAnchor**：主界面还是原来那棵树，
-    // 不因为「多了一个可能为空的包装」就多出一次非渲染区的边界。
-    if (windows.isEmpty) {
-      return widget.child ?? const SizedBox.shrink();
-    }
+    // 结构恒定：`ViewAnchor` 一直都在，只有 `view` 槽有窗口时才填内容。
+    //
+    // 无窗口时 `view` 传 `null`：`ViewAnchor` 的 `view` 是可选参数，空着就等于
+    // 不额外挂任何视图。
+    //
+    // ⚠ 但**别指望这样做就保住主界面的状态**：`ViewAnchor` 的 `view` 一有变化，
+    // 框架会 `rebuild(force: true)`，锚点下面那棵子树照样重建（2026-11-29 用最小
+    // 复现逐条验过）。所以"第一次点开详情跳回 AI 工作台"是靠把导航状态挪到
+    // `NavStateHolder`（runApp 那一层）解决的，见 `ShellNavState` 的说明。
     return ViewAnchor(
-      view: ViewCollection(views: windows),
+      view: windows.isEmpty ? null : ViewCollection(views: windows),
       child: widget.child ?? const SizedBox.shrink(),
     );
   }

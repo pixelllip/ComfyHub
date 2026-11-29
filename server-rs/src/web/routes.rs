@@ -2681,6 +2681,14 @@ pub(crate) fn query_prompts(
                 prompt_from_row,
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        // **整页一次算完**产物数（见 [`crate::media::collection::media_counts_of_presets`]）：
+        // 以前是每张卡片各查一遍、各扫一遍同 kind 的产物，一页 10 条就慢到 1.1s
+        // （2026-11-29 实测：size=1 是 127ms，每多一条 +110ms）。
+        let counts = crate::media::collection::media_counts_of_presets(
+            conn,
+            &items.iter().map(|p| p.id).collect::<Vec<_>>(),
+        )
+        .map_err(as_sql_error)?;
         for item in items.iter_mut() {
             item.tags = tags_of(conn, item.id)?;
             // **产物数按"同款提示词"计算，不是 `prompt_id` 直连**：
@@ -2691,14 +2699,12 @@ pub(crate) fn query_prompts(
             item.media_count = match with_media.as_ref() {
                 Some(ids) => {
                     if ids.binary_search(&item.id).is_ok() {
-                        // 集合里是"有关联产物"，但**具体几条**还得现算：
-                        // 卡片上那个数字要准（"关联 3 个产物"）。
-                        media_count_matching(conn, item.id)?
+                        counts.get(&item.id).copied().unwrap_or(0)
                     } else {
                         0
                     }
                 }
-                None => media_count_matching(conn, item.id)?,
+                None => counts.get(&item.id).copied().unwrap_or(0),
             };
         }
         Ok(Paged::new(items, total, page, size))
@@ -2714,7 +2720,13 @@ pub(crate) fn get_prompt_dto(state: &AppState, id: i64) -> Result<PromptDto, Api
             Some(row) => {
                 let mut prompt = row?;
                 prompt.tags = tags_of(conn, prompt.id)?;
-                prompt.media_count = media_count_matching(conn, prompt.id)?;
+                // ⚠ `media_count` **单条详情不再现算**（2026-11-29）：
+                // 「同款产物数」要扫一遍同 kind 的全部产物（`media_of_preset` 把正文整批
+                // 读回内存逐条比对），单条就要 40–50ms，而详情页自己马上会拉
+                // `/api/presets/{id}/media` 拿到**完整列表**（那里自然有真实条数）。
+                // 留 0 是如实的"这里没算"：详情页判"有没有关联产物"用的是那份列表。
+                // 列表接口（`/api/prompts`）仍按批量实现给出准确数字 —— 卡片上要显示它。
+                prompt.media_count = 0;
                 Ok(Some(prompt))
             }
             None => Ok(None),

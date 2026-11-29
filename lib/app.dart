@@ -127,7 +127,9 @@ class ComfyHubApp extends StatelessWidget {
             // 种子色来自平台强调色（取不到就是默认紫，见 core/system_accent.dart）
             theme: _themeFor(Brightness.light),
             darkTheme: _themeFor(Brightness.dark),
-            home: const HomeShell(),
+            // 导航状态从 `NavStateHolder`（runApp 那层）取一次传进去：**不放进
+            // `HomeShell` 的 State**，否则开详情窗口重建界面时选中页会退回第一页。
+            home: HomeShell(nav: ShellNavScope.maybeOf(context)),
           );
           if (!DetailWindowManager.supported) return app;
           // 桌面端多窗口：详情页在独立原生窗口中打开（Flutter 3.50 Windowing API）。
@@ -178,7 +180,11 @@ class ComfyHubApp extends StatelessWidget {
 ///   * 窗口宽度低于阈值时，换的是**导航形态**（NavigationRail ↔ NavigationBar），
 ///     不是"换掉壳子"。
 class HomeShell extends StatefulWidget {
-  const HomeShell({super.key});
+  const HomeShell({super.key, this.nav});
+
+  /// 导航状态（选中页 / 已访问页）。由 `main.dart` 的 [NavStateHolder] 提供；
+  /// 用例单独挂 `HomeShell` 时传 `null`，由它自己建一份。
+  final ShellNavState? nav;
 
   @override
   State<HomeShell> createState() => _HomeShellState();
@@ -326,9 +332,139 @@ class _StartupView extends StatelessWidget {
   }
 }
 
+/// 主界面的**导航状态**（选中哪一页、点开过哪几页）。
+///
+/// # 为什么要单独放一个持有者，而不是存在 `_HomeShellState` 里
+///
+/// 桌面端多窗口把 `Window` 挂进主树的 `ViewAnchor` 时，Flutter 的
+/// `_MultiChildComponentElement.update` 会 `rebuild(force: true)` —— **锚点下面那棵
+/// 子树整个重建**（2026-11-29 用最小复现逐条验过：`view` 空→非空、数量增减、
+/// 宿主换位置，`HomeShell` 的 State 都会被换掉）。结果就是"第一次点开详情，
+/// 主界面跳回 AI 工作台"。
+///
+/// 既然结构变了就必然重建，那就**让状态不住在那棵子树里**：这份状态挂在
+/// `ComfyHubApp` **之上**（`main.dart` 里的 [NavStateHolder]），建窗只重建界面、
+/// 不重置选中页。
+class ShellNavState extends ChangeNotifier {
+  int index = 0;
+
+  /// 已经访问过的页（首次访问才真的建，之后常驻）。
+  final Set<int> visited = {0};
+
+  void goTo(int i) {
+    if (i == index) return;
+    index = i;
+    visited.add(i);
+    notifyListeners();
+  }
+}
+
+/// 把 [ShellNavState] 挂在稳定位置：它整个生命期内都在 `runApp` 的那棵树的最外层，
+/// 不随 `MaterialApp` / 多窗口宿主重建而丢失。
+class NavStateHolder extends StatefulWidget {
+  const NavStateHolder({required this.child, super.key});
+
+  final Widget child;
+
+  @override
+  State<NavStateHolder> createState() => _NavStateHolderState();
+}
+
+class _NavStateHolderState extends State<NavStateHolder> {
+  final ShellNavState state = ShellNavState();
+
+  @override
+  void dispose() {
+    state.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      ShellNavScope(notifier: state, child: widget.child);
+}
+
+/// 未选中页的"重建闸门"：看不见的时候**原样吐出上次那份子树**，不重建。
+///
+/// # 为什么需要它
+///
+/// 壳子用 `IndexedStack` 让五页常驻（换页不重建、滚动位置与输入内容不丢），
+/// 但 `IndexedStack` 每次切换都会重建所有子项的 `_VisibilityScope`
+/// （`isVisible` 变了），于是**切一次页，画廊与预设页都会全量 build + 布局一遍**。
+/// 实测（2026-11-29，debug 版）：切到预设页那一帧 build=317ms，
+/// 紧接一帧又是 194ms —— 后台那些看得见的页在白白重算。
+///
+/// # 做法
+///
+/// 没激活时把子树的 widget **实例冻结**下来反复返回同一个对象：
+/// `updateChild` 发现 `identical(newWidget, oldWidget)` 就整棵子树原样复用，
+/// 既不 build 也不布局。激活（或激活期间收到通知）时才真正重建一次。
+///
+/// ⚠ 只在**一页**里生效，不影响"常驻"语义：切回来时它照样重建一次，
+/// 数据是新的；滚动位置与 State 都在（它们挂在更下面的 Element 上，不会被丢）。
+class _PageRebuildGate extends StatefulWidget {
+  const _PageRebuildGate({
+    required this.active,
+    required this.child,
+    super.key,
+  });
+
+  /// 这一页是不是当前选中的那页。
+  final bool active;
+  final Widget child;
+
+  @override
+  State<_PageRebuildGate> createState() => _PageRebuildGateState();
+}
+
+class _PageRebuildGateState extends State<_PageRebuildGate> {
+  /// 上一份真正建过的子树（未激活时原样复用）。
+  Widget? _frozen;
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.active) {
+      _frozen = widget.child;
+      return widget.child;
+    }
+    // 未激活：把上一次建好的那份原样交回去，不再往下 build。
+    return _frozen ?? widget.child;
+  }
+}
+
+
+///
+/// ⚠ 状态本身**当参数传**给 `HomeShell`（构造函数），不靠这里查找：宿主在
+/// `MaterialApp` 之上，而 `HomeShell` 那一层的 `context` 查起来容易踩"作用域还在外面"
+/// 的坑（2026-11-29 真踩过：assert `scope != null` 红屏）。
+class ShellNavScope extends InheritedNotifier<ShellNavState> {
+  const ShellNavScope({super.key, required ShellNavState notifier, required super.child})
+    : super(notifier: notifier);
+
+  /// 取到导航状态（`null` = 外面没挂 `NavStateHolder`，比如用例单独挂 `HomeShell`）。
+  ///
+  /// 用 `getInheritedWidgetOfExactType`（**不**注册依赖）：调用方是 `MaterialApp` 的
+  /// 父级，它不需要因为"选中页变了"而重建 —— 重建只该发生在 `HomeShell` 自己身上。
+  static ShellNavState? maybeOf(BuildContext context) =>
+      context.getInheritedWidgetOfExactType<ShellNavScope>()?.notifier;
+}
+
 class _HomeShellState extends State<HomeShell> {
   // 默认落在「AI 工作台」（AIH-001）—— 打开 App 先进入对话，画廊退到第二位
-  int _index = 0;
+  //
+  // ⚠ 这里**不再是字段**：选中页存在不随建窗重建的 [ShellNavState] 里
+  // （见那里的说明，2026-11-29）。
+  int get _index => _nav.index;
+
+  /// Nav 状态：优先用外面传进来的（`runApp` 那层，**不会**因建窗重建）；
+  /// 用例单独挂 `HomeShell` 时传 null，由它自己建一份。
+  late final ShellNavState _nav = widget.nav ?? ShellNavState();
+
+  /// 选中页变了要重画（`ShellNavState` 是 `ChangeNotifier`，不是 InheritedWidget，
+  /// 没人替我们订阅它）。
+  void _onNavChanged() {
+    if (mounted) setState(() {});
+  }
 
   // ---------------------------------------------------------------------------
   //  启动 / 后端拉起（原 `StartupGate` 的职责，2026-10-11 并进来）
@@ -369,8 +505,15 @@ class _HomeShellState extends State<HomeShell> {
     _lifecycle?.dispose();
     _discovery?.cancel();
     _discovery = null;
+    _localNavDispose();
     _launcher?.removeListener(_onLauncherChanged);
     super.dispose();
+  }
+
+  /// 自己建的那份导航状态要自己释放；外面传进来的归外面（`NavStateHolder`）。
+  void _localNavDispose() {
+    _nav.removeListener(_onNavChanged);
+    if (widget.nav == null) _nav.dispose();
   }
 
   /// 关窗口时把**本地服务**停掉：`BackendLauncher.releaseOnExit()` ——
@@ -499,7 +642,10 @@ class _HomeShellState extends State<HomeShell> {
   ///
   /// 所以：**点过就留下，没点过就是空位**。既拿到了"换页不重建"，
   /// 又没有"启动时全量初始化"的代价。
-  final Set<int> _visited = {0};
+  ///
+  /// ⚠ 与 `_index` 一样存在 [ShellNavState] 里：本 State 可能因为开详情窗口被重建，
+  /// 存这儿会退回"只有第一页"（建窗后画廊那一格变空白）。
+  Set<int> get _visited => _nav.visited;
 
   /// 未访问页的占位（`IndexedStack` 要求每个位置都有 child）。
   static const _placeholder = SizedBox.shrink();
@@ -508,12 +654,13 @@ class _HomeShellState extends State<HomeShell> {
   ///
   /// 同时把目标页标记为"已访问"—— 这样它才会被实际创建（见 [`_visited`]）。
   /// 散着写 `setState(() => _index = i)` 的后果是：页面切过去了，但那一格还是占位。
+  ///
+  /// ⚠ 状态写进 [ShellNavState]（外面那层）。本 State 自己可能因为"开了一扇详情窗口"
+  /// 被重建，存这里的字段会随之清零（2026-11-29 实测：第一次点开详情跳回工作台）。
   void _goToPage(int index) {
-    final entering = index != _index;
-    setState(() {
-      _index = index;
-      _visited.add(index);
-    });
+    final nav = _nav;
+    final entering = index != nav.index;
+    nav.goTo(index);
     if (!entering) return;
     // 这三页常驻，切页不重建；由壳子在这里补一次"进入即刷新"。
     // 放在帧后：第一次访问时页面这一刻才刚被创建，立刻调 state 会还是空的。
@@ -533,6 +680,8 @@ class _HomeShellState extends State<HomeShell> {
   @override
   void initState() {
     super.initState();
+    // 选中页变了要重画（`ShellNavState` 是 ChangeNotifier，不是 InheritedWidget）。
+    _nav.addListener(_onNavChanged);
     // 「关 App 就停服务」的窗口关闭钩子（见 _onExitRequested）
     _lifecycle = AppLifecycleListener(onExitRequested: _onExitRequested);
     WidgetsBinding.instance.addPostFrameCallback((_) => _bootstrap());
@@ -682,8 +831,21 @@ class _HomeShellState extends State<HomeShell> {
               for (var i = 0; i < _pages.length; i++)
                 // 每页各自一层缓存：来回切页时直接复用上一帧的图层，不把整页
                 // （画廊几十张卡片）重新画一遍。
+                //
+                // ⚠ 外面那层 [_PageRebuildGate] 是**必须的**（2026-11-29 实测）：
+                // `IndexedStack` 每次切换都会重建所有子项的 `_VisibilityScope`
+                // （`isVisible` 变了），而 `RepaintBoundary` 拦不住重建 ——
+                // 结果是切一次页，画廊与预设页**一起**全量 build + 布局一遍
+                // （实测 build 317ms，紧接着又一帧 194ms）。
+                // 闸门让"看不见的页"在切页这一帧直接跳过重建。
                 RepaintBoundary(
-                  child: _visited.contains(i) ? _pages[i] : _placeholder,
+                  child: _visited.contains(i)
+                      ? _PageRebuildGate(
+                          key: ValueKey<int>(i),
+                          active: i == _index,
+                          child: _pages[i],
+                        )
+                      : _placeholder,
                 ),
             ],
           ),

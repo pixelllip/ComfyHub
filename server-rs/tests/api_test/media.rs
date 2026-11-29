@@ -96,8 +96,6 @@ async fn media_list_uses_the_same_keys_and_filters() {
             "originalName",
             "ownTags",
             "promptId",
-            "promptNegative",
-            "promptPositive",
             "promptTags",
             "promptTitle",
             "seed",
@@ -110,6 +108,14 @@ async fn media_list_uses_the_same_keys_and_filters() {
         ],
         "少一个键 = 画廊里少一块内容（缩略图 URL 也在这里）"
     );
+    // **列表不带提示词正文**（2026-11-29）：一页 18 条的正文就有 120KB，
+    // 而画廊格子只用标题 / 标签 / 缩略图。正文只在单条详情里给。
+    for absent in ["promptPositive", "promptNegative"] {
+        assert!(
+            !item.as_object().unwrap().contains_key(absent),
+            "列表不该带提示词正文 `{absent}`（要正文走 /api/media/{{id}}）：{item}"
+        );
+    }
     // 夹具里这些列是 NULL → Kotlin（`explicitNulls = false`）**整个键都不发**
     for absent in [
         "mimeType",

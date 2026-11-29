@@ -44,12 +44,29 @@ class TagsPageState extends State<TagsPage> {
   void dispose() {
     _searchController.dispose();
     _titleProgress.dispose();
+    _tagsStore?.removeDomainListener(_onTagsChanged);
     super.dispose();
+  }
+
+  /// 只订阅"标签"这一域（[LibraryDomain.tags]），不再整库 watch。
+  LibraryStore? _tagsStore;
+
+  void _onTagsChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final store = context.read<LibraryStore>();
+    if (identical(store, _tagsStore)) return;
+    _tagsStore?.removeDomainListener(_onTagsChanged);
+    _tagsStore = store..addDomainListener({LibraryDomain.tags}, _onTagsChanged);
   }
 
   @override
   Widget build(BuildContext context) {
-    final store = context.watch<LibraryStore>();
+    final store = context.read<LibraryStore>();
     // 电脑端标题始终在 AppBar；手机端保留滚动联动。
     final phone = useCollapsingPageTitle;
 

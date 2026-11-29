@@ -60,11 +60,17 @@ class _PromptDetailPageState extends State<PromptDetailPage> {
       _error = null;
     });
     try {
-      final prompt = await store.api.getPrompt(widget.promptId);
-      // **关联产物按"归一化后的提示词同款"取**（`/api/presets/{id}/media`，2026-10-11）：
-      // 自动捕获的产物指向的是**另一条**提示词行，所以按 `prompt_id` 直连会漏掉它们 ——
-      // 需要的是"使用同一提示词的产物自动关联"。
-      final media = await store.api.presetMedia(widget.promptId);
+      // 两个请求**并行**（2026-11-29）：以前是串行 `await getPrompt` → `await presetMedia`，
+      // 进详情页要等两次往返。两者互不依赖，一起发。
+      final results = await Future.wait<Object>([
+        store.api.getPrompt(widget.promptId),
+        // **关联产物按"归一化后的提示词同款"取**（`/api/presets/{id}/media`，2026-10-11）：
+        // 自动捕获的产物指向的是**另一条**提示词行，所以按 `prompt_id` 直连会漏掉它们 ——
+        // 需要的是"使用同一提示词的产物自动关联"。
+        store.api.presetMedia(widget.promptId),
+      ]);
+      final prompt = results[0] as Prompt;
+      final media = results[1] as List<MediaAsset>;
       if (!mounted) return;
       setState(() {
         _prompt = prompt;
@@ -226,7 +232,11 @@ class _PromptDetailPageState extends State<PromptDetailPage> {
                     load: () => store.api.promptWorkflow(p.id),
                     blueprint: store.api.workflowBlueprint,
                     // 这条提示词已经产出过画廊产物 → 工作流是历史，蓝图只读。
-                    readOnly: p.mediaCount > 0,
+                    //
+                    // ⚠ 判据用**这一页已经拉到的关联列表**，不用 `p.mediaCount`：
+                    // 单条详情的 `mediaCount` 后端**不现算**（那要扫全库，40–50ms，
+                    // 见 `get_prompt_dto` 的说明），留 0 表示"这里没算"。
+                    readOnly: _media.isNotEmpty,
                     saveBlueprint: (raw, name) =>
                         store.api.saveWorkflow(raw: raw, name: name),
                   ),

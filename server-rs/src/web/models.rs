@@ -307,7 +307,15 @@ pub struct MediaDto {
 }
 
 /// 从一行 `media_assets LEFT JOIN prompts` 读 DTO（标签与 URL 由调用方/本函数补齐）。
+///
+/// [single] = 这一行是"单条详情"（`GET /api/media/{id}`）。只有那一处返回提示词**原文**；
+/// 列表接口不带正文（见 [`media_from_row_with`] 里 `prompt_positive` 那段说明）。
 pub fn media_from_row(row: &Row<'_>) -> rusqlite::Result<MediaDto> {
+    media_from_row_with(row, false)
+}
+
+/// 同上，由调用方指定"是不是单条详情"。列表一律传 `false`。
+pub fn media_from_row_with(row: &Row<'_>, single: bool) -> rusqlite::Result<MediaDto> {
     let id: i64 = row.get("id")?;
     Ok(MediaDto {
         id,
@@ -334,8 +342,15 @@ pub fn media_from_row(row: &Row<'_>) -> rusqlite::Result<MediaDto> {
         ),
         has_workflow: row.get::<_, i64>("has_workflow").unwrap_or(0) != 0,
         prompt_title: row.get("prompt_title")?,
-        prompt_positive: row.get("prompt_positive")?,
-        prompt_negative: row.get("prompt_negative")?,
+        // 提示词**原文**只给单条详情（`GET /api/media/{id}`），列表里一律不带正文。
+        //
+        // 2026-11-29 实测：一页 18 条就把响应撑到 120KB（平均每条 6KB 的提示词），
+        // 而画廊格子只用标题 / 标签 / 缩略图 —— 正文没有任何用处。它既拖慢响应，
+        // 又让"进入画廊"看起来像是在等后端。详情页自己要的那条走 `get_media`，
+        // 字段名与含义都没变，界面一行不用改（[`MediaAsset.promptPositive`] 在
+        // 列表里读到的就是 null）。
+        prompt_positive: if single { row.get("prompt_positive")? } else { None },
+        prompt_negative: if single { row.get("prompt_negative")? } else { None },
         checkpoint: row.get("checkpoint")?,
         seed: row.get("seed")?,
         collection_id: row.get("collection_id")?,
