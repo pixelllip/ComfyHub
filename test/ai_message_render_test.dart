@@ -41,11 +41,80 @@ http.StreamedResponse _jsonResponse(Object? body) => http.StreamedResponse(
   headers: {'content-type': 'application/json; charset=utf-8'},
 );
 
+/// `MockClient`（非 streaming）要的是 `Response`：同一份 JSON 的两种外衣。
+http.Response _jsonRes(Object? body) => http.Response(
+  jsonEncode(body),
+  200,
+  headers: {'content-type': 'application/json; charset=utf-8'},
+);
+
 /// 会话 c1 里的三条历史消息：
 /// ① 普通请求消息（有序块中有 text）
 /// ② 带附件的请求消息（有序块 = text + attachment）
 /// ③ 旧数据请求消息（**没有**有序块，只能靠兜底渲染）
 const _conversationId = 'c1';
+
+/// 快照卡用例的那条会话：一条请求 + 一条带 `load_skill` 的回复
+/// （快照在 `tool_result` 块里，与后端 `Sink::push_tool_result` 落的一模一样）。
+const _skillConversationId = 'c-skill';
+const _skillAsk = '用 anima 出一张图';
+
+List<Map<String, dynamic>> _skillHistory() => [
+  {
+    'id': 'us1',
+    'conversationId': _skillConversationId,
+    'seq': 1,
+    'role': 'user',
+    'status': 'complete',
+    'text': _skillAsk,
+    'parts': [
+      {'type': 'text', 'text': _skillAsk},
+    ],
+  },
+  {
+    'id': 'as1',
+    'conversationId': _skillConversationId,
+    'seq': 2,
+    'role': 'assistant',
+    'status': 'complete',
+    'text': '我先读一下规则。',
+    'parts': [
+      {'type': 'text', 'text': '我先读一下规则。'},
+      {
+        'type': 'tool_call',
+        'toolCallId': 'call_skill',
+        'jsonPayload': {
+          'name': 'load_skill',
+          'arguments': '{"name":"anima-prompt"}',
+          'reason': '先读一遍提示词规则',
+        },
+      },
+      {
+        'type': 'tool_result',
+        'toolCallId': 'call_skill',
+        'text': '<skill_content name="anima-prompt" version="2.2.0">…</skill_content>',
+        'jsonPayload': {
+          'name': 'load_skill',
+          'ok': true,
+          'elapsedMs': 12,
+          'approval': 'not_required',
+          'skillSnapshot': {
+            'name': 'anima-prompt',
+            'description': '把模糊输入转成 Anima 优化的提示词',
+            'version': '2.2.0',
+            'source': 'builtin',
+            'digest': '0123456789abcdef',
+            'chars': 23145,
+            'files': [
+              {'path': 'references/tags.md', 'size': 4096},
+            ],
+            'excerpt': '# Anima 提示词\n\n先找 erotic-core…',
+          },
+        },
+      },
+    ],
+  },
+];
 
 List<Map<String, dynamic>> _history() => [
   {
@@ -158,6 +227,14 @@ Object? _json(String method, String path) {
         'messageCount': 4,
         'updatedAt': '2026-09-19T02:00:00.000Z',
       },
+      {
+        'id': _skillConversationId,
+        'title': '技能回合',
+        'providerId': 'local-gw',
+        'modelId': 'm-text',
+        'messageCount': 2,
+        'updatedAt': '2026-12-01T02:00:00.000Z',
+      },
     ];
   }
   if (RegExp(r'^/api/ai/conversations/[^/]+$').hasMatch(path) &&
@@ -170,6 +247,7 @@ Object? _json(String method, String path) {
   if (RegExp(r'^/api/ai/conversations/[^/]+/messages$').hasMatch(path)) {
     final convId = path.split('/')[4];
     if (convId == _conversationId) return _history();
+    if (convId == _skillConversationId) return _skillHistory();
     return [
       {
         'id': 'u9',
@@ -452,6 +530,37 @@ void main() {
     // 收尾（不能 await：单订阅 controller 的 done future 要等消费方收尾）
     unawaited(events.close());
     await tester.pumpAndSettle();
+  });
+  // `load_skill` 的**快照卡**（2026-12-01）：重开 App 之后（历史回放）那张卡仍然要画成
+  // "这次加载的是哪一份 skill"，而不是一句被 `<skill_content>` 包裹的预览。
+  // 快照由后端落进 `tool_result` 块，界面只负责把它摊开：名字 / 来源·版本 / 正文规模 /
+  // 附带文件 / 指纹 / 正文开头。
+  testWidgets('历史里的 load_skill：按快照卡渲染（名字 / 版本 / 字数 / 正文开头）', (tester) async {
+    tester.view.physicalSize = const Size(1200, 1200);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final client = MockClient((request) async {
+      final path = request.url.path;
+      if (path == '/api/ai/conversations/$_skillConversationId/messages') {
+        return _jsonRes(_skillHistory());
+      }
+      return _jsonRes(_json(request.method, path));
+    });
+    await tester.pumpWidget(await _homePage(client));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('技能回合'));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('anima-prompt · 内置 · v2.2.0'),
+      findsOneWidget,
+      reason: '快照卡要把"哪一份、哪一版、从哪来"写在名字那一行',
+    );
+    expect(find.textContaining('2.3 万字'), findsOneWidget);
+    expect(find.textContaining('1 个附带文件'), findsOneWidget);
+    expect(find.text('正文开头'), findsOneWidget);
   });
   // 环节标记的兜底摘取（手机 harness 本地跑模型，后端那条摘取链路不在它前面）。
   // 只摘"名字恰好是那六个"的：别的方括号文本一个字都不能动（与后端"绝不吞内容"同一条纪律）。

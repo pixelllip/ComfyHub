@@ -2135,10 +2135,12 @@ class AiWorkspaceStore extends ChangeNotifier {
   /// [refreshConversations] 的实现：内容真的变了才写回并通知，返回"变了没有"。
   Future<bool> _refreshConversations() async {
     final next = await _safeListConversations();
-    // 当前会话必须仍在列表里：否则侧栏点不到它，而正文区还在显示它。
-    // 后端只回最近 200 条，它一旦被挤出窗口就会"页面有、列表没有"。
+    // 当前会话要不要补回列表：判据见 [_keepCurrentWhenMissing]（一行空壳幽灵的代价
+    // 是"点开就报对话不存在"，所以这里不是无条件补）。
     final current = conversation;
-    if (current != null && !next.any((c) => c.id == current.id)) {
+    if (current != null &&
+        !next.any((c) => c.id == current.id) &&
+        _keepCurrentWhenMissing(current)) {
       next.insert(0, current);
     }
     // 顺序以后端那份为准（`updated_at DESC`），只把"新对话"提到第一条
@@ -2525,8 +2527,9 @@ class AiWorkspaceStore extends ChangeNotifier {
 
   /// 挑一条现成的空会话接着用；一条都没有才真的新建。
   ///
-  /// "空"要**同时**满足两件事：会话里一条消息都没有、本地草稿里也没有打了一半的字
-  /// 或挂着的附件。只看 `messageCount` 会把未发送的内容当成垃圾删除。
+  /// "空"要**同时**满足三件事：会话里一条消息都没有、本地草稿里也没有打了一半的字
+  /// 或挂着的附件、并且它**还在左侧列表里**（判据见 [_shellIsUsable]）。
+  /// 只看 `messageCount` 会把未发送的内容当成垃圾删除。
   ///
   /// ⚠ **一条都不删**（2026-11-08/11-15 两次事故之后定的）：以前这里会"只留最新的一条、
   /// 其余清掉"，而清掉走的是带**本机删除标记**的删除 —— 一旦判空判错（镜像还没同步全，
@@ -2537,9 +2540,7 @@ class AiWorkspaceStore extends ChangeNotifier {
     for (final c in conversations) {
       if (c.archived || c.messageCount != 0) continue;
       final draft = await loadDraft(c.id);
-      if (draft.text.trim().isEmpty && draft.attachments.isEmpty) {
-        reusable.add(c);
-      }
+      if (_shellIsUsable(c, draft)) reusable.add(c);
     }
     // 复用**最新**的那一条空壳（与下面 `newConversation` 的"复用本次运行自己建的空壳"
     // 同一个判据）：以前这里直接拿第一条，而"第一条"取决于后端的 `updated_at DESC`，
@@ -2562,6 +2563,37 @@ class AiWorkspaceStore extends ChangeNotifier {
     _topNewConversation = reusable.first;
     _openEmptyConversation(reusable.first);
   }
+
+  /// 这条会话能不能当"新对话"用（自己看见的判据）。
+  ///
+  /// 三条：一条消息都没有、草稿里也没有待发送的内容、**界面上真的还有它**。
+  ///
+  /// ⚠ 最后一条不是多余的（2026-12-01 用户报）：后端列表只回最新 200 条，
+  /// 自己刚建的空壳一旦掉到窗口外，界面上就再也点不到它。拿它当"新对话"时，
+  /// 发送走的是 `POST /api/ai/conversations/{id}/runs` —— 后端回 400 `会话不存在`，
+  /// 用户看到的就是"说了几句话，再发就提示对话不存在"。
+  bool _shellIsUsable(
+    AiConversation c,
+    ({String text, List<AiAttachment> attachments}) draft,
+  ) =>
+      !c.archived &&
+      c.messageCount == 0 &&
+      draft.text.trim().isEmpty &&
+      draft.attachments.isEmpty &&
+      conversations.any((x) => x.id == c.id && x.messageCount == 0);
+
+  /// 刷新时后端那份里已经没有**当前会话**了：还要不要把它补回列表？
+  ///
+  /// 补回来的那一行是界面上唯一能点回它的东西，所以判据只看"它还是不是一个能用的会话"：
+  ///   * 还在跑的那条**必须**补 —— 后端那份里它还是旧记录（整轮跑完才落库），
+  ///     拿后端那份盖掉，切回来那份正文就找不到了；
+  ///   * 已经有消息的那条也补（多窗口下后端只回自己库那份时就是这种）；
+  ///   * **一条消息都没有的空壳不补**：它出了后端的 200 条窗口就该从列表里消失，
+  ///     补着它只会留下一条"点开就报对话不存在"的幽灵（2026-12-01 用户报）。
+  bool _keepCurrentWhenMissing(AiConversation current) =>
+      isConversationBusy(current.id) ||
+      current.messageCount != 0 ||
+      _sessionShells.contains(current.id);
 
   /// 把输入区托盘换成这条会话草稿里挂着的附件（附件按会话归属，不跨会话搬运）。
   Future<void> _applyDraftAttachments(String conversationId) async {
@@ -2722,8 +2754,15 @@ class AiWorkspaceStore extends ChangeNotifier {
       // 复用的对象只认**本次运行里自己新建的**空壳，桌面下来的会话一行都不碰。
       final shell = await _reusableShell();
       if (shell != null) {
-        _topNewConversation = shell;
-        _openEmptyConversation(shell);
+        // 眼前这条本来就是空的（刚开的"新对话"，输入区也没东西）：不必重开一遍，
+        // 否则"点新建什么都没发生"，还会把它的草稿清掉。
+        if (conversation?.id == shell.id) {
+          _topNewConversation = shell;
+          _moveNewConversationToTop();
+        } else {
+          _topNewConversation = shell;
+          _openEmptyConversation(shell);
+        }
         await _clearDraft(shell.id);
       } else {
         await _createConversation();
@@ -2742,16 +2781,15 @@ class AiWorkspaceStore extends ChangeNotifier {
 
   /// 找一条可以当"新对话"用的空壳（没有就回 null，由调用方真的新建一条）。
   ///
-  /// 判据三条：**本次运行建的** + 一条消息都没有 + 草稿里也没有内容。
+  /// 判据是 [_shellIsUsable] 那三条，再加上**本次运行建的**：
+  /// 否则桌面上下来的一条空会话（可能只是消息还没同步过来）会被当成新对话，
+  /// 用户的话就写进了别人的历史里。
   Future<AiConversation?> _reusableShell() async {
     for (final c in conversations) {
       if (!_sessionShells.contains(c.id)) continue;
       if (c.archived || c.messageCount != 0) continue;
       final draft = await loadDraft(c.id);
-      if (draft.text.trim().isNotEmpty || draft.attachments.isNotEmpty) {
-        continue;
-      }
-      return c;
+      if (_shellIsUsable(c, draft)) return c;
     }
     return null;
   }
@@ -3910,6 +3948,10 @@ class AiWorkspaceStore extends ChangeNotifier {
                             ? (event.data['result'] as Map)['submitText']
                                   ?.toString()
                             : prev?.submitText,
+                        // `load_skill` 的快照：卡片当场画成"这次加载的是哪一份 skill"
+                        skillSnapshot:
+                            AiSkillSnapshot.of(event.data['result']) ??
+                            prev?.skillSnapshot,
                       ),
             );
             // 提交任务后：立即刷新进度，右侧栏马上显示"排队中 / 正在生成"

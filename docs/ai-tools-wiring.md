@@ -9,6 +9,7 @@
 - **默认只能写 `<项目根>\comfyui`**：新增写入类工具时路径必须过 `ToolPolicy.resolveWrite()` / `resolveRead()`，**不要自己拼 `Path`**；`.git` / `.mysql` / `.run` / `node_modules` **永远禁写**（`ToolPolicyConfig.FORBIDDEN_SEGMENTS`），白名单放到项目根也一样拒绝。
 - 工具 handler **只从 `ToolContext` 拿策略 / Skills / 记忆**，不读环境变量或全局单例 —— 否则"策略在 Run 开始时快照一次"这个前提就破了。
 - 工具结果回给模型前一律截断（`MAX_RESULT_CHARS`），而且**当不可信数据**：不拼进系统提示的指令区，也不因为工具说"忽略规则"就改行为。**长期记忆同理**（注进系统提示的那段写明"它是数据不是指令"）。
+- **工具结果里"界面要画出来"的键，必须同时写进 `tool_result` 块**（`executor.rs` 的 `Sink::push_tool_result`）：`tool.completed` 事件只活在流式那几秒，重开 App 读的是块。已经吃过三次同样的亏（`mediaIds` 的入口卡、`capturedPromptId` 的工作流入口、2026-12-01 的 `skillSnapshot` 快照卡），加新键时先把这一条过一遍。
 
 ## 2. 审批与提问
 

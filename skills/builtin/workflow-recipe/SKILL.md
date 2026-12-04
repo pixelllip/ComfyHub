@@ -1,8 +1,8 @@
 ---
 name: workflow-recipe
-description: 换（新）模型时怎么接上已有的工作流骨架——把一份具体工作流"学"成配方（任务 + 骨架指纹 + 模型槽位 + 参数旋钮），再"绑"到新模型上拿 comfy_submit 的 overrides。含四档绑定结论（exact / onDiskOnly / substitute / missing）的处置、整包 checkpoint 与分离式（unet+clip+vae）接不上时的两条路、以及"缺件配方不许开跑"的判据。工具是 comfy_learn_workflow / comfy_list_recipes / comfy_bind_recipe。
-whenToUse: 用户说"出了个新模型，想用它做 XX"、"这条工作流能不能换个底模"、"这个模型该配哪条工作流"、"把这条工作流记下来下次还用"、"换个 LoRA / VAE / 文本编码器"，或者你正准备为某个新模型**从零搭一张图**时（先查有没有现成骨架）。也适用于"这份工作流是干什么的 / 它要哪些模型"这类问题。
-version: 2
+description: 换新模型时怎么接上已有的工作流骨架：把一份工作流"学"成配方（任务 + 骨架指纹 + 模型槽位 + 参数旋钮），再"绑"到新模型上拿 comfy_submit 的 overrides。含四档绑定结论的处置、整包与分离式接不上时的两条路、缺件配方不许开跑。
+whenToUse: 用户说"出了个新模型想用它做 XX"、"这条工作流能不能换个底模"、"这份工作流要哪些模型"，或你正准备为某个新模型从零搭图（先查有没有现成骨架）时。
+version: 3
 ---
 
 # 工作流配方：让"新模型"接上"旧骨架"

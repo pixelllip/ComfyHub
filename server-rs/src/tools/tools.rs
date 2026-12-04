@@ -1199,10 +1199,16 @@ fn load_skill(
         .parent()
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_default();
-    let files: Vec<Value> = crate::ai::skills::bundle_files(&found)
-        .into_iter()
+    // 附带文件只扫一次：`files` 给模型看，快照卡给界面看，两者必须来自同一份目录
+    let bundled = crate::ai::skills::bundle_files(&found);
+    let files: Vec<Value> = bundled
+        .iter()
         .map(|(path, size)| json!({ "path": path, "size": size }))
         .collect();
+    // 快照卡的**事实来源**（`skillSnapshot`，见 `SkillBody::snapshot_card`）：
+    // 用的是**刚读到磁盘上的这一份**，不是扫描结果里那份 —— 卡片上的字数 / 摘录 / 指纹
+    // 必须与回给模型的正文是同一份文件。
+    let snapshot = found.snapshot_card(&bundled);
     let entry = found.entry;
     // 形状照抄 Kotlin：正文包在 `<skill_content name="…" version="…">` 里
     // （`version` 只在 frontmatter 写了的时候出现 —— 这是模型判断"加载的是哪一版"的唯一线索）
@@ -1222,6 +1228,9 @@ fn load_skill(
             "source": found.source,
             "dir": dir,
             "files": files,
+            // 工具卡画成「skill 快照卡片」用：上面几个键是原有契约（模型与缓存都认），
+            // 这一份是给**界面**的完整摘要（描述 / 版本 / 字数 / 附带文件 / 正文开头）。
+            "skillSnapshot": snapshot,
         }),
     ))
 }

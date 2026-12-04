@@ -3,6 +3,7 @@
 //! `use super::*;` 照旧：子模块能看见父模块的私有项，所以用例一行都不用改。
 
 use super::*;
+use serde_json::json;
 
 #[test]
 fn frontmatter_认块标量与引号() {
@@ -199,9 +200,60 @@ fn bundle_附带文件能列出来() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `load_skill` 结果里的**快照卡**（2026-12-01）：工具结果要能画成"这次加载的是哪一份 skill"。
+///
+/// 判据五条：① 名字 / 描述 / 版本原样带来；② `digest` 是**文件原文**的指纹（与 Run 的
+/// `skill_snapshot` 同一个口径，卡片与库里的快照要对得上）；③ 字数按**字符**算、不是字节；
+/// ④ `excerpt` 只给开头，且**正文仍整份**交给模型（卡片不是为了省正文）；
+/// ⑤ 附带文件与 `bundle_files` 一致（扫描只做一次，两处不能各扫各的）。
 #[test]
-fn 同名时用户版胜出() {
-    let dir = crate::infra::testpaths::scratch("skills-override");
+fn snapshot_card_带描述版本字数与正文开头() {
+    let dir = crate::infra::testpaths::scratch("skills-snapshot-card");
+    let user = dir.join("user");
+    let bundle = user.join("card-demo");
+    std::fs::create_dir_all(bundle.join("references")).unwrap();
+    let body = "一".repeat(SNAPSHOT_EXCERPT_CHARS + 50);
+    let raw = format!(
+        "---\nname: card-demo\ndescription: 卡片用的技能\nversion: 1.2.3\n---\n{body}"
+    );
+    std::fs::write(bundle.join("SKILL.md"), &raw).unwrap();
+    std::fs::write(bundle.join("references").join("a.md"), "参考").unwrap();
+
+    let found = read_body(&dir.join("builtin"), &user, "card-demo").expect("读取技能");
+    let files = bundle_files(&found);
+    let card = found.snapshot_card(&files);
+
+    assert_eq!(card["name"], json!("card-demo"));
+    assert_eq!(card["description"], json!("卡片用的技能"));
+    assert_eq!(card["version"], json!("1.2.3"));
+    assert_eq!(card["source"], json!("user"));
+    // 指纹与 `SkillBody.digest` 同一个值（同一个文件原文）
+    assert_eq!(card["digest"], json!(found.digest));
+    assert_eq!(found.digest, short_digest(&raw), "指纹必须是文件原文的");
+    // 字数按字符：中文一个字算一个，按字节算会多出三倍
+    assert_eq!(
+        card["chars"].as_u64(),
+        Some(SNAPSHOT_EXCERPT_CHARS as u64 + 50)
+    );
+    // 摘录只给开头、带省略号；正文本身一个字不少
+    let excerpt = card["excerpt"].as_str().unwrap();
+    assert!(excerpt.ends_with('…'), "截断要有省略号：{excerpt}");
+    assert_eq!(
+        excerpt.chars().count(),
+        SNAPSHOT_EXCERPT_CHARS + 1,
+        "摘录上限是 {} 个字 + 省略号",
+        SNAPSHOT_EXCERPT_CHARS
+    );
+    assert_eq!(found.body.chars().count(), SNAPSHOT_EXCERPT_CHARS + 50);
+    // 附带文件与 bundle_files 一致
+    let listed = card["files"].as_array().unwrap();
+    assert_eq!(listed.len(), files.len());
+    assert_eq!(listed[0]["path"], json!("references/a.md"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn 同名时用户版胜出() {    let dir = crate::infra::testpaths::scratch("skills-override");
     let builtin = dir.join("builtin");
     let user = dir.join("user");
     std::fs::create_dir_all(&builtin).unwrap();
@@ -341,16 +393,20 @@ fn 美学统筹与画风反推随包且可加载() {
 /// 而是**静默截断**——描述写到一半被切掉，剩下的半句在提示里永远是丢的。
 /// 这两份的 frontmatter 最容易越写越长（v3 / v9 都是几百字），所以钉一条用例：
 /// 谁再往里堆字，先在这里失败，而不是等到模型认错任务。
+///
+/// ⚠ **2026-12-04 起扫的是 `skills/builtin` 下全部随包 Skill**（原来只查两份）。
+/// 只查两份的后果已经发生过：`r2i-prompt` 的 description 涨到 459 字、`inpaint-composite`
+/// 到 651 字，全都在模型真正读到的目录行里被切掉一半，而用例一直绿 ——
+/// "提示词写得对不对"看不见，先看见的是"AI 挑错了 Skill"。
+/// `catalog` 的返回值不带来源，所以这里**直接按用户目录为空**来保证"扫到的都是内置的"。
 #[test]
-fn 两份美学_skill_的描述不会被系统提示截断() {
+fn 随包_skill_的目录行不会被系统提示截断() {
     let builtin = packaged_builtin_root();
     let user = empty_user_root("skills-packaged-prompt-line");
     let entries = catalog(&builtin, &user);
-    for name in ["aesthetic-direction", "style-reverse"] {
-        let entry = entries
-            .iter()
-            .find(|s| s.name == name)
-            .unwrap_or_else(|| panic!("catalog 里没有 {name}"));
+    let mut checked = 0;
+    for entry in &entries {
+        let name = entry.name.as_str();
         // 上限对齐 `system_prompt::render` 的 240 / 120（多留 1 字余量给判定口径差异）
         let desc = entry.one_line_for_prompt();
         assert!(
@@ -368,6 +424,9 @@ fn 两份美学_skill_的描述不会被系统提示截断() {
             "{name} 的 whenToUse 会进提示词就被截断（{} 字 > 120）",
             when.chars().count()
         );
+        checked += 1;
     }
+    // 扫描本身不能空转：随包目录里一份都没扫到，这条用例就只是"绿"而不是"查过"
+    assert!(checked >= 10, "随包 Skill 只扫到 {checked} 份，扫描根可能不对");
     drop_user_root(&user);
 }

@@ -1180,6 +1180,65 @@ pub struct SkillBody {
     pub user_invocable: bool,
 }
 
+/// 快照卡上"正文开头"最多给几个字。
+///
+/// 只给一个开头，不是把正文塞进卡片：工具的正文要**完整**回给模型（半份规则最糟），
+/// 而界面要的是"一眼认得出这是哪一份、它从哪句话开始"。400 字 ≈ 三五行，够认出主题。
+pub const SNAPSHOT_EXCERPT_CHARS: usize = 400;
+
+impl SkillBody {
+    /// `load_skill` 结果里的**快照卡**（`skillSnapshot`）：后端读到的那一版 skill 的摘要。
+    ///
+    /// 为什么要有它：工具卡一直只显示一句 400 字的 `preview`，而 `load_skill` 的正文是
+    /// **包在 `<skill_content>` 里、动辄几万字的规则**——摘出来全是包裹标签与同一段开头，
+    /// 事后分不清这次加载的是哪一份、哪一版（同名 skill 可能被用户的版本覆盖或改过）。
+    /// 这张卡把**后端口径的那份事实**一次给全，界面不必再猜、也不必重新去读磁盘。
+    ///
+    /// ⚠ `digest` 与 Run 的 `skill_snapshot` 同一个口径（文件原文 sha256 前 16 位）：
+    /// 卡片上的指纹与库里那份快照能直接对上，答得了"当时用的是哪一版规则"。
+    /// ⚠ `excerpt` 只用于**展示**，正文仍整份回给模型（见 [`SNAPSHOT_EXCERPT_CHARS`]）。
+    pub fn snapshot_card(&self, files: &[(String, i64)]) -> serde_json::Value {
+        let description = collapse_whitespace(&self.entry.description)
+            .trim()
+            .to_string();
+        let when_to_use = self
+            .entry
+            .when_to_use
+            .as_deref()
+            .map(|w| collapse_whitespace(w).trim().to_string())
+            .filter(|w| !w.is_empty());
+        serde_json::json!({
+            "name": self.entry.name,
+            "description": description,
+            "whenToUse": when_to_use,
+            "version": self.entry.version,
+            "source": self.source,
+            "digest": self.digest,
+            "dir": self
+                .path
+                .parent()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default(),
+            // 正文规模按**字符**算（模型与界面读到的都是字符数；字节数对中文没有参考价值）
+            "chars": self.body.chars().count(),
+            "files": files
+                .iter()
+                .map(|(path, size)| serde_json::json!({ "path": path, "size": size }))
+                .collect::<Vec<_>>(),
+            "excerpt": clip_chars(&self.body, SNAPSHOT_EXCERPT_CHARS),
+        })
+    }
+}
+
+/// 按**字符**截断（不是字节：按字节切会把中文切成半个字）。
+fn clip_chars(text: &str, max: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max {
+        return text.to_string();
+    }
+    format!("{}…", chars[..max].iter().collect::<String>())
+}
+
 /// 读一个 skill 的正文。
 ///
 /// `None` = 没有这个名字的 skill。**不缓存**：AI 刚注册完，下一次 `load_skill` 就要读到新的。

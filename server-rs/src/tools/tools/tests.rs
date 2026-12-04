@@ -1465,6 +1465,25 @@ fn 内置的美学两份_能被_load_skill_读到() {
                     out.payload["source"]
                 ));
             }
+            // **快照卡**（2026-12-01）：工具结果要能画成"这次加载的是哪一份 skill"。
+            // 少了它，界面按 `ok` 画完那张卡之后只剩一句被 `<skill_content>` 包着的预览。
+            let card = &out.payload["skillSnapshot"];
+            if card["name"] != json!(name) {
+                return Err(format!("{name} 的快照卡没带名字：{card:?}"));
+            }
+            if card["digest"].as_str().unwrap_or_default().len() != 16 {
+                return Err(format!("{name} 的快照卡没有文件指纹：{card:?}"));
+            }
+            if card["chars"].as_u64().unwrap_or(0) == 0 {
+                return Err(format!("{name} 的快照卡没有正文规模：{card:?}"));
+            }
+            if card["excerpt"]
+                .as_str()
+                .map(|e| e.trim().is_empty())
+                .unwrap_or(true)
+            {
+                return Err(format!("{name} 的快照卡没有正文开头：{card:?}"));
+            }
             // references/ 要能列出来（`aesthetic-direction` 的配方表全在那里）
             if name == "aesthetic-direction"
                 && out.payload["files"]

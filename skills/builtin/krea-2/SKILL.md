@@ -1,8 +1,8 @@
 ---
 name: krea-2
-description: 写 Krea 2 生图提示词，并用用户自己在 ComfyUI 里存出来的 krea2 工作流出图。这份管出图流程与 Krea 官方的提示词写法，包括先找用户的工作流、读 apiGraph 认节点、只覆盖真实存在的输入、带 TextGenerate 时先按它的 system prompt 写终稿再摘线。成品提示词的正文规则在 r2i-prompt 里，角色卡和画风卡怎么锁身份与镜头都按那一份。官方参数是 RAW 52 步、cfg 3.5、1K 以内，Turbo 8 步、cfg 0、mu 1.15、1K 到 2K。不依赖随包模板，出图起点是用户自己存出来的那一份。
-whenToUse: 用户提到 Krea 2 / K2 / krea2，要写 Krea 2 提示词，要调 Krea 2 的步数 / CFG / mu / 分辨率 / 种子，要用 Krea 2 的风格参考或风格 LoRA，问"Krea 2 在 ComfyUI 里怎么配/怎么出图"，或者要用他自己 ComfyUI 里保存的 krea2 工作流出图时。
-version: 6
+description: 写 Krea 2 生图提示词，并用用户自己在 ComfyUI 里存出来的 krea2 工作流出图。这份管出图流程与 Krea 官方写法：找用户的工作流、读 apiGraph 认节点、只覆盖真实存在的输入、带 TextGenerate 时先写好终稿再摘线。成品提示词的正文规则在 r2i-prompt。参数 RAW 52 步 / cfg 3.5、Turbo 8 步 / cfg 0、1K 起。
+whenToUse: 用户提到 Krea 2 / K2 / krea2，要写 Krea 2 提示词、调它的步数 / CFG / mu / 分辨率 / 种子，或者要用他自己 ComfyUI 里保存的 krea2 工作流出图时。
+version: 7
 ---
 
 ## 版本记录

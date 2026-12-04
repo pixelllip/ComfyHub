@@ -1742,7 +1742,7 @@ async fn handle_call(
                 "name": call.name,
                 "elapsedMs": outcome.elapsed_ms,
                 "preview": outcome.preview,
-                "result": outcome.result,
+                "result": outcome.result.clone(),
             }),
         )?;
     } else {
@@ -2017,6 +2017,12 @@ impl Sink {
             // 结尾提问的那句"提交后我会……"：卡片上显示为提示，提交时附在用户消息末尾。
             if let Some(submit_text) = outcome.result.get("submitText") {
                 map.insert("submitText".into(), submit_text.clone());
+            }
+            // `load_skill` 的**快照卡**（描述 / 版本 / 字数 / 附带文件 / 正文开头）：
+            // 只活在实时事件里的话，重开 App 之后那张卡就退化成一句被 `<skill_content>`
+            // 包裹的预览 —— 事后看不出当时加载的是哪一份、哪一版。
+            if let Some(snapshot) = outcome.result.get("skillSnapshot") {
+                map.insert("skillSnapshot".into(), snapshot.clone());
             }
         }
         self.parts.push((

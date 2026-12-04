@@ -1397,10 +1397,7 @@ class _ConversationAppBar extends StatelessWidget
             style: theme.textTheme.titleMedium,
           ),
           Text(
-            [
-              ?model,
-              if (countOf != null) '$countOf 条消息',
-            ].join(' · '),
+            [?model, if (countOf != null) '$countOf 条消息'].join(' · '),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: theme.textTheme.labelSmall?.copyWith(
@@ -1954,10 +1951,8 @@ class _MessageBubble extends StatelessWidget {
             } else {
               Navigator.of(context).push(
                 MaterialPageRoute<void>(
-                  builder: (_) => MediaDetailPage(
-                    mediaId: mediaId,
-                    siblingIds: mediaIds,
-                  ),
+                  builder: (_) =>
+                      MediaDetailPage(mediaId: mediaId, siblingIds: mediaIds),
                 ),
               );
             }
@@ -2644,137 +2639,297 @@ class _ToolCallCardState extends State<_ToolCallCard> {
         border: Border.all(color: color.withValues(alpha: 0.5)),
         color: theme.colorScheme.surface,
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // 展开判定区：**整条标题行 + 副标题**都能点。
-          //
-          // 以前只有箭头那个 16px 图标接手势，命中区小到"点了没反应"；
-          // 现在标题 / 状态 / 耗时 / 副标题整块都是同一块命中区。
-          // 没有明细的卡不接手势：点了也不会展开，比不能点更让人困惑。
-          _expandTarget(
-            Tooltip(
-              // 带工具名的 tooltip：便于定位"展开哪一个工具的结果"
-              message: '${_expanded ? '收起' : '展开'} ${call.displayTitle} 的结果',
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Icon(_icon, size: 14, color: color),
-                      const SizedBox(width: 6),
-                      // 标题独占"扣掉状态、耗时、展开键之后"的整行宽度。
-                      // 标题与 `Spacer` 同为 flex 1 时，剩余空间按 1:1 分给两者，
-                      // 长标题只能用到一半就被省略号截断，右边却空着一大片；
-                      // 去掉 `Spacer` 后展开键也回到耗时旁边，不再被推到行的另一端。
-                      Expanded(
-                        child: Text(
-                          // 主标题是"这次在干什么"（模型写的 reason，或用途名），不是机器名。
-                          call.name.isEmpty ? '未知工具' : call.displayTitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.labelMedium,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      _StatusChip(label: call.status.label, color: color),
-                      if (call.elapsedLabel.isNotEmpty) ...[
-                        const SizedBox(width: 6),
-                        Text(
-                          call.elapsedLabel,
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: theme.colorScheme.outline,
-                          ),
-                        ),
-                      ],
-                      if (call.isRunning) ...[
-                        const SizedBox(width: 6),
-                        const SizedBox(
-                          width: 12,
-                          height: 12,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        ),
-                      ],
-                      if (call.hasDetail) ...[
-                        const SizedBox(width: 4),
-                        Padding(
-                          padding: const EdgeInsets.all(2),
-                          child: Icon(
-                            _expanded ? Icons.expand_less : Icons.expand_more,
-                            size: 16,
-                            color: theme.colorScheme.outline,
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                  // 副标题：`用途 · 机器名`。机器名保留在界面上，但不是首要信息。
-                  if (call.displaySubtitle.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(left: 20, top: 1),
+      child: call.hasSkillSnapshot
+          ? _buildSkillSnapshotBody(context, theme, call, color)
+          : _buildToolBody(context, theme, call, color),
+    );
+  }
+
+  /// **skill 快照卡片**（`load_skill` 的结果，2026-12-01）。
+  ///
+  /// 头一行与普通工具卡一样（图标 + 标题 + 状态 + 耗时），下面换成"这一份 skill 是什么"：
+  /// 名字与来源徽标 / 版本 / 指纹 / 正文规模 / 附带文件 / 正文开头。
+  /// 这些字段**全部来自后端当时读到的那份文件**——前端不重读磁盘，也不自己算指纹。
+  ///
+  /// 为什么值得单独一张卡：`load_skill` 回给模型的正文是包在 `<skill_content>` 里的整份
+  /// 规则，摘要只有开头几百字，普通工具卡看上去与"读了个配置文件"没区别，事后分不清
+  /// 这次到底加载的是哪一份、哪一版（同名 skill 可能被用户的版本覆盖或改过）。
+  /// 摘要靠 [AiToolCallState.displayTitle]（模型写的"为什么加载"），没有时退回技能名。
+  Widget _buildSkillSnapshotBody(
+    BuildContext context,
+    ThemeData theme,
+    AiToolCallState call,
+    Color color,
+  ) {
+    final skill = call.skillSnapshot!;
+    final scheme = theme.colorScheme;
+    final detailStyle = theme.textTheme.labelSmall?.copyWith(
+      color: scheme.outline,
+    );
+    // 摘要是"为什么加载这一份"；副标题里再把技能名点出来（标题可能被摘要占着）
+    final headline = call.displayTitle;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _expandTarget(
+          Tooltip(
+            message: '${_expanded ? '收起' : '展开'} ${skill.name} 的调用详情',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.auto_awesome_outlined, size: 14, color: color),
+                    const SizedBox(width: 6),
+                    Expanded(
                       child: Text(
-                        call.displaySubtitle,
+                        headline,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelMedium,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    _StatusChip(label: call.status.label, color: color),
+                    if (call.elapsedLabel.isNotEmpty) ...[
+                      const SizedBox(width: 6),
+                      Text(call.elapsedLabel, style: detailStyle),
+                    ],
+                    if (call.isRunning) ...[
+                      const SizedBox(width: 6),
+                      const SizedBox(
+                        width: 12,
+                        height: 12,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                    ],
+                    // 这张卡展开后是**调用参数与完整回包**（快照本身已经摊在上面了）
+                    const SizedBox(width: 4),
+                    Padding(
+                      padding: const EdgeInsets.all(2),
+                      child: Icon(
+                        _expanded ? Icons.expand_less : Icons.expand_more,
+                        size: 16,
+                        color: scheme.outline,
+                      ),
+                    ),
+                  ],
+                ),
+                // 名字一行：`技能名 · 来源 · 版本`。技能名永远在，来源与版本有才画。
+                Padding(
+                  padding: const EdgeInsets.only(left: 20, top: 1),
+                  child: Text(
+                    [
+                      skill.name,
+                      if (skill.sourceLabel.isNotEmpty) skill.sourceLabel,
+                      if (skill.versionLabel.isNotEmpty) skill.versionLabel,
+                    ].join(' · '),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: detailStyle,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        if (skill.description.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(skill.description, style: theme.textTheme.bodySmall),
+          ),
+        // 规模与附带文件：一眼看出"这份 rules 有多大、有没有要我另读的参考文件"
+        Padding(
+          padding: const EdgeInsets.only(top: 2),
+          child: Text(
+            [
+              skill.sizeLabel,
+              if (skill.filesLabel.isNotEmpty) skill.filesLabel,
+              if (skill.digest.isNotEmpty) '指纹 ${skill.digest}',
+            ].join(' · '),
+            style: detailStyle,
+          ),
+        ),
+        if (skill.excerpt.isNotEmpty)
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.only(top: 6),
+            padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+            decoration: BoxDecoration(
+              color: AppSurfaces.fill(scheme),
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('正文开头', style: detailStyle),
+                const SizedBox(height: 2),
+                Text(
+                  skill.excerpt,
+                  maxLines: 6,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall,
+                ),
+              ],
+            ),
+          ),
+        if (_expanded)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 320),
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _ToolSection(title: '调用参数', text: _argumentsText),
+                    _ToolSection(title: '调用结果', text: _resultText),
+                  ],
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// 普通工具卡：状态头 + 需要时给「批准 / 拒绝」+ 展开后的参数 / 结果 / 说明。
+  Widget _buildToolBody(
+    BuildContext context,
+    ThemeData theme,
+    AiToolCallState call,
+    Color color,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // 展开判定区：**整条标题行 + 副标题**都能点。
+        //
+        // 以前只有箭头那个 16px 图标接手势，命中区小到"点了没反应"；
+        // 现在标题 / 状态 / 耗时 / 副标题整块都是同一块命中区。
+        // 没有明细的卡不接手势：点了也不会展开，比不能点更让人困惑。
+        _expandTarget(
+          Tooltip(
+            // 带工具名的 tooltip：便于定位"展开哪一个工具的结果"
+            message: '${_expanded ? '收起' : '展开'} ${call.displayTitle} 的结果',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(_icon, size: 14, color: color),
+                    const SizedBox(width: 6),
+                    // 标题独占"扣掉状态、耗时、展开键之后"的整行宽度。
+                    // 标题与 `Spacer` 同为 flex 1 时，剩余空间按 1:1 分给两者，
+                    // 长标题只能用到一半就被省略号截断，右边却空着一大片；
+                    // 去掉 `Spacer` 后展开键也回到耗时旁边，不再被推到行的另一端。
+                    Expanded(
+                      child: Text(
+                        // 主标题是"这次在干什么"（模型写的 reason，或用途名），不是机器名。
+                        call.name.isEmpty ? '未知工具' : call.displayTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelMedium,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    _StatusChip(label: call.status.label, color: color),
+                    if (call.elapsedLabel.isNotEmpty) ...[
+                      const SizedBox(width: 6),
+                      Text(
+                        call.elapsedLabel,
                         style: theme.textTheme.labelSmall?.copyWith(
                           color: theme.colorScheme.outline,
                         ),
                       ),
+                    ],
+                    if (call.isRunning) ...[
+                      const SizedBox(width: 6),
+                      const SizedBox(
+                        width: 12,
+                        height: 12,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                    ],
+                    if (call.hasDetail) ...[
+                      const SizedBox(width: 4),
+                      Padding(
+                        padding: const EdgeInsets.all(2),
+                        child: Icon(
+                          _expanded ? Icons.expand_less : Icons.expand_more,
+                          size: 16,
+                          color: theme.colorScheme.outline,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                // 副标题：`用途 · 机器名`。机器名保留在界面上，但不是首要信息。
+                if (call.displaySubtitle.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 20, top: 1),
+                    child: Text(
+                      call.displaySubtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: theme.colorScheme.outline,
+                      ),
                     ),
-                ],
-              ),
+                  ),
+              ],
             ),
           ),
-          // 待批准：气泡里直接给按钮（后端 ToolApprovalGate 已经开着，点了才算数）
-          if (call.needsApproval)
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Row(
-                children: [
-                  FilledButton(
-                    onPressed: _busy ? null : () => _resolve(approve: true),
-                    style: FilledButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      minimumSize: const Size(0, 44),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                    child: const Text('批准'),
+        ),
+        // 待批准：气泡里直接给按钮（后端 ToolApprovalGate 已经开着，点了才算数）
+        if (call.needsApproval)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Row(
+              children: [
+                FilledButton(
+                  onPressed: _busy ? null : () => _resolve(approve: true),
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    minimumSize: const Size(0, 44),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
-                  const SizedBox(width: 8),
-                  OutlinedButton(
-                    onPressed: _busy ? null : () => _resolve(approve: false),
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      minimumSize: const Size(0, 44),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                    child: const Text('拒绝'),
+                  child: const Text('批准'),
+                ),
+                const SizedBox(width: 8),
+                OutlinedButton(
+                  onPressed: _busy ? null : () => _resolve(approve: false),
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    minimumSize: const Size(0, 44),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
-                ],
-              ),
+                  child: const Text('拒绝'),
+                ),
+              ],
             ),
-          if (_expanded)
-            Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 320),
-                child: SingleChildScrollView(
-                  // 三块**各自一个容器**（参数 / 结果分开显示，
-                  // 有说明时放第三块）。一块展开即三块一起展开。
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _ToolSection(title: '调用参数', text: _argumentsText),
-                      _ToolSection(title: '调用结果', text: _resultText),
-                      if (_noteText.isNotEmpty)
-                        _ToolSection(title: '说明', text: _noteText),
-                    ],
-                  ),
+          ),
+        if (_expanded)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 320),
+              child: SingleChildScrollView(
+                // 三块**各自一个容器**（参数 / 结果分开显示，
+                // 有说明时放第三块）。一块展开即三块一起展开。
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _ToolSection(title: '调用参数', text: _argumentsText),
+                    _ToolSection(title: '调用结果', text: _resultText),
+                    if (_noteText.isNotEmpty)
+                      _ToolSection(title: '说明', text: _noteText),
+                  ],
                 ),
               ),
             ),
-        ],
-      ),
+          ),
+      ],
     );
   }
 
@@ -3081,10 +3236,7 @@ class _ProducedMediaCard extends StatelessWidget {
     }
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => MediaDetailPage(
-          mediaId: mediaId,
-          siblingIds: mediaIds,
-        ),
+        builder: (_) => MediaDetailPage(mediaId: mediaId, siblingIds: mediaIds),
       ),
     );
   }
@@ -3153,8 +3305,7 @@ class _TruncatedBodyRow extends StatelessWidget {
           Expanded(
             child: Text(
               // 失败要如实说原因，但不再喊「展开全文」—— 那一行点了也不会变。
-              failure ??
-                  '这条回复的思考过程与工具输出还没有取回，先显示摘要（共 $partsTotal 块）。',
+              failure ?? '这条回复的思考过程与工具输出还没有取回，先显示摘要（共 $partsTotal 块）。',
               style: failure == null
                   ? style
                   : style?.copyWith(color: theme.colorScheme.error),

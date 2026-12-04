@@ -1,8 +1,8 @@
 ---
 name: moss-image
-description: 用 MOSS-Image（OpenMOSS 5B 文生图 / 原生布局控制）写提示词并在 ComfyUI 出图。含官方提示词规则（描述成品、不写指令、逐字引号文字、Layout JSON 单套 schema：草稿 abs/xyxy → 编译 abs_centralized/yxyx）、SFT / Base 与 int8 / bf16 的取舍、官方与 ComfyUI 模板两套采样参数、SLG 第 22 层、官方四份 ComfyUI 模板（t2i / layout × SFT / Base）的用法与 TextGenerate 摘线法。
-whenToUse: 用户提到 MOSS / MOSS-Image / moss_image / mossImage / 布局生图 / Layout JSON / 原生排版 / 中文文字渲染，要写 MOSS 提示词，要调 MOSS 的步数 / CFG / 分辨率 / SLG，问"MOSS 在 ComfyUI 里怎么配 / 怎么出图 / 这份 moss 工作流怎么用"，或者要用 moss 文生图 / 布局工作流出图时。
-version: 3
+description: 用 MOSS-Image（5B 文生图 / 原生布局控制）写提示词并在 ComfyUI 出图。含官方提示词规则（描述成品、不写指令、逐字引号文字、Layout JSON 的 abs/xyxy → abs_centralized/yxyx）、SFT 与 Base、int8 与 bf16 的取舍、采样参数、官方四份 ComfyUI 模板与 TextGenerate 摘线法。
+whenToUse: 用户提到 MOSS / MOSS-Image / 布局生图 / Layout JSON / 原生排版 / 中文文字渲染，要写 MOSS 提示词、调它的步数 / CFG / SLG / 分辨率，或者要用 moss 工作流出图时。
+version: 4
 ---
 
 # MOSS-Image：提示词 + ComfyUI 出图

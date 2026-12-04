@@ -1,8 +1,8 @@
 ---
 name: comfy-workflow-guide
-description: 任何"用工作流出图 / 这份工作流是干什么的 / 帮我按这个风格做 / 换个模型"的第一站。先识别工作流的真实用途（t2i / i2i / edit / inpaint / upscale / video / audio），把候选列给用户挑，再照着现有工作流跑；绝不凭空编一份新节点图。要改就复制副本再改。含 TextGenerate（本地 LLM 扩写 / 布局编译器）的摘线流程：AI 服从它的 system prompt 自己写最终提示词，用 `comfy_submit(positivePrompt=…)` 注入正面条件编码。
-whenToUse: 用户让你"生成 / 出一张图 / 按这份工作流 / 用这个风格 / 换个模型 / 这份工作流怎么用 / 它是什么用途 / 帮我改一下工作流"，或者你正准备从零搭节点图、准备把用户原话丢给 TextGenerate 扩写时。**先读这份，再决定用哪个专门的 skill。**
-version: 1
+description: 任何"用工作流出图 / 这份工作流是干什么的 / 换个模型"的第一站。先识别工作流真实用途（t2i / i2i / edit / inpaint / upscale / video / audio），把候选列给用户挑，再照现有工作流跑；绝不凭空编节点图，要改就复制副本再改。带 TextGenerate 时给它摘线并自己写终稿。
+whenToUse: 用户让你生成 / 出一张图 / 按这份工作流 / 用这个风格 / 换个模型，或问这份工作流怎么用、什么用途；你正准备从零搭节点图时。**先读这份，再决定用哪个专门的 skill。**
+version: 2
 ---
 
 # 工作流第一站：先看懂，再选，再复制

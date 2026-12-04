@@ -12,7 +12,7 @@
 
 | 决策 | 归谁 | 落到 r2i 哪里 |
 | --- | --- | --- |
-| 记忆点 | aesthetic | 按类型分发：物件 → slot 2 锚点；光 → slot 7；颜色 → slot 1 |
+| 记忆点 | aesthetic | 按类型分发：物件 → slot 2 锚点；光 → slot 7；颜色 → slot 1；**视觉重心与色彩锚点同属 slot 2**（与 r2i 的 DETAIL BUDGET 一致） |
 | 画幅（按姿态） | aesthetic | slot 1 的 aspect ratio |
 | 距离 / 镜头 | aesthetic | slot 1 的 optics 句 |
 | 构图原型（三分 / 低机位 / 框中框…） | aesthetic | slot 2 |
@@ -101,7 +101,7 @@ Japanese cel-shaded 2D anime illustration: two-tone ink, warm grey where the lig
 ### slot 3–7
 
 - slot 3：重心 / 脊柱 / 肩 / 下巴，四件都写（r2i 规则 3）。
-- slot 4：脸 ≤ 260 词；aesthetic 的虹膜、痣、唇线可以写，但 5.5 头身卡在 1/6 头高时要删细目。
+- slot 4：脸段（第 4 段）不得超过场景段（第 2 段），也不得超过 160 词（r2i v21 的 DETAIL BUDGET）；aesthetic 的虹膜、痣、唇线可以写，但 5.5 头身卡在 1/6 头高时要删细目。
 - slot 5：发长、分缝、色、渲染；线 / 填的分部位写法在这里落地。
 - slot 6：衣物按唯一来源逐件写，每件一次；每件的线 / 填落在它的句子里。
 - slot 7：主光源 + 方向 + 色温 + 穿透 / 遮挡 + 落点 + 亮斑形状 + 暗部补色 + 雾 / 尘 + 收尾；aesthetic 的明度与边缘条款并进来。
@@ -109,7 +109,7 @@ Japanese cel-shaded 2D anime illustration: two-tone ink, warm grey where the lig
 ## 四、冲突裁决
 
 1. 用户本轮要求 > 角色卡 / 画风卡 > aesthetic 的配方（与 r2i 的输入优先级一致）。
-2. r2i 的骨架、槽位归属、词数下限（600–850 是防漏下限，不是构图上限）、肯定句禁令 > aesthetic 的写法；冲突时改 aesthetic，不改 r2i。
+2. r2i 的骨架、槽位归属、词数下限（600–850 是防漏下限，不是构图上限）、肯定句禁令 > aesthetic 的写法；冲突时改 aesthetic，不改 r2i。**例外：背景的职责与细节预算（记忆点、视觉重心、三层景、色彩锚点）以本文件 §二 的"细节预算与焦点控制"与 SKILL.md §上色 / 版面那几节为准**——r2i 的"背景不许抢戏"约束的是抢戏，不约束丰富度，两边冲突时按这一条判。
 3. 画风卡有 Camera 行 → 只取画面结果（浅景深 / 压缩 / 柔焦），改写成场景句；mm 与 f 数字丢弃。
 4. r2i 的档位表不参与决策：头高、头身数、脚线按 §二 从卡的头身数算出来，三个数一起写；
    档位表只用来交叉核对（算出的值落在两个档位之间是正常的）。

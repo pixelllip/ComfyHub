@@ -1,0 +1,106 @@
+{
+  "14": {
+    "class_type": "ResolutionSelector",
+    "inputs": {
+      "aspect_ratio": "16:9 (Widescreen)",
+      "megapixels": 4,
+      "multiple": 32
+    },
+    "_meta": {"title": "Resolution 16:9 / 4MP"}
+  },
+  "29": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "minimax_h3_image_pruned_w4a8.safetensors",
+      "weight_dtype": "default"
+    }
+  },
+  "30": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+      "type": "minimax",
+      "device": "default"
+    }
+  },
+  "31": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "minimax_h3_image_vae_fp16.safetensors"
+    }
+  },
+  "94": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "mint_ref-00000000.png"
+    },
+    "_meta": {"title": "LoadImage (薄荷参考图)"}
+  },
+  "95": {
+    "class_type": "ImageScaleToMaxDimension",
+    "inputs": {
+      "image": ["94", 0],
+      "upscale_method": "lanczos",
+      "largest_size": 1024
+    }
+  },
+  "43": {
+    "class_type": "PrimitiveStringMultiline",
+    "inputs": {
+      "value": "<Picture 1> is the reference for everything about this character and for the whole illustration style. Take from <Picture 1> her identity, her exact outfit, her face, and the way <Picture 1> is painted: a soft-blended 2.5D anime illustration on one flat pale warm background with no scenery, no hard outline anywhere, every form built from layered colour blocks that melt into one another through airbrushed gradients, both cheeks and the bridge of the nose washed in one broad saturated pink blush that reads as a single band across the face, hair painted as thick glossy masses whose edges break into soft feathered strands, eyes wide and glossy with small bright catchlights and a slim dark lash line, one even bright frontal light with soft shadows that never reach black, and a clean, saturated, cheerful finish. Keep every one of those style facts exactly as <Picture 1> has them, including the pale warm background colour. Do not keep the pose, the camera, or the framing of <Picture 1>.\n\nBuild a new image on a landscape canvas: an asset sheet. On the left, in a narrow vertical strip about one third of the frame width, she stands full length with head to shoes inside the frame and narrow equal margins. On the right two thirds, exactly nine separate pieces lie flat in three rows of three, each in its own cell with clear empty gaps between them, nothing overlapping and nothing touching.\n\nIn the left strip she stands square to the camera, weight even on both feet, spine straight, shoulders level, both arms down at her sides, chin level, gaze straight ahead, her mouth open in a happy grin. Her head is about one ninth of the frame height and her whole figure about seven heads tall. Her hair is mint-aqua, drawn into two very long twin tails falling past her hips, with a blunt fringe across the whole of her forehead and one narrow streak of pink in the fringe on the left of the picture. A red hood with two pointed cat ears sits on her head and a small grey cross-shaped clip holds the fringe on the right. She wears a white oversized hooded jacket whose long sleeves reach over most of her hands, a white cropped knit sweater that stops above her navel, a navy tartan pleated mini skirt on a black belt with a square silver buckle, one black strap around her left thigh with a small silver cross-star on it, black platform ankle boots, a small black square bag on a thin strap over her left shoulder, and a red ribbon tie at her collar.\n\nIn the right two thirds, from top to bottom and left to right, the nine pieces, each a complete garment painted in the same style as <Picture 1>: a complete red hood with two pointed cat ears on its crown, a narrow white tab at its front rim, and its two long red drawstrings hanging free; a complete white oversized hooded jacket with both long sleeves, a full front zip, two thin red stripes down the outer side of its left sleeve, and three round patches in red and beige on its shoulder; a complete white cropped knit sweater drawn as a pullover that goes over the head, with a round ribbed neckline, no front opening and no buttons, both sleeves and a ribbed hem; a complete navy tartan pleated mini skirt in red and white tartan, gathered onto a black belt closed by one square silver buckle, the belt and skirt painted as one piece; one black thigh strap with a small silver cross-star on its front, the one she wears on her left thigh; a matched pair of black platform ankle boots shown as a left and a right side by side, each with a thick lugged sole and a laced front; one small black square shoulder bag with a front flap and a thin black strap; the complete mint-aqua hair piece drawn as the whole hairstyle with its two very long twin tails, its blunt fringe and the one narrow pink streak, every lock present, a small grey cross-shaped clip resting beside it; one red ribbon tie laid flat with its knot at the centre and its two tails falling evenly.\n\nEvery piece is drawn flat and facing the viewer in the same near-frontal view, resting on a common baseline with its bottom edge aligned, complete in silhouette with its full outline inside its own cell and clear space on all four sides; the boots are shown as a matched left and right set standing side by side; the thigh strap and the shoulder bag are each shown once, the ones she wears on her left thigh and on her left shoulder.\n\nOne flat pale warm background close to the background colour of <Picture 1> fills the whole frame behind the figure and behind every piece, with no border, no gridline, no panel frame, no gradient, no shadow box, no scenery, no furniture, no second person, no lettering and no labels, and only a faint soft contact shadow under her feet and under each piece. One even bright frontal light falls on all of them at the same exposure so that every seam, pleat, cable and buckle stays readable and no directional shadow crosses from one cell into another, the reds of the hood and the ribbon holding their saturation against the mint hair and the navy tartan."
+    },
+    "_meta": {"title": "Text (user_prompt)"}
+  },
+  "32": {
+    "class_type": "MiniMaxH3ImageConditioning",
+    "inputs": {
+      "clip": ["30", 0],
+      "vae": ["31", 0],
+      "images.image_0": ["95", 0],
+      "prompt": ["43", 0],
+      "width": ["14", 0],
+      "height": ["14", 1]
+    }
+  },
+  "105": {
+    "class_type": "ConditioningZeroOut",
+    "inputs": {
+      "conditioning": ["32", 0]
+    }
+  },
+  "38": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": ["29", 0],
+      "positive": ["32", 0],
+      "negative": ["105", 0],
+      "latent_image": ["32", 1],
+      "seed": 2749163805,
+      "steps": 6,
+      "cfg": 1,
+      "sampler_name": "er_sde",
+      "scheduler": "simple",
+      "denoise": 1
+    }
+  },
+  "42": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": ["38", 0],
+      "vae": ["31", 0]
+    }
+  },
+  "37": {
+    "class_type": "PreviewAny",
+    "inputs": {
+      "source": ["43", 0]
+    }
+  },
+  "65": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": ["42", 0],
+      "filename_prefix": "minimax_asset_sheet_mint"
+    }
+  }
+}

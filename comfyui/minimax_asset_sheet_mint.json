@@ -1,0 +1,90 @@
+{
+  "14": {
+    "class_type": "ResolutionSelector",
+    "inputs": {
+      "aspect_ratio": "16:9 (Widescreen)",
+      "megapixels": 4,
+      "multiple": 32
+    },
+    "_meta": {"title": "Resolution 16:9 / 4MP"}
+  },
+  "29": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "minimax_h3_image_pruned_w4a8.safetensors",
+      "weight_dtype": "default"
+    }
+  },
+  "30": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+      "type": "minimax",
+      "device": "default"
+    }
+  },
+  "31": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "minimax_h3_image_vae_fp16.safetensors"
+    }
+  },
+  "43": {
+    "class_type": "PrimitiveStringMultiline",
+    "inputs": {
+      "value": "One 2.5D anime illustration on a flat muted slate-grey field with nothing else in it: an asset sheet showing a full-length figure of Mint, the mint-haired girl from Neverness to Everness, standing on the left in a narrow vertical strip about one third of the frame width with head to shoes fully inside the frame and narrow equal margins, and on the right a grid of exactly nine separate clothing and hair pieces laid out flat in three rows of three, each piece in its own cell with clear empty gaps between them, nothing overlapping, nothing touching.\n\nShe stands square to the camera, weight even on both feet, spine straight, shoulders level and open, both arms hanging down at her sides, chin level, gaze straight at the camera. Her head is about one ninth of the frame height and her whole figure about seven heads tall. Her face is small and round with a soft jaw, large rose-pink almond eyes with one lit catchlight in each, thin arched brows, a small nose and a mouth open in a wide happy grin with the upper teeth showing. Her hair is a pale mint-aqua, drawn into two very long low twin tails that fall past her hips, with a blunt fringe covering the whole of her forehead and one narrow streak of pink running through the fringe on the left of the picture. A red hood with two pointed cat ears sits on her head, and a small grey cross-shaped clip holds the fringe on the right of the picture. Under the hood she wears a white oversized hooded jacket whose two long sleeves reach over most of her hands, a white cropped cable-knit sweater that stops above her navel, a navy tartan pleated mini skirt on a black belt with a square silver buckle, one black strap around her left thigh carrying a small silver cross-star, black platform ankle boots, a small black square bag on a thin strap over her left shoulder, and a red ribbon tie at her collar.\n\nIn the right-hand two thirds, from top to bottom and left to right, the nine pieces, each one a complete garment drawn on its own: a complete red hood with two pointed cat ears on its crown, its front rim finished with a narrow white tab and its two long red drawstrings hanging free; a complete white oversized hooded jacket with both long sleeves, a full-length front zip, two thin red stripes running down the outer side of its left sleeve and three round patches in red and beige on its shoulder; a complete white cropped cable-knit sweater with both sleeves, one wide cable running down the front, ribbed cuffs and a ribbed hem; a complete navy tartan pleated mini skirt in red and white tartan, gathered onto a black belt closed by one square silver buckle at the front, the belt and the skirt made as one piece; one black thigh strap with a small silver cross-star fixed to its front, the strap she wears on her left thigh; a matched pair of black platform ankle boots shown as a left and a right side by side, each with a thick lugged sole and a laced front; one small black square shoulder bag with a front flap and a thin black strap; the complete mint-aqua hair piece, drawn as the whole hairstyle seen from behind with its two very long twin tails, its blunt fringe and the one narrow pink streak, every lock present, with a small grey cross-shaped clip resting beside it; one red ribbon tie laid flat with its knot at the centre and its two tails falling evenly.\n\nEvery piece is drawn flat and facing the viewer in the same near-frontal view, resting on a common baseline with its bottom edge aligned, each one complete in silhouette with its full outline inside its own cell and clear space on all four sides; the pair of boots is shown as a matched left and right set standing side by side; the thigh strap and the shoulder bag are each shown once, the ones she wears on her left thigh and on her left shoulder.\n\nThe whole sheet is painted as 2.5D anime, layered flat colour with hand-painted gradients, volume carried inside each colour field by painted mass, tonal transitions continuous and slightly irregular as though laid down with a brush, and one thin warm-grey contour line tracing every silhouette, seam, pleat, cable, buckle and sole edge, thinning and pulling back wherever the light lands so no boundary closes hard. Fabric reads as matte cotton, knit and wool tartan with soft self-shadow in the folds and one narrow occlusion line in the deepest creases; the jacket shell carries one broad soft highlight down each sleeve; the leather of the belt, the strap and the bag stays matte with a single short specular on the silver buckle and the silver cross-star, which are the only two bright points in the image.\n\nOne flat muted slate-grey fills the entire frame behind the figure and behind every piece, with no border, no gridline, no panel frame, no gradient, no shadow box, no scenery, no furniture, no second person, no lettering and no labels; only a faint soft contact shadow under the figure's feet and under each piece.\n\nOne soft even frontal light falls on all of them at the same exposure so that every seam, cable, pleat and buckle stays readable, with no directional shadow crossing from one cell into another, and the colour stays clean and low-chroma throughout, the reds of the hood and the ribbon holding their saturation against the mint hair and the navy tartan."
+    },
+    "_meta": {"title": "Text (user_prompt)"}
+  },
+  "32": {
+    "class_type": "MiniMaxH3ImageConditioning",
+    "inputs": {
+      "clip": ["30", 0],
+      "vae": ["31", 0],
+      "prompt": ["43", 0],
+      "width": ["14", 0],
+      "height": ["14", 1]
+    }
+  },
+  "105": {
+    "class_type": "ConditioningZeroOut",
+    "inputs": {
+      "conditioning": ["32", 0]
+    }
+  },
+  "38": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": ["29", 0],
+      "positive": ["32", 0],
+      "negative": ["105", 0],
+      "latent_image": ["32", 1],
+      "seed": 1804267391,
+      "steps": 6,
+      "cfg": 1,
+      "sampler_name": "er_sde",
+      "scheduler": "simple",
+      "denoise": 1
+    }
+  },
+  "42": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": ["38", 0],
+      "vae": ["31", 0]
+    }
+  },
+  "37": {
+    "class_type": "PreviewAny",
+    "inputs": {
+      "source": ["43", 0]
+    }
+  },
+  "65": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": ["42", 0],
+      "filename_prefix": "minimax_asset_sheet_mint"
+    }
+  }
+}

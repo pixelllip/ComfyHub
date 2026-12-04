@@ -1,8 +1,8 @@
 ---
 name: lora-training
-description: LoRA 训练的参数调优、打标与预处理方法论（Krea-2 与 Anima 两条线）。按"先探环境 → 再定配方 → 再动数据"的顺序，把已有实测经验套到用户机器的真实显存与内存上。含：分辨率档 × 宿主内存的对照表（8GB 显存是底线，档位看内存）、Krea-2 的当前 target 档位（official_gate 264，attn_mlp 已弃用）与 512 档生产配方、Anima 的 low_vram 配方、宿主内存与 Windows 专属坑（WDDM 换页、pin_memory、cudaMallocAsync）、两种打标方式（Anima 的 Danbooru caption 模板 / Krea-2 的长自然语言 + tag-notes + 确定性闸门）、预处理缓存三件套与"什么变了必须重编"、剂量与"文本通道压过权重"这两个风格 LoRA 的坑、失败模式速查。
-whenToUse: 用户要"训 LoRA"、"调显存/内存参数"、"低显存怎么跑"、"这套参数合适吗"、"用哪个 target 档"、"帮我打标/预处理数据集"、"训练 OOM 了/卡住不动/loss 不降"、"风格学不进去"、要挑 rank/lr/步数/分辨率、要把数据集整理成可训练的缓存、要判断某张卡能不能跑某个模型，或者要把训练好的 LoRA 放进 ComfyUI 使用时。
-version: 5
+description: LoRA 训练的参数调优、打标与预处理方法论（Krea-2 与 Anima 两条线）。按"先探环境 → 再定配方 → 再动数据"的顺序，把已有实测经验套到用户机器的真实显存与内存上：分辨率档与宿主内存的对照、两条线的生产配方与目标档、两种打标方式、预处理缓存、风格 LoRA 的剂量坑与失败模式速查。
+whenToUse: 用户要训 LoRA、调显存或内存参数、问低显存怎么跑、挑 target 档与 rank / lr / 步数、打标或预处理数据集、训练 OOM 或 loss 不降、风格学不进去，或者要把训练好的 LoRA 放进 ComfyUI 用时。
+version: 6
 ---
 
 ## 版本记录

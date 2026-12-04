@@ -2359,6 +2359,129 @@ enum AiToolCallStatus {
   }
 }
 
+/// 一次 `load_skill` 加载到的**那一份 skill 的快照**（后端 `result.skillSnapshot`）。
+///
+/// 为什么工具卡要它：`load_skill` 回给模型的正文是包在 `<skill_content>` 里的整份规则，
+/// 工具卡上原来只有一句 400 字的预览 —— 卡片看起来与别的工具结果没差别，
+/// 看不出"这次加载的是哪一份、哪一版"，而同名 skill 可能被用户的版本覆盖或改过。
+///
+/// 字段全部来自**后端当时读到的那份文件**：前端只展示，不重新读磁盘、不重新算指纹。
+class AiSkillSnapshot {
+  final String name;
+  final String description;
+
+  /// frontmatter 的 `whenToUse`（什么时候用）；没写就是 null。
+  final String? whenToUse;
+
+  /// frontmatter 的 `version`；没写就是 null。
+  final String? version;
+
+  /// builtin / user（内置随包，用户版投放在自己的目录里）。
+  final String source;
+
+  /// 文件原文 sha256 的前 16 位 —— 与 Run 的 `skill_snapshot` 同一个口径。
+  final String digest;
+
+  /// skill 所在目录（正文文件与 `references/` 都在它下面）。
+  final String dir;
+
+  /// 正文的字符数（不是字节数）。
+  final int chars;
+
+  /// 附带文件（`references/…`，相对 skill 目录）；平铺技能为空。
+  final List<AiSkillFile> files;
+
+  /// 正文开头（最多 400 字，截断时带省略号）。只用于展示，正文本身整份给了模型。
+  final String excerpt;
+
+  const AiSkillSnapshot({
+    required this.name,
+    this.description = '',
+    this.whenToUse,
+    this.version,
+    this.source = '',
+    this.digest = '',
+    this.dir = '',
+    this.chars = 0,
+    this.files = const [],
+    this.excerpt = '',
+  });
+
+  factory AiSkillSnapshot.fromJson(Map<dynamic, dynamic> json) =>
+      AiSkillSnapshot(
+        name: (json['name'] ?? '').toString(),
+        description: (json['description'] ?? '').toString(),
+        whenToUse: _nonEmpty(json['whenToUse']),
+        version: _nonEmpty(json['version']),
+        source: (json['source'] ?? '').toString(),
+        digest: (json['digest'] ?? '').toString(),
+        dir: (json['dir'] ?? '').toString(),
+        chars: (json['chars'] as num?)?.toInt() ?? 0,
+        files: (json['files'] is List)
+            ? (json['files'] as List)
+                  .whereType<Map>()
+                  .map(
+                    (e) => AiSkillFile(
+                      path: (e['path'] ?? '').toString(),
+                      size: (e['size'] as num?)?.toInt() ?? 0,
+                    ),
+                  )
+                  .where((f) => f.path.isNotEmpty)
+                  .toList()
+            : const [],
+        excerpt: (json['excerpt'] ?? '').toString(),
+      );
+
+  /// 从工具结构化结果里取快照（没有就是 null —— `load_skill` 以外的工具都没有）。
+  ///
+  /// 认两个位置：实时事件的 `result.skillSnapshot` 与重启后历史块的同一个键
+  /// （后端把整份快照落进了 `tool_result` 块，见 `Sink::push_tool_result`）。
+  static AiSkillSnapshot? of(Object? resultJson) {
+    if (resultJson is! Map) return null;
+    final raw = resultJson['skillSnapshot'];
+    if (raw is! Map) return null;
+    final snapshot = AiSkillSnapshot.fromJson(raw);
+    return snapshot.name.isEmpty ? null : snapshot;
+  }
+
+  static String? _nonEmpty(Object? raw) {
+    final text = raw?.toString().trim() ?? '';
+    return text.isEmpty ? null : text;
+  }
+
+  /// 来源的人话（卡片上的徽标）。
+  String get sourceLabel => switch (source) {
+    'builtin' => '内置',
+    'user' => '自定义',
+    _ => '',
+  };
+
+  /// `v1.2.3`；没写版本就是空串（卡片上不画那一格）。
+  String get versionLabel => version == null ? '' : 'v$version';
+
+  /// `1.2 万字` 这类规模说明；0 字是实话（空正文），照样显示。
+  String get sizeLabel => chars <= 0
+      ? '正文为空'
+      : (chars >= 10000
+            ? '${(chars / 10000).toStringAsFixed(1)} 万字'
+            : '$chars 字');
+
+  /// `3 个附带文件`；没有就是空串。
+  String get filesLabel => files.isEmpty ? '' : '${files.length} 个附带文件';
+}
+
+/// skill 目录里的一个附带文件（`references/xxx.md`）。
+class AiSkillFile {
+  final String path;
+  final int size;
+
+  const AiSkillFile({required this.path, this.size = 0});
+
+  /// `1.2 KB` / `300 B`（界面只给一个量级，不需要精确到字节）。
+  String get sizeLabel =>
+      size >= 1024 ? '${(size / 1024).toStringAsFixed(1)} KB' : '$size B';
+}
+
 /// 一条工具调用（气泡里的工具卡）。
 ///
 /// 两种来源共用这一个结构：
@@ -2425,6 +2548,13 @@ class AiToolCallState {
   /// 卡片上显示为提示，用户提交时附在生成的用户消息末尾。阻塞式的
   /// `ask_user_question` 没有这个键。
   final String? submitText;
+
+  /// `load_skill` 加载到的那份 skill 的**快照**；其他工具为 null。
+  ///
+  /// 有值时工具卡画成**快照卡片**（名字 / 版本 / 来源 / 指纹 / 正文规模 / 附加文件 /
+  /// 正文开头），而不是"一句预览 + 两个按钮"的普通工具卡。
+  /// 历史回放同样有它：后端把整份快照落进了 `tool_result` 块。
+  final AiSkillSnapshot? skillSnapshot;
 
   /// 这张卡要画几题：优先用 [questions]，没有就退回 [question]。
   List<AiQuestion> get allQuestions => questions.isNotEmpty
@@ -2531,6 +2661,7 @@ class AiToolCallState {
     this.question,
     this.questions = const [],
     this.submitText,
+    this.skillSnapshot,
   });
 
   factory AiToolCallState.fromJson(Map<String, dynamic> json) =>
@@ -2564,6 +2695,7 @@ class AiToolCallState {
             : null,
         questions: _questionsOf(json['questions']),
         submitText: json['submitText']?.toString(),
+        skillSnapshot: AiSkillSnapshot.of(json),
       );
 
   /// 解析一组提问（`questions[]`；没有就是空表）。
@@ -2698,6 +2830,12 @@ class AiToolCallState {
           question: asked ?? prev?.question,
           questions: askedGroup,
           submitText: map['submitText']?.toString() ?? prev?.submitText,
+          // `load_skill` 的快照：后端把它落进了 `tool_result` 块，重开 App 之后
+          // 那张卡照样是"快照卡片"，而不是退化成一句被包裹标签占满的预览。
+          skillSnapshot:
+              AiSkillSnapshot.of(map) ??
+              AiSkillSnapshot.of(map['result']) ??
+              prev?.skillSnapshot,
         );
         if (i == null) {
           indexOf[id] = out.length;
@@ -2725,6 +2863,7 @@ class AiToolCallState {
     AiQuestion? question,
     List<AiQuestion>? questions,
     String? submitText,
+    AiSkillSnapshot? skillSnapshot,
   }) => AiToolCallState(
     callId: callId,
     name: name ?? this.name,
@@ -2741,6 +2880,7 @@ class AiToolCallState {
     question: question ?? this.question,
     questions: questions ?? this.questions,
     submitText: submitText ?? this.submitText,
+    skillSnapshot: skillSnapshot ?? this.skillSnapshot,
   );
 
   /// 等待批准：气泡上显示「批准 / 拒绝」。
@@ -2765,6 +2905,9 @@ class AiToolCallState {
   String get noteText => (error ?? '').trim();
 
   bool get hasDetail => detailText.isNotEmpty || arguments.isNotEmpty;
+
+  /// 这张卡是不是 `load_skill` 的**快照卡片**（有快照才画成那张卡的样子）。
+  bool get hasSkillSnapshot => name == 'load_skill' && skillSnapshot != null;
 
   String get elapsedLabel => elapsedMs <= 0
       ? ''
