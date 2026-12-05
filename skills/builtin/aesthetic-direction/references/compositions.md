@@ -1,28 +1,28 @@
 # 构图：把"好看"拆成可以写进提示词的几何
 
-构图不是形容词，是**四个数字 + 三层景**。写清这几样的图大多能出那个**原型**（低机位 / 对称 / 负空间），但精确坐标锁不住；只写"电影感构图 / 戏剧性角度"的，全部退回安全半身。精确取景不在提示词范围内（§二点八）。
+构图不是形容词，是**裁切边界 + 位置 + 三层景**。写清这几样的图大多能出那个**原型**（低机位 / 对称 / 负空间），但精确坐标锁不住；只写"电影感构图 / 戏剧性角度"的，全部退回安全半身。精确取景不在提示词范围内（§二点八）。
 
-> **焦距 mm 与光圈 f/x 不进提示词。** 实测（2026-11-25，krea2 + 2.5D 画风卡，同 seed、只换这一句）：
-> `85 mm at f/1.8, shallow depth of field` 换成 `24 mm at f/8, deep focus`，人物占画高、透视、
-> 背景糊化程度全部不变——既没换出景深，也没换出广角。这两个数在本模型上是**装饰词，不是把手**。
-> 下文所有出现 `xx mm` 的模板句，请把它读作"这一档的**画面结果**"：要浅景深就写
-> `the background melts into one pale grey tone`；要广角就写 `the near wall runs close and wide at the frame edge`；
-> 要压缩就写 `the far ground stacks tight behind her shoulders`。本文保留了旧模板里的 mm 措辞作历史记录，
-> **抄模板时先把镜头数字删掉**，换成对应的结果句。
+> **三类写法实测无效，不进提示词**（2026-11-25 与 2026-12-05，krea2 + 2.5D 画风卡，同 seed、只换这一句）：
+> ① **焦距 mm 与光圈 f/x**：`85 mm at f/1.8` 换成 `24 mm at f/8`，人物占画高、透视、背景糊化程度全部不变。
+> ② **拍摄距离米数**：`four metres away` / `just under two metres back` / `at 1.15 m`，裁切不动。
+> ③ **头高与肩宽百分比**：`her head one eighth of the frame height` / `figure occupies 80% of the frame height`，
+> 裁切不动；**只写头高百分比的那一版比什么都不写还近**。
+> 要浅景深就写画面结果：`the background melts into one pale grey tone`；要广角就写 `the near wall runs close and wide at the frame edge`；要压缩就写 `the far ground stacks tight behind her shoulders`。
 
-## 一、四个数字（每次都要有）
+## 一、三个字段（每次都要有）
 
-| 数字 | 写法 | 作用 |
+| 字段 | 写法 | 作用 |
 | --- | --- | --- |
-| **机位高度** | `camera at 1.5 m` / `0.7 m` / `4 m above the floor` | 决定俯仰与"谁强谁弱"；不写就落回眼位半身 |
-| **距离** | `four metres away` / `an arm's length from her` | 决定人占画高；与头高配对（§二点七）。**镜头 mm 无效，距离才是真的** |
+| **裁切边界**（最强） | `full-body shot, head to toe, both feet fully visible, contained within the frame` / `three-quarter body shot, framed from the top of her head to mid-thigh` / `medium shot, framed from the waist up` / `close-up portrait, head and shoulders` | 直接点名画面从哪切到哪；**只有这一样真动裁切** |
 | **主体位置** | `on the right third` / `dead centre` / `small in the lower left corner` | 决定画面重心与留白方向 |
-| **画框切点** | `cut across both thighs` / `feet on the platform edge` / `cut a hand's width below the waistband` | 决定景别；写"全身/半身/特写"这种词会被忽略 |
+| **俯仰** | `from below, tilted slightly up` / `from above, looking down` / `level` | 决定"谁强谁弱"；光写形容词不执行，要配地面与灭点（见 §二点五） |
 
-再补两个可选数字，需要时写：
+景别名（`full-body shot`）只作引导，**必须配边界句**——单独写 `full-body shot` 仍然出半身。
 
-- **头高 / 肩宽**：`head one ninth of the frame height, shoulders one seventh of the width`。实测只有档位意义（远景 1/12、中景 1/8、近景 1/5），不是像素精度；它的真实作用是告诉模型"人在画面里多大"。**头高不能单独写**，必须和头身数、脚线配对（§二点七）。
-- **地平线**：`the horizon sits a quarter up from the bottom edge`。只在用户点名机位、或要跨图保持同一机位时写；每张都写会把构图压成一条腰线横杆。
+再补两个可选项，需要时写：
+
+- **头身数**：`her whole figure about seven and a half heads tall`。这是**身体比例**，不是取景档位：不写时模型会把身体拉长去凑画框。头高百分比不写（见文首）。
+- **地平线**：`the horizon sits a quarter up from the bottom edge` / `the platform edge runs level across the bottom sixth`。只在用户点名机位、或要跨图保持同一机位时写；每张都写会把构图压成一条腰线横杆。
 
 ## 二、三层景（构图真正的把手）
 
@@ -32,32 +32,29 @@
 2. **中景**：主体所在层，写一件与主体有前后关系的物件。`a bench two steps behind her left shoulder`。
 3. **背景**：写两件有方位、有前后关系的锚点。`the glass roof overhead, bare tracks beyond the platform edge`。
 
-判据：把这三层各删掉一件，画面应该变空、机位应该变近。没这个反应，说明写的是形容词不是景。
+判据：把这三层各删掉一件，画面应该变空、人物应该变大。没这个反应，说明写的是形容词不是景。
 
-## 二点五、远景引导（far tier）
+## 二点五、远景引导（far end）
 
 "远景"不是一个词，是一组**互相咬合的引导条件**。只写 `wide shot / full body / far away` 容易落回中景。按下面的顺序写可以提高成功率，但缺一条不一定失败，写全也不保证成功：
 
-1. **画框容纳句**（最强）：`the whole figure from hair to shoes sits inside the frame, with empty floor below her shoes and empty roof above her head`。
-   这句同时在说"人有多小"和"画框从哪切"，比任何"wide shot"都硬。
+1. **裁切边界 + 容纳句**（最强）：`full-body shot, head to toe, both feet fully visible, the entire figure contained within the frame, with empty floor below her shoes and empty roof above her head`。
+   这句同时在说"画框从哪切"和"人有多少余量"，比任何"wide shot"都硬。
 2. **前景 + 中景 + 背景各就位**：前景 1–2 件挡住画面边缘（`a luggage cart in the near left foreground`），
    中景 1 件在人前或人后（`a bench two steps behind her`），背景 2 件有方位（`the glass roof overhead, the platform edge across the bottom sixth`）。
-   实测：删掉景层物，机位立刻变近——它们才是把镜头往后推的东西。
-3. **占比数字**：`head one fourteenth of the frame height, shoulders one sixteenth of the width`，位置写 `small in the lower left third`。
-   远景档用 1/12–1/20；写 1/8 就是中景。**但数字单写会反噬**：只写头高数字，比不写还近，
-   它只是档位开关，必须配前两条才有用。
+   实测：删掉景层物，人物立刻变大——它们才是把镜头往后推的东西。
+3. **位置**：`small in the lower left third`。位置只管重心，不改人多大。
 4. **脸去细节**（抗拉近）：`at this distance her face is a pale shape with no readable features`。
    模型默认保脸，脸一"可读"它就把镜头拉近；把脸降级成形状，它才肯留在远景。
-5. **距离**：机位 1.2 m 平视、4–6 m 外（1/14 约 4–5 m）；人小的远景横幅 3:2 更自然，
-   站姿全身反过来用 2:3（§二点六）。改画幅会改画宽占比与余量；跨图锁定固定画幅。
+5. **画幅**：人小的远景横幅 3:2 更自然，站姿全身反过来用 2:3（§二点六）。改画幅会改画宽占比与余量；跨图锁定固定画幅。
 6. **画风别抢**：水彩 / OVA 这类会把人画大；非用不可时先写一句
    `the wide frame stays wide: the figure remains small, and the empty platform keeps three quarters of the frame`，再写给画风。
 
 **空场要有走势。** 人小 + 一片空背景 = 空洞；远景的信息量在景层：屋顶的弧线、轨道的斜线、柱子的重复。
 负空间那张之所以成立，是因为空的三分之二里有拱顶网格，不是一块白。
 
-实测：只写 `wide shot / far away` 曾退回中景；只写头高数字也曾更近；画框容纳 + 三层景 + 脸降级能提高退远概率，但 2002 写全仍裁切，不能当保证。
-锁到 1/14 通常要付出脸变成浅色形状的代价——要可读的脸就退到 1/12，或分两步：
+实测：只写 `wide shot / far away` 曾退回中景；**只写头高百分比也曾更近**；裁切边界 + 三层景 + 脸降级能提高退远概率，但写全仍可能裁切，不能当保证。
+要可读的脸就不能把人压得太小——宁可给场景加重量把人挤小，也不要靠百分比硬压：
 先锁远景出图，再用局部 i2i / inpaint 细化脸；不要整图重绘。若原图是近景人像，扩图优先保留原图区域，只补新增环境，并单独验收脸与关键光影。
 
 跨图锁同一机位时：构图段**逐字复用**，只改主体与光；画幅固定；需要读数就写一条地平线

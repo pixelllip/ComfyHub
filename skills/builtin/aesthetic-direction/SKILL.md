@@ -1,8 +1,8 @@
 ---
 name: aesthetic-direction
-description: 决定一张二次元 / 2.5D 图"为什么好看"的构图与画风：先定一个记忆点，再用"机位（高度 + 距离 + 俯仰）、主体位置、主体大小、画框切点"四个数字加三层景与画幅引导构图，用"介质族 + 分部位画法"定画风，出图后按症状诊断该改哪一句。含 12 种构图、12 套画风配方，以及与 r2i-prompt 七段的接线表。
+description: 决定一张二次元 / 2.5D 图"为什么好看"的构图与画风：先定一个记忆点，再用"裁切边界 + 主体位置 + 三层景"加画幅引导构图（不写米数、不写头高百分比），用"介质族 + 分部位画法"定画风，出图后按症状诊断该改哪一句。含 12 种构图、12 套画风配方，以及与 r2i-prompt 七段的接线表。
 whenToUse: 用户要好看 / 有氛围 / 有构图 / 换画风 / 2.5D / 电影感的图，要用 workbench 或 ComfyUI 出图、写提示词，或图不好看要诊断改哪一句时，先加载这份。
-version: 8
+version: 9
 ---
 
 # 审美统筹：先定一个记忆点，再定几何，最后定介质
@@ -21,11 +21,11 @@ version: 8
 
 配方在 `references/`，正文只写判据：
 
-- `compositions-12.md`：12 种构图配方、四个数字的写法、三层景、常见翻车；
+- `compositions-12.md`：12 种构图配方、裁切边界的写法、三层景、常见翻车；
 - `style-families-12.md`：6 个介质族、12 套画风配方、2.5D 三段式、线与上色两条轨道；
 - `light-and-color.md`：色板 / 光 / 明度 / 边缘四条条款的效力排序；
 - `evaluation-symptom.md`：四眼 + 放大保真、五轴评分、症状 → 改哪一句；
-- `r2i-handoff.md`：与 `r2i-prompt` 七段的接线、决策单、头高 × 画幅的换算。
+- `r2i-handoff.md`：与 `r2i-prompt` 七段的接线、决策单、三层景与画幅的分工。
 
 实测记录与逐张判定不在 skill 里，见仓库 `docs/archive/aesthetic-direction/`。
 
@@ -39,21 +39,22 @@ version: 8
 
 > 反例：一张"什么都有"的图，脸清楚、背景清楚、道具清楚、颜色均匀，结果什么都不记得。这不是画风问题，是没定记忆点。
 
-## 2. 定构图：一种构图 + 四个数字 + 三层景
+## 2. 定构图：一种构图 + 裁切边界 + 三层景
 
 从 `references/compositions-12.md` 的 12 种里只选一种，不叠两种（"对称又三分"会让模型取平均，得到正面半身）。
 
-四个数字，每次都要写：
+控景别靠**裁切边界**，只有这一样真执行：
 
 ```text
-camera at 1.5 m, four metres away, level          ← 机位高度 + 距离 + 俯仰
-she stands on the right third                      ← 主体位置
-head one eighth of the frame height                ← 主体多大（档位，不是像素）
-the frame is cut across both thighs                ← 画框切点
+full-body shot, head to toe, both feet fully visible, the entire figure contained within the frame
+three-quarter body shot, framed from the top of her head to mid-thigh
+medium shot, framed from the waist up, both shoulders fully visible
+close-up portrait, head and shoulders
 ```
 
-- 机位那一组**必须带距离**：只写高度与俯仰时，头高只是档位，裁切只能靠猜。距离是唯一的光学把手：头高 1/8 约 3.5–4.5 m，1/10 约 6–8 m，1/14 约 10–12 m。
-- 画框切点写"切在哪"，不写"半身""胸像"。
+- **写边界，不写百分比，也不写米数。** `her head one eighth of the frame height`、`figure occupies 80% of the frame height`、`four metres away`、`at 1.15 m` 这四类写法实测都不动裁切；只写头高百分比的那一版，比什么都不写还近。位置 / 构图原型 / 三层景照写，它们管的是构图而不是机位。
+- 「半身」「胸像」这类景别词只作引导，**必须配边界句**：`full-body shot` 单独写过，仍然出半身。
+- 想要人物小，靠的是**给场景重量**（三层景写厚、物件占进画面），不是给数字。
 - **镜头 mm 与光圈 f/x 不写进提示词**：同 seed 实测把 `85 mm at f/1.8` 换成 `24 mm at f/8`，人物占画高、透视、背景糊化程度全部不变。要浅景深就写画面结果（`the background melted into one pale grey tone`），要广角就写空间结果。
 
 三层景，每层至少一件，写方位与前后关系：
@@ -66,11 +67,11 @@ the frame is cut across both thighs                ← 画框切点
 
 判据：**删掉任何一层，画面应该变空、机位应该变近。** 没这个反应，说明写的是形容词，不是景。
 
-**构图先于内容。** 先列必须入画的条目（身份、动作、景层物），再定景别；装不下就补景层物或加宽画幅，不先裁人。
+**构图先于内容。** 先列必须入画的条目（身份、动作、景层物），再定边界；装不下就补景层物或加宽画幅，不先裁人。
 
 ## 2.5 构图锁定的三层策略
 
-1. **提示词层**：四个数字 + 三层景 + 画幅，能把构图引导到"低机位 / 对称 / 负空间"这个原型层级。所有图都写。
+1. **提示词层**：裁切边界 + 三层景 + 画幅，能把构图引导到"低机位 / 对称 / 负空间"这个原型层级。所有图都写。
 2. **负面提示词层**：排除明显错误，不是精确坐标。`no extra people, no cropped feet, no cropped head, no text, no watermark`。远景加 `no close-up, no portrait framing, no large figure`。
 3. **工作流层**：要像素级可复现就走这里。锁定姿态用 ControlNet + OpenPose（`strength 0.8–1.0`）；锁线稿用 Canny / LineArt（`0.6–0.9`）；锁空间用 Depth（`0.7–1.0`）；锁画风用 IPAdapter（`0.5–0.8`）；锁脸用 IPAdapter FaceID 配合 InstantID / PuLID。
 
@@ -105,7 +106,7 @@ the frame is cut across both thighs                ← 画框切点
 **第二层：扩图工序提示**
 
 4. 只点名原图里有的东西，道具按件数配额：新增道具上限两件，每件要能回答"它帮画面做哪一件事"。
-5. 取景数字写粗不写细，人物位置写偏置；正中容易触发正面标准像。
+5. 人物位置写偏置；正中容易触发正面标准像。景别写裁切边界，不写百分比与米数。
 6. **扩图工序下**人物段不低于一半（原图的人物必须写全），总词数不要堆；从零写一张图时不适用，按 `r2i-prompt` 的 DETAIL BUDGET 走：人物段不超过场景段，减下来的词补进场景段的四件事。
 
 **第三层：只记账（单次观察）**
@@ -114,7 +115,7 @@ the frame is cut across both thighs                ← 画框切点
 8. 机位与人物大小要匹配：写平视又要求全身入画时，模型可能缩短身体来同时满足两者。
 9. 硬字会把对应区域拉回硬边：高光、边缘、小结构先试软描述。
 
-**扩图自检**：脸发姿势服装鞋是否都写了、有没有保留契约；每个材质类是否有机制句、收尾是否重申了介质；道具与服装件是否都来自原图、新增道具是否 ≤ 2 件；人物位置是否偏置、数字是否粗粒度；姿态类别是否与原图一致；机位词与人物大小是否互相匹配。
+**扩图自检**：脸发姿势服装鞋是否都写了、有没有保留契约；每个材质类是否有机制句、收尾是否重申了介质；道具与服装件是否都来自原图、新增道具是否 ≤ 2 件；人物位置是否偏置、景别是否写成了裁切边界；姿态类别与原图一致。
 
 ## 3. 定画风：一个介质族 + 五层 + （2.5D 的三段式）
 
@@ -156,7 +157,7 @@ fill: two-tone soft airbrush, shadows tinted violet and lifted off black,
 ```text
 [1 线：介质 + 轮廓的宽度 / 工具 / 断连]
 [2 上色：填充方式 + 明暗档数 + 色板 + 暗部色相]
-[3 构图：四个数字 + 主体位置 + 三层景]
+[3 构图：裁切边界 + 主体位置 + 三层景]
 [4 主体：身份 / 服装 / 动作 / 朝向]
 [5 光：主光源 + 穿透 / 遮挡 + 落点 + 亮斑形状 + 环境补色]
 [6 收尾：焦点 / 边缘分级 / 颗粒 / 完成度]
@@ -169,22 +170,21 @@ fill: two-tone soft airbrush, shadows tinted violet and lifted off black,
 ```text
 A watercolour illustration on cold-press paper: pencil underdrawing with a soft, broken contour.
 Inside the shapes, transparent washes with pooled edges and granulation; a palette of indigo, ochre and warm grey; shadows kept warm and lifted off black.
-The camera stands at eye level, 1.55 m, four metres away; she is on the right third, head one eighth of the frame height, the platform edge on the lower third; an out-of-focus iron column fills the near left fifth, a bench sits behind her left shoulder, the glass roof runs overhead.
+The camera stands at eye level; a full-body shot, head to toe, both feet fully visible, the entire figure contained within the frame; she is on the right third, the platform edge on the lower third; an out-of-focus iron column fills the near left fifth, a bench sits behind her left shoulder, the glass roof runs overhead.
 She stands with her weight on her back foot, one hand on a leather satchel, looking away into the open side; long black hair, a slate-grey sweater, a charcoal pleated skirt.
 Cool daylight from the glass roof, one soft shadow to her left, the far platform fading into pale haze.
 Focus on her eyes, edges softening outward, faint paper grain.
 ```
 
-**交给 `r2i-prompt` 时不要照抄这几段。** 先压成一张决策单（记忆点 / 画幅 / 构图 / 头高 / 线填 / 光），再按 `references/r2i-handoff.md` 落槽。三条硬规则：slot 1 只放介质与线填契约（40–70 词），分部位的线色进 slot 4–6；头高按 `头高 × 头身数 ÷ (3 × 画幅宽高比)` 与画幅一起核对人占画宽；两套"四个数字"不是一套（aesthetic 的是机位 + 位置 + 切点 + 景深结果句，r2i 的是位置 / 头高 / 肩宽 / 缺口）。
+**交给 `r2i-prompt` 时不要照抄这几段。** 先压成一张决策单（记忆点 / 画幅 / 构图 / 裁切边界 / 线填 / 光），再按 `references/r2i-handoff.md` 落槽。三条硬规则：slot 1 只放介质与线填契约（40–70 词），分部位的线色进 slot 4–6；景别只写裁切边界，不写米数与头高百分比；两套"构图数"不是一套（aesthetic 的是机位高度 + 俯仰 + 位置 + 切点 + 景深结果句，r2i 的是位置 / 裁切边界 / 头身数 / 缺口）。
 
 ## 5. 出图前自检（逐条过）
 
 - [ ] 记忆点只有一个，并由一处主对比承担？放大后仍有身份、材质或光影细节可读？
 - [ ] 背景丰富度服务画面目标，而不是机械地与人物复杂度成反比？有没有真正形成第二焦点的大对比块？
 - [ ] 背景是否按前、中、后三层组织，且有明确遮挡关系？丰富区域是否仍共享同一光路与色板？
-- [ ] 四个数字齐了？机位那一组带了距离吗？画框切点写的是"切在哪"，不是"半身"？
-- [ ] 数字自洽（头高 × 头身数 = 占画高；头高档配的距离是否对档）？全文没有 mm / f 值？要精确构图时是否改用工作流侧？
-- [ ] 画幅、姿态、距离是一组自洽的数？全身时容纳句 + 三层景写全了吗？眼线在 10–15%，没有写成上三分之一？
+- [ ] 景别写成了裁切边界（`head to toe` / `framed from the waist up` / `head and shoulders`）？全文没有米数、没有头高与肩宽百分比？
+- [ ] 画幅、姿态、人物大小是一组自洽的描述？全身时容纳句 + 三层景写全了吗？眼线在 10–15%，没有写成上三分之一？
 - [ ] 三层景各至少一件？前景没有挡脸、没有挡主体轮廓？
 - [ ] 画风以介质词开头？脸、头发、衣物、其他物体各有一句？线与上色各写了一句？
 - [ ] 只借线稿的 LoRA 是否把上色段写全？写了两色或三色色板时，点名了保留固有色的部位？
@@ -215,7 +215,7 @@ Focus on her eyes, edges softening outward, faint paper grain.
 | 任务 | 构图 | 画风 | 关键句 |
 | --- | --- | --- | --- |
 | 氛围大片 | 8 负空间 | 3 高调空气刷 | 主体小在角落 + 大面积空场 + 一个朱红强调 |
-| 角色海报 | 3 低机位 | 4 物理 2.5D + 比例锁（或换 3D 工作流） | 机位 0.7 m + 边缘光 + 3D 身体 / 2D 脸 |
+| 角色海报 | 3 低机位 | 4 物理 2.5D + 比例锁（或换 3D 工作流） | `from below, tilted slightly up` + 边缘光 + 3D 身体 / 2D 脸 |
 | 私密特写 | 12 极近特写 | 5 水彩或 2 现代赛璐璐 | 切在眉与下巴 + 只给一个器官焦点 + 边缘向外变软 |
 | 借线换色 | 按内容选 | 线：粗墨 / 铅笔；色：双色或水彩洗 | 线一句、色一句分开写；LoRA 只当线稿，上色段写全 |
 | 动态抓拍 | 6 前景遮挡 / 9 对角线 | 1 九十年代赛璐璐 | 前景虚化占一侧 + 荷兰角 10° + 单档硬阴影 |
@@ -226,11 +226,11 @@ Focus on her eyes, edges softening outward, faint paper grain.
 
 ## 9. 八条最硬的结论
 
-1. **构图能被引导到原型，锁不住坐标。** 机位、位置、切点、景层物写清，大多数能出那个构图原型；精确取景不在提示词范围内。
+1. **构图能被引导到原型，锁不住坐标。** 裁切边界、位置、景层物写清，大多数能出那个构图原型；精确取景不在提示词范围内。
 2. **换的是介质，不是形容词。** 线材、填充画法、色板任一换掉，一眼就是另一套画面；airbrushed / soft 只是把赛璐璐调柔。
 3. **近景保脸靠显式细节，不靠背景让路。** 五官、局部受光、发丝与服装材质要分别写；逆光剪影才主动把脸降级，非赛璐璐介质要补五官句。
 4. **线与上色可以分开定，LoRA 不必整套接受。** 同一个 LoRA 下只换线、只换上色都成立。
-5. **画幅定预算，容纳句只帮助引导裁切。** 高瘦姿态在竖幅里占画宽更大；横幅里同一具身体占画宽小、余量小、更容易裁。镜头 mm 与光圈 f/x 无效，不写。
-6. **数字只做自洽检查，不当锁。**
+5. **画幅定预算，容纳句只帮助引导裁切。** 高瘦姿态在竖幅里占画宽更大；横幅里同一具身体占画宽小、余量小、更容易裁。镜头 mm、光圈 f/x、拍摄距离的米数全部无效，不写。
+6. **数字只有头身数有用，百分比与米数不用。** 头高 / 肩宽百分比、`4 m away`、`at 1.15 m` 都不动裁切；头身数（`seven and a half heads tall`）管的是身体比例，防止身体被拉长去凑画框。
 7. **焦点不等于低信息量。** 丰富背景可以成立；用局部对比、面积、遮挡和光路组织注意力。
 8. **扩图写完整的图，不写"新增区"，介质靠每段挂机制词。** 纯提示词就能扩图，不需要蒙版。跨图成立的三条：人物写全、不写保留契约、每个材质类第一次出现处挂一句机制并在收尾重申。
