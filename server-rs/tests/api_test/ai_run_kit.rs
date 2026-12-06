@@ -66,7 +66,11 @@ async fn run_kit_ships_every_rule_the_phone_needs() {
     //   记号表；目录行同步改 → bump。
     // v87（2026-11-22）：`r2i-prompt` 定版 v13 —— 七段固定骨架、三档分数取景、姿势四要素、
     //   示例产物优先；目录行同步改 → bump。
-    assert_eq!(body["promptVersion"], "v87");
+    // v88（2026-11-28）：长期记忆加证据等级（`remember` 多 `kind` / `evidence` / `supersedes`），
+    //   第 11 条与记忆段的等级说明逐字下发 → bump。
+    // v89（2026-12-05）：第 25 条新增 ⑦ 选项配图只认 `attachmentId`（外链图床实测 403，
+    //   界面上就是破图），规则逐字下发 → bump。
+    assert_eq!(body["promptVersion"], "v89");
     assert_eq!(body["nsfwEnabled"], false, "夹具里没开 NSFW");
     assert_eq!(body["inlineBudget"]["perImageBytes"], 8388608, "单图 8MB");
     assert_eq!(body["inlineBudget"]["totalBytes"], 20971520, "合计 20MB");

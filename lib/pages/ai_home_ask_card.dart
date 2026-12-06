@@ -65,6 +65,11 @@ class _AskCardState extends State<_AskCard> {
   /// 已手动折起 —— 已回答时**不再**自动展开。
   bool _collapsedByUser = false;
 
+  /// 取不到的选项图地址（外链挂了、附件没了）。
+  ///
+  /// 记在卡上而不是行上：这张卡里两题可能贴同一张图，滚动重建时也不该再拉一次。
+  final Set<String> _deadOptionImages = {};
+
   /// 这一帧该展开吗。
   ///
   /// 折叠是**默认**（气泡中的卡与被接管的输入区会把整组选项
@@ -80,6 +85,64 @@ class _AskCardState extends State<_AskCard> {
     _expandedByUser = next;
     _collapsedByUser = !next;
   });
+
+  /// 每题一段"记录"：题号（多题时）+ 问题 + 答过的答案。
+  ///
+  /// 只在这一段真的该画的时候调用（已回答 + 收起时整块不画，见 [build]）。
+  /// 裁图只在**展开**时贴：一卡 5 题时各贴一张图会把气泡撑成一整屏；
+  /// 等待回答时看底部当前题的图即可，答完之后展开再连着答案一起看。
+  List<Widget> _questionRecords(ThemeData theme, {required bool paged}) {
+    final out = <Widget>[];
+    for (var i = 0; i < widget.questions.length; i++) {
+      if (i > 0) out.add(const SizedBox(height: 6));
+      if (paged) {
+        out.add(
+          Text(
+            '第 ${i + 1} 题',
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: theme.colorScheme.outline,
+            ),
+          ),
+        );
+        out.add(const SizedBox(height: 2));
+      }
+      final q = widget.questions[i];
+      out.add(
+        _AskQuestionHead(
+          question: q.question,
+          imageUrl: _expanded && q.imageUrl != null
+              ? absoluteBackendUrl(widget.apiBase, q.imageUrl!)
+              : null,
+          imageKey: Key('ask-question-image-$i'),
+        ),
+      );
+      if (q.answered) {
+        out.add(const SizedBox(height: 2));
+        out.add(
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                Icons.subdirectory_arrow_right,
+                size: 15,
+                color: theme.colorScheme.outline,
+              ),
+              const SizedBox(width: 4),
+              Expanded(
+                child: Text(
+                  (q.answer ?? '').isEmpty ? '（已跳过，没有回答）' : q.answer!,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.outline,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      }
+    }
+    return out;
+  }
 
   Future<void> _send({int? optionIndex, String? text}) async {
     if (_busy) return;
@@ -109,6 +172,8 @@ class _AskCardState extends State<_AskCard> {
         : theme.colorScheme.tertiary;
     // 一卡多题：气泡里这张卡只当**记录**（题目 + 答案），作答入口是底部那块。
     final paged = widget.questions.length > 1;
+    // 已回答 + 收起 = 只剩标题行（见下面那段注释）。
+    final showBody = !answered || _expanded;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 6),
@@ -177,61 +242,18 @@ class _AskCardState extends State<_AskCard> {
               ],
             ),
           ),
-          const SizedBox(height: 6),
           // 折叠态 = 图二那种"一条记录"：头部 + 问题（+ 答案）就够，
           // **不再把选项画一遍** —— 提问期间能点的那份在底部被接管的输入区里。
           // 一卡多题时**逐题**列出来（题号 + 文字，答过的把答案跟在后面）：
           // 折起后也不能让某一题消失，否则无法知道模型问了 N 件事。
-          for (var i = 0; i < widget.questions.length; i++) ...[
-            if (i > 0) const SizedBox(height: 6),
-            if (paged) ...[
-              Text(
-                '第 ${i + 1} 题',
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: theme.colorScheme.outline,
-                ),
-              ),
-              const SizedBox(height: 2),
-            ],
-            // 裁图只在**展开**时画：一卡 5 题时各贴一张图会把气泡撑成一整屏
-            // 。等待回答时查看底部当前题的图即可；
-            // 答完之后卡片默认展开，历史里再连着答案一起看。
-            _AskQuestionHead(
-              question: widget.questions[i].question,
-              imageUrl: _expanded && widget.questions[i].imageUrl != null
-                  ? absoluteBackendUrl(
-                      widget.apiBase,
-                      widget.questions[i].imageUrl!,
-                    )
-                  : null,
-              imageKey: Key('ask-question-image-$i'),
-            ),
-            if (widget.questions[i].answered) ...[
-              const SizedBox(height: 2),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(
-                    Icons.subdirectory_arrow_right,
-                    size: 15,
-                    color: theme.colorScheme.outline,
-                  ),
-                  const SizedBox(width: 4),
-                  Expanded(
-                    child: Text(
-                      (widget.questions[i].answer ?? '').isEmpty
-                          ? '（已跳过，没有回答）'
-                          : widget.questions[i].answer!,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.outline,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ],
-          if (_expanded && paged) ...[
+          //
+          // ⚠ 已回答 + 收起 = **只留标题行**（2026-12-06 用户："折叠了跟没折叠一样"）：
+          // 以前收起后照样把这一段整段摊着，而多题卡的展开态只多出一行"去下面答题卡"
+          // 的提示（答完之后那句话已经不成立了）—— 点箭头看起来毫无变化。现在与结尾
+          // 提问那张记录卡同一套：收起只剩标题 +「已回答」，展开才看问题与答案。
+          if (showBody) const SizedBox(height: 6),
+          if (showBody) ..._questionRecords(theme, paged: paged),
+          if (_expanded && paged && !answered) ...[
             const SizedBox(height: 6),
             // 多题卡不在气泡里再画一遍选项：作答入口只有底部那一块（一张卡分页），
             // 两处都放会导致点击位置不明确。
@@ -249,11 +271,14 @@ class _AskCardState extends State<_AskCard> {
               _AskOptionRow(
                 index: i,
                 label: q.options[i],
-                imageUrl: q.optionImageAt(i) == null
+                imageUrl: _deadOptionImages.contains(q.optionImageAt(i))
                     ? null
-                    : absoluteBackendUrl(widget.apiBase, q.optionImageAt(i)!),
+                    : q.optionImageAt(i),
                 selected: q.optionIndex == i,
                 enabled: !_busy && !answered,
+                apiBase: widget.apiBase,
+                onImageFailed: (url) =>
+                    setState(() => _deadOptionImages.add(url)),
                 onTap: () => _send(optionIndex: i),
               ),
             ],
@@ -361,6 +386,9 @@ class _AskFollowUpCardState extends State<_AskFollowUpCard> {
   final Map<String, Set<int>> _multi = {};
   final Map<String, TextEditingController> _texts = {};
   final TextEditingController _supplement = TextEditingController();
+
+  /// 取不到的选项图地址：本卡里不再画它们（等同没有图）。
+  final Set<String> _deadOptionImages = {};
 
   @override
   void initState() {
@@ -565,12 +593,15 @@ class _AskFollowUpCardState extends State<_AskFollowUpCard> {
                                 key: Key('ask-follow-up-option-$i'),
                                 index: i,
                                 label: q.options[i],
-                                imageUrl: q.optionImageAt(i) == null
+                                imageUrl:
+                                    _deadOptionImages.contains(
+                                      q.optionImageAt(i),
+                                    )
                                     ? null
-                                    : absoluteBackendUrl(
-                                        widget.apiBase,
-                                        q.optionImageAt(i)!,
-                                      ),
+                                    : q.optionImageAt(i),
+                                apiBase: widget.apiBase,
+                                onImageFailed: (url) =>
+                                    setState(() => _deadOptionImages.add(url)),
                                 selected: q.multiSelect
                                     ? picked.contains(i)
                                     : single == i,
@@ -813,12 +844,15 @@ class _AskFollowUpCardState extends State<_AskFollowUpCard> {
                           key: Key('ask-follow-up-record-option-$i-$j'),
                           index: j,
                           label: widget.questions[i].options[j],
-                          imageUrl: widget.questions[i].optionImageAt(j) == null
+                          imageUrl:
+                              _deadOptionImages.contains(
+                                widget.questions[i].optionImageAt(j),
+                              )
                               ? null
-                              : absoluteBackendUrl(
-                                  widget.apiBase,
-                                  widget.questions[i].optionImageAt(j)!,
-                                ),
+                              : widget.questions[i].optionImageAt(j),
+                          apiBase: widget.apiBase,
+                          onImageFailed: (url) =>
+                              setState(() => _deadOptionImages.add(url)),
                           selected: _wasChosen(widget.questions[i], j),
                           enabled: true,
                           onTap: () {},
@@ -945,11 +979,24 @@ class _AskOptionRow extends StatelessWidget {
   final String? hint;
 
   /// 选项示意图（示例款式 / 从设定图裁的局部）；没有就是纯文字。
+  ///
+  /// 传的是**后端给的原样地址**（可能是 `/api/ai/attachments/…` 这样的相对路径），
+  /// 补 baseUrl 是 [_AskOptionThumb] 的事：这样失败时回调的地址与卡里存的地址
+  /// 是同一个字符串，可以直接拿来比对"这一项已经确认取不到了"。
   final String? imageUrl;
   final bool selected;
   final bool enabled;
   final Widget? trailing;
   final VoidCallback onTap;
+
+  /// 这张提问卡用来补齐相对地址的后端根地址。
+  final String apiBase;
+
+  /// 选项图取不到时，由提问卡自己记下这个地址。
+  ///
+  /// 不记的话每次重建（滚动、切页、父层刷新）都会重新拉一遍、再灰一下 ——
+  /// 外链挂了就是永远灰着的破图。记在卡上，这一轮里只灰一次。
+  final void Function(String url)? onImageFailed;
 
   const _AskOptionRow({
     super.key,
@@ -960,6 +1007,8 @@ class _AskOptionRow extends StatelessWidget {
     this.selected = false,
     this.enabled = true,
     this.trailing,
+    this.apiBase = '',
+    this.onImageFailed,
     required this.onTap,
   });
 
@@ -1017,6 +1066,8 @@ class _AskOptionRow extends StatelessWidget {
                         _AskOptionThumb(
                           key: Key('ask-option-image-$index'),
                           url: imageUrl!,
+                          apiBase: apiBase,
+                          onFailed: onImageFailed,
                         ),
                         const SizedBox(width: 8),
                       ],
@@ -1198,23 +1249,65 @@ class _AskQuestionImage extends StatelessWidget {
 /// 只有 56 见方，脸和款式细节都看不清，所以**点图看大图**（与题目配图同一条路）。
 /// 这一层自己吃掉点击：选项行那层收不到，**看大图不会被当成作答**。
 /// 右下角那个小放大镜就是"图能点"的唯一提示 —— 不加 Tooltip，悬浮提示会盖住图。
-class _AskOptionThumb extends StatelessWidget {
+///
+/// **图取不到就退回纯文字**（用户 2026-12-05 现场：AI 给选项贴了一张图床外链，
+/// 那个图床回 403，界面上只剩一个灰方块 + 放大镜 —— 用户不知道这一项是什么，
+/// 还会以为附件坏了）。取不到时这一项只剩文字与序号，和"没有图"的选项长得一样。
+class _AskOptionThumb extends StatefulWidget {
   final String url;
 
-  const _AskOptionThumb({super.key, required this.url});
+  /// 后端根地址：相对地址（附件）先补成绝对地址再请求。
+  final String apiBase;
+
+  /// 取图失败时通知提问卡（它记下来，重建时就不再画这一行了）。
+  final void Function(String url)? onFailed;
+
+  const _AskOptionThumb({
+    super.key,
+    required this.url,
+    this.apiBase = '',
+    this.onFailed,
+  });
+
+  @override
+  State<_AskOptionThumb> createState() => _AskOptionThumbState();
+}
+
+class _AskOptionThumbState extends State<_AskOptionThumb> {
+  /// 这张图已经确认取不到：本行不再画它（等同没有图）。
+  bool _failed = false;
+
+  String get _url => absoluteBackendUrl(widget.apiBase, widget.url);
+
+  @override
+  void didUpdateWidget(covariant _AskOptionThumb oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.url != widget.url || oldWidget.apiBase != widget.apiBase) {
+      _failed = false;
+    }
+  }
+
+  void _markFailed() {
+    if (_failed) return;
+    // 父层重建本行会直接去掉这张图；自己也要收起 —— 父层记下的是"这个地址"，
+    // 而同一张卡里别的题可能贴的是同一个地址，各自收起才不会留下一个空位。
+    setState(() => _failed = true);
+    widget.onFailed?.call(widget.url);
+  }
 
   @override
   Widget build(BuildContext context) {
+    if (_failed) return const SizedBox.shrink();
     final theme = Theme.of(context);
     return Material(
-      // 与题目配图同一档底色：破图 / 加载中都是 fill，不闪白
+      // 与题目配图同一档底色：加载中是 fill，不闪白
       color: AppSurfaces.fill(theme.colorScheme),
       borderRadius: BorderRadius.circular(6),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: () => showImagePreview(
           context,
-          url: url,
+          url: _url,
           headers: attachmentPreviewHeaders(),
         ),
         child: SizedBox(
@@ -1224,19 +1317,20 @@ class _AskOptionThumb extends StatelessWidget {
             fit: StackFit.expand,
             children: [
               Image.network(
-                url,
+                _url,
                 // 与题目配图同一条纪律：手机从局域网取桌面附件要带配对令牌
                 headers: attachmentPreviewHeaders(),
                 fit: BoxFit.cover,
                 cacheWidth: 168,
                 filterQuality: FilterQuality.low,
-                errorBuilder: (_, _, _) => Center(
-                  child: Icon(
-                    Icons.image_not_supported_outlined,
-                    size: 18,
-                    color: theme.colorScheme.outline,
-                  ),
-                ),
+                errorBuilder: (_, _, _) {
+                  // 加载失败要通知父层，不能在这一帧里直接 setState；
+                  // 记到下一帧，界面这次先留空，重建后整行退回纯文字。
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted) _markFailed();
+                  });
+                  return const SizedBox.shrink();
+                },
               ),
               Positioned(
                 right: 2,
@@ -1325,6 +1419,9 @@ class _AskComposerState extends State<_AskComposer> {
   /// 会读到**还没更新**的那份（刚跳过的那题还写着"没答"），于是"下一道没作答的题"
   /// 又算回它自己 —— 实测就是这个：跳完停在原页不动。所以自己记一份。
   final Set<String> _done = {};
+
+  /// 取不到的选项图地址：本卡里不再画它们（等同没有图）。
+  final Set<String> _deadOptionImages = {};
 
   @override
   void dispose() {
@@ -1625,12 +1722,13 @@ class _AskComposerState extends State<_AskComposer> {
                               key: Key('ask-composer-option-$i'),
                               index: i,
                               label: q.options[i],
-                              imageUrl: q.optionImageAt(i) == null
+                              imageUrl:
+                                  _deadOptionImages.contains(q.optionImageAt(i))
                                   ? null
-                                  : absoluteBackendUrl(
-                                      store.baseUrl,
-                                      q.optionImageAt(i)!,
-                                    ),
+                                  : q.optionImageAt(i),
+                              apiBase: store.baseUrl,
+                              onImageFailed: (url) =>
+                                  setState(() => _deadOptionImages.add(url)),
                               // 多选题画复选框（勾了哪几个），单选画单选高亮
                               selected: q.multiSelect
                                   ? picked.contains(i)

@@ -637,6 +637,43 @@ void main() {
     expect(store.pendingQuestion, isNull, reason: '整卡答完才收起；只答一题就收会让模型白等');
   });
 
+  // 2026-12-06 用户："折叠了跟没折叠一样"（截了一张已回答的多题卡）。
+  // 根因：收起态照样把每题的问题与答案整段摊着，而多题卡的展开态只多出一行
+  // "去下面答题卡"的提示（答完之后那句话已经不成立）—— 点箭头看起来毫无变化。
+  // 现在与结尾提问那张记录卡同一套：收起只剩标题 +「已回答」，展开才看问题与答案。
+  testWidgets('已回答的多题卡：收起只剩一行，展开才看问题与答案', (tester) async {
+    await _openAsk(
+      tester,
+      _Fake()..paged = true,
+      size: const Size(1400, 1400),
+      expectedQuestionId: _q3,
+    );
+
+    // 逐题答完（第 1 题选选项，第 2、3 题直接往下一题 = 跳过）
+    await tester.tap(find.byKey(const Key('ask-composer-option-1')));
+    await tester.pump();
+    for (var i = 0; i < 3; i++) {
+      await tester.tap(find.byKey(const Key('ask-answer-submit')));
+      await tester.pump();
+    }
+    await tester.pump(const Duration(milliseconds: 50));
+
+    // 答完默认展开：问题与答案都在
+    expect(find.text(_question), findsOneWidget, reason: '答完默认展开，历史里要看得见问了什么');
+    expect(find.text('已回答'), findsOneWidget);
+
+    // 收起：只剩标题行，问题整块消失
+    await tester.tap(find.text('已回答'));
+    await tester.pump();
+    expect(find.text(_question), findsNothing, reason: '收起后不该还摊着问题与答案');
+    expect(find.text('已回答'), findsOneWidget, reason: '收起后标题与徽标仍在');
+
+    // 再展开：问题回来
+    await tester.tap(find.text('已回答'));
+    await tester.pump();
+    expect(find.text(_question), findsOneWidget);
+  });
+
   testWidgets('上一题：翻回去还能改，答案跟着题走', (tester) async {
     await _openAsk(
       tester,
@@ -717,6 +754,43 @@ void main() {
       findsNothing,
       reason: '没有图的那一项保持纯文字',
     );
+  });
+
+  // 现象（用户 2026-12-05 截图）：第 1 个选项前面是一个灰方块 + 放大镜，
+  // 看不出这一项是什么，像是"附件坏了"。真因不是附件损坏：AI 给这一项贴了
+  // **外链**（`imageUrl` 指向图床），那个图床对不带浏览器挑战的请求回 403，
+  // 界面把这个地址当 `<img>` 拉，自然只剩破图。
+  //
+  // 现在只要图标取不到，这一项就**退回纯文字**：不留灰方块、不留放大镜 ——
+  // 有文字就能作答，比一个让人怀疑附件坏了的占位强。
+  testWidgets('选项图取不到：退回纯文字，不留破图占位', (tester) async {
+    await _openAsk(
+      tester,
+      _Fake()..withImages = true,
+      size: const Size(1400, 1200),
+    );
+
+    // 测试环境里网络图一定取不到（`flutter_test` 的 HttpClient 一律回 400）。
+    // 给足两帧：第一帧失败落到 errorBuilder，第二帧父层把这一项换成纯文字。
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(
+      find.byKey(const Key('ask-option-image-0')),
+      findsNothing,
+      reason: '取不到的图不该继续占一个 56 见方的灰方块',
+    );
+    expect(
+      find.byIcon(Icons.image_not_supported_outlined),
+      findsNothing,
+      reason: '破图图标会让用户以为附件坏了',
+    );
+    expect(
+      find.text(_options[0]),
+      findsOneWidget,
+      reason: '文字与序号照旧，作答不受影响',
+    );
+    expect(find.byKey(const Key('ask-answer-field')), findsOneWidget);
   });
 
   // 现象（用户 2026-11-19）：选项参考图只有 56 见方，看不清；想凑近看却只能点行 = 作答。
