@@ -37,7 +37,8 @@
   `prompt-engine`（**提示词写作的唯一入口**，2026-12-05 由 `r2i-prompt` / `aesthetic-direction` /
     `card-writer` 合并而来）：七段固定骨架 + 写作判据留在 SKILL.md，配方与细则按需读它的
     `references/`——`framing.md`（景别只写裁切边界，**米数与头高百分比实测无效、一律不写**）、
-    `traps.md`（实测措辞禁令 + 颜文字记号表）、`identity.md`（角色卡 / 画风卡）、
+    `traps.md`（实测措辞禁令 + 颜文字记号表）、`identity.md`（角色卡 / 画风卡，含画风卡纠错）、
+    `from-example.md`（画风卡有示例时以示例的提示词为底稿改，卡只当验收清单）、
     `styles.md`（介质族与 12 套画风）、`compositions.md`（12 种构图）、`outpaint.md`（扩图）、
     `workbench.md`（工作台槽位与负面块）。`framing.md` 与 `traps.md` 每次动笔前都要读；
   `r2i-prompt` / `aesthetic-direction` / `card-writer` 三份**保留名字但内容已转发**，
