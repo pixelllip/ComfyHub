@@ -1331,6 +1331,13 @@ struct CallOutcome {
     /// 这个工具成功后**这一轮就结束**（不再向上游要下一轮）。只有 `ask_follow_up` 会置它：
     /// 问题必须落在回复的最后，模型不能在这之后再写正文。
     ends_turn: bool,
+    /// 正文整份喂回模型（不走 32k 截断）—— 只有 `load_skill` 会置它，
+    /// 见 [`crate::tools::tools::ToolOutcome::keep_whole`]。
+    ///
+    /// ⚠ 生产路径上**只在构造 `CallOutcome` 时读一次**（截断就在那一行做完），
+    /// 之后它只剩"记录这次用的是哪条口径"的作用；用例还要用它断言口径没接反。
+    #[allow(dead_code)]
+    keep_whole: bool,
 }
 
 impl CallOutcome {
@@ -1348,6 +1355,7 @@ impl CallOutcome {
             // 失败**从不**走缓存（`tool_cache` 纪律 6），所以这里恒为 false
             cached: false,
             ends_turn: false,
+            keep_whole: false,
         }
     }
 }
@@ -1657,6 +1665,7 @@ async fn handle_call(
                 elapsed_ms: started.elapsed().as_millis() as i64,
                 cached: true,
                 ends_turn: false,
+                keep_whole: false,
             }
         }
         None => {
@@ -1673,7 +1682,10 @@ async fn handle_call(
             let elapsed_ms = started.elapsed().as_millis() as i64;
             match result {
                 Ok(out) => {
-                    let (content, truncated) = crate::tools::tools::truncate_result(&out.content);
+                    // 上限按工具挑：`load_skill` 整份回给模型（见 `ToolOutcome::keep_whole`），
+                    // 其余工具照旧 32k。两条路共用同一份截断实现与同一句说明。
+                    let (content, truncated) =
+                        crate::tools::tools::truncate_for_tool(&out.content, out.keep_whole);
                     // 结构化结果：工具给了就用它，否则"截断过"这件事本身也要让界面知道
                     let mut meta = out.payload.clone();
                     if truncated {
@@ -1698,6 +1710,7 @@ async fn handle_call(
                         elapsed_ms,
                         cached: false,
                         ends_turn: out.ends_turn,
+                        keep_whole: out.keep_whole,
                     }
                 }
                 Err(failure) => {
@@ -2021,8 +2034,17 @@ impl Sink {
             // `load_skill` 的**快照卡**（描述 / 版本 / 字数 / 附带文件 / 正文开头）：
             // 只活在实时事件里的话，重开 App 之后那张卡就退化成一句被 `<skill_content>`
             // 包裹的预览 —— 事后看不出当时加载的是哪一份、哪一版。
+            //
+            // ⚠ 落库时去掉 `body`（正文全文）：这一块的 `text` 本来就是同一份正文，
+            //    留着等于同一行里存两遍。界面读历史时从 `text` 取全文即可
+            //    （`tool_result.text` 就是完整输出）；只有**流式那一刻**消息块还没落库，
+            //    界面手上只有事件，所以全文必须随事件走（见 `SkillBody::snapshot_card`）。
             if let Some(snapshot) = outcome.result.get("skillSnapshot") {
-                map.insert("skillSnapshot".into(), snapshot.clone());
+                let mut snapshot = snapshot.clone();
+                if let Some(obj) = snapshot.as_object_mut() {
+                    obj.remove("body");
+                }
+                map.insert("skillSnapshot".into(), snapshot);
             }
         }
         self.parts.push((

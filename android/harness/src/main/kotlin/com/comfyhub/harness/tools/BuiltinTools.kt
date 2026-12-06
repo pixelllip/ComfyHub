@@ -45,10 +45,31 @@ import java.util.Locale
 object ToolResults {
     const val MAX_RESULT_CHARS = 32_000
 
+    /**
+     * "整份回给模型"的工具（目前只有 `load_skill`）仍然要遵守的保险丝
+     * （与桌面 `MAX_UNTRUNCATED_RESULT_CHARS` 同值）。
+     *
+     * 为什么 Skill 正文不截断（2026-12-05 用户报）：正文是**用户授权执行的规则**，
+     * 按 32k 切断等于让模型拿半套规则干活，而且它取不回下半份
+     * （同一轮里再调只会得到"已经加载过了"）。现场是 `r2i-prompt` 46715 字符
+     * 只进了 32000，结尾那几条收尾纪律全丢。
+     */
+    const val MAX_WHOLE_CHARS = 200_000
+
     /** 超长一律截断，并**如实说明截断了**（不许假装完整）。 */
-    fun truncate(text: String): String =
-        if (text.length <= MAX_RESULT_CHARS) text
-        else text.take(MAX_RESULT_CHARS) + "\n…（结果过长已截断，共 ${text.length} 字符）"
+    fun truncate(text: String): String = truncateAt(text, MAX_RESULT_CHARS)
+
+    /**
+     * Skill 正文专用：整份返回。
+     *
+     * ⚠ 不截断**不等于不设上限**：越过 [MAX_WHOLE_CHARS] 仍然截断并如实说明，
+     * 那条保险丝是给"手改 / 外部注入的超大文件"兜底的，不是日常额度。
+     */
+    fun whole(text: String): String = truncateAt(text, MAX_WHOLE_CHARS)
+
+    private fun truncateAt(text: String, max: Int): String =
+        if (text.length <= max) text
+        else text.take(max) + "\n…（结果过长已截断，共 ${text.length} 字符）"
 
     /**
      * 不可信数据的出处标记（红线 **R7**）。
@@ -490,11 +511,13 @@ class LoadSkillTool : MobileTool {
                 return ToolOutcome.failure("SKILL_INVALID", "skill ${summary.name} 的 frontmatter 非法：$it")
             }
             val body = summary.file.readText(Charsets.UTF_8)
-            return ToolOutcome.success(ToolResults.truncate(body))
+            // 附件清单拼在正文后（与桌面 `attachment_catalog` 同一口径，2026-12-05）：
+            // 正文里写着"配方在 references/"，而模型只收到正文，看不到目录 → 附件等于不存在。
+            return ToolOutcome.success(ToolResults.whole(body + attachmentCatalog(summary.file)))
         }
         val remote = runCatching { ctx.remoteSkills?.body(wanted) }.getOrNull()
         return when (remote) {
-            is RemoteSkillBody.Found -> ToolOutcome.success(ToolResults.truncate(remote.body))
+            is RemoteSkillBody.Found -> ToolOutcome.success(ToolResults.whole(remote.body))
             RemoteSkillBody.Missing -> ToolOutcome.failure(
                 "SKILL_NOT_FOUND",
                 "本机与桌面都没有名为 $wanted 的 skill（可用 list_skills 看看）",
@@ -515,6 +538,83 @@ class LoadSkillTool : MobileTool {
 // ---------------------------------------------------------------------------
 //  ask_user_question（提问闸门）
 // ---------------------------------------------------------------------------
+
+/**
+ * 附件清单：拼在 `load_skill` 正文后面，告诉模型"这个 skill 还有哪些附带文件、各管什么"。
+ *
+ * 与桌面 `tools.rs` 的 `attachment_catalog` **同一口径**：桌面改了这里也要改，
+ * 否则"桌面上读得到附件、手机上读不到"，同一份 skill 在两个端表现不一致。
+ *
+ * **只列不载**：清单不算正文，真读仍要调 `read_skill_file` ——
+ * 预加载会把几十万字一次灌进上下文，正是这条清单要避免的事。
+ *
+ * ⚠ **只对目录版（`<name>/SKILL.md`）生效**。平铺的 `<name>.md` 没有 bundle，
+ * 它的父目录是整个投放口 —— 对着它扫会把**所有别的 skill** 当成附件列出来
+ * （2026-12-05 实测：平铺 skill 的清单里混进了别人的长正文）。
+ */
+internal fun attachmentCatalog(skillFile: File): String {
+    // 目录版：文件名必须是 SKILL.md；平铺版没有 bundle，直接返回空。
+    if (!skillFile.name.equals("SKILL.md", ignoreCase = true)) return ""
+    val root = skillFile.parentFile ?: return ""
+    val files = root.walkTopDown()
+        .maxDepth(4)
+        .filter { it.isFile && it.name != "SKILL.md" }
+        .sortedBy { it.relativeTo(root).path.replace('\\', '/') }
+        .take(200)
+        .map { it.relativeTo(root).path.replace('\\', '/') to it.length() }
+        .toList()
+    if (files.isEmpty()) return ""
+    return buildString {
+        append("\n---\n\n")
+        append("这个 skill 还带有附带文件。正文里提到 `references/` 之类的位置时，")
+        append("用 `read_skill_file`（参数 `name` + `path`）去读；这里只是目录，**没有把内容装进来**。\n\n")
+        for ((path, size) in files) {
+            append("- `").append(path).append("` — ").append(size).append(" 字节")
+            val gist = fileGist(root.resolve(path))
+            if (gist.isNotEmpty()) append(" — ").append(gist)
+            append('\n')
+        }
+        append("\n按正文里的时机读，不要一次全读完；读之前先确认这份文件的用途与当前任务对得上。\n")
+    }
+}
+
+/**
+ * 从附带文件取一句用途：frontmatter 的 `description`，否则首个 `# 标题`，否则空串。
+ *
+ * 只读文件头部——附录动辄几万字，为了取一句标题整份读进来不值得。
+ */
+internal fun fileGist(file: File): String {
+    val head = runCatching {
+        file.bufferedReader(Charsets.UTF_8).use { reader ->
+            val buf = CharArray(4096)
+            val n = reader.read(buf)
+            if (n <= 0) "" else String(buf, 0, n)
+        }
+    }.getOrNull() ?: return ""
+    var inFrontMatter = false
+    head.lineSequence().forEachIndexed { index, raw ->
+        val line = raw.trim()
+        if (index == 0 && line == "---") {
+            inFrontMatter = true
+            return@forEachIndexed
+        }
+        if (inFrontMatter) {
+            if (line == "---") {
+                inFrontMatter = false
+                return@forEachIndexed
+            }
+            if (line.startsWith("description:")) {
+                val gist = line.removePrefix("description:").replace(Regex("\\s+"), " ").trim()
+                if (gist.isNotEmpty()) return gist.take(60)
+            }
+            return@forEachIndexed
+        }
+        if (line.startsWith("# ")) {
+            return line.removePrefix("# ").replace(Regex("\\s+"), " ").trim().take(60)
+        }
+    }
+    return ""
+}
 
 /**
  * `ask_user_question`：向用户提问并**等回答**（Run 不结束）。

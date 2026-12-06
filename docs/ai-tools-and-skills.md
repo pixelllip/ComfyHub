@@ -657,20 +657,60 @@ disable-model-invocation: false
   `PROMPT_VERSION` 因此 v86 → v87（同批还改了 `aesthetic-direction` v6、`style-reverse` v10 的目录行）。
 - `load_skill` 的结构化结果带 `dir` 与 `files`（相对路径 + 字节数）；需要读 Skill 自带的
   `references/` 时用 `read_skill_file`，路径被限制在这个 Skill 自己的目录内。
+- **`load_skill` 的正文整份回给模型，不受 32k 截断**（2026-12-05，用户："AI 需要使用完整
+  skill，不应该截断"）：`ToolOutcome::whole()` 让执行器换一份上限（`MAX_UNTRUNCATED_RESULT_CHARS`
+  = 20 万字符的保险丝），手机侧是 `ToolResults.whole`。在此之前 `r2i-prompt`（46715 字符）只进去
+  前 32000，结尾的收尾纪律和"别做"清单全丢，而且同一轮里再调只会拿到 `SKILL_ALREADY_LOADED`，
+  模型没有任何补救手段。补齐正文只给 Skill 这一条路开；MCP、`web_fetch`、资料库查询照旧截断。
+  机制与代价写在 [`ai-tools-wiring.md`](ai-tools-wiring.md) §1。
 - **`load_skill` 的卡片是「skill 快照卡」**（2026-12-01）：结构化结果多一个 `skillSnapshot`
   （`name` / `description` / `whenToUse` / `version` / `source` / `digest` / `dir` / `chars` /
-  `files` / `excerpt`）。界面据此把那一次调用画成快照卡片，而不是一句 400 字的预览 ——
+  `files` / `excerpt` / `body`）。界面据此把那一次调用画成快照卡片，而不是一句 400 字的预览 ——
   `load_skill` 回给模型的正文是包在 `<skill_content>` 里的整份规则，摘要永远是同一段包裹标签，
   看不出这次加载的是哪一份、哪一版。三条口径：
   ① `digest` 是**文件原文** sha256 的前 16 位，与 Run 的 `skill_snapshot` 同一个口径，
-  卡片上的指纹和库里的快照直接对得上（"当时用的是哪一版规则"）；
+  详情里的指纹和库里的快照直接对得上（"当时用的是哪一版规则"）；
   ② `chars` 按**字符**算，`excerpt` 只截 400 字且**只用于展示**——正文仍整份回给模型，
-  卡片不是为了省正文；
+  卡片不是为了省正文（2026-12-04 起界面不再画 `excerpt`，见下一条）；
   ③ 整份快照由 `Sink::push_tool_result` **一并落进 `tool_result` 块**，所以重开 App 之后
   那张卡仍是快照卡（与 `mediaIds` / `capturedPromptId` / `skillSnapshot` 这条"只活在实时事件里
   就丢"的老教训同一条）。防线：`skills/tests.rs` 的「snapshot_card_带描述版本字数与正文开头」、
   `tools/tests.rs` 的内置 skill 可加载用例、`test/skill_snapshot_card_test.dart`、
-  `test/ai_message_render_test.dart` 的「历史里的 load_skill：按快照卡渲染」。
+  `test/ai_message_render_test.dart` 的「历史里的 load_skill：快照卡只给两行，点开才看正文」。
+- **快照里带正文全文 `body`**（2026-12-06，用户："为什么老给我截断？"）：详情弹窗要读的是
+  整份规则，可它原先只能拿到 `tool_result.text`——而**流式那一刻这一轮的块还没落库**，
+  界面手上只有 `tool.completed` 事件，事件里只有 `preview`（上限 400 字，见
+  `MAX_PREVIEW_CHARS`）。于是点开详情永远是开头那半句，还带着一个省略号。现在
+  `SkillBody::snapshot_card` 把正文整份放进 `skillSnapshot.body`，弹窗优先读它，
+  没有才退回工具结果（`skillBodyFor`）；两份都没有时按 `chars` **如实标出**只拿到多少字
+  （不假装完整）。落库那份 payload 刻意去掉 `body`（同一块的 `text` 就是这份正文），
+  所以"历史回放读 `text`、流式读事件"两条路都拿得到全文。代价：`tool.completed` 每加载
+  一份 skill 多带一份正文（十几 KB 到几十 KB）。防线：`executor/tests.rs` 的
+  `snapshot_body_reaches_the_ui_but_not_the_part_payload`、`tools/tests.rs` 的
+  「load_skill_的正文整份回给模型_别的工具照旧截断」（第 ④ 条）、
+  `test/skill_detail_dialog_test.dart` 的四条（取哪一份正文 / 解析 `body` / 摘要时如实标字数）。
+- **快照卡收成两行，正文点开才看**（2026-12-04，用户："截断的返回结果对用户还有什么意义？
+  正确做法是 skill 卡片，点击查看详情"）：
+  - 卡片上只有两行 —— 头一行 `图标 + 标题（模型写的为什么加载）+ 状态 + 耗时 + ›`，
+    第二行 `技能名 · 来源 · 版本 · 字数`（`AiSkillSnapshot.summaryLine`）。一屏对话里加载
+    三五份 skill 是常态，卡片自己不该占掉半屏。
+  - **`excerpt` 不再画**。截下来的 400 字既不能据此判断这份规则写没写对，也看不出上下文里
+    到底进了什么；字段仍随快照下发（老数据、外部调用方照旧能拿到），只是界面不用它。
+  - 点卡片任意处打开**只读详情弹窗**：说明 / 什么时候用 / 来源 · 版本 / 字数 · 附带文件 ·
+    指纹（`scaleLine`）/ 这次加载的**整段正文**（优先 `skillSnapshot.body`，其次
+    `tool_result.text`，见下一条）。长文在弹窗内滚动，
+    正文可选中复制；改正文不在这里 —— 真源在磁盘上的 `skills/`。
+  - **正文按 Markdown 读，不按文件读**（2026-12-05，用户："这么显示我看什么？"）：以前整段塞进
+    `SelectableText` + Consolas，中文等宽不折行、`#` / `| ---` / `**` 原样印出来 —— 打开看到的是
+    一堵字墙，连"分成哪几节"都看不出来。现在：① `<skill_content>` 包裹剥掉（`skillBodyOf`，
+    [`lib/pages/ai_home_page.dart`](../lib/pages/ai_home_page.dart)），那是给模型的协议不是内容；② 按标题切节（`SkillSection.split`，代码围栏里的 `#` 不算标题），
+    每节按 Markdown 排，中文用正文字体、代码块仍等宽；③ 标题字面上讲"这份文档怎么用"的那几节
+    （我是谁 / 边界 / 协作 / 索引 / 用法 / 工作流总览 …）**默认收起并标「怎么用这份」**，
+    规则正文默认展开 —— 判据必须窄，折掉一条真规则比多读一段导航糟得多；④ 正文自己一块
+    440 高的滚动区 +「复制正文」，上面的信息不会被几万字推走。防线：
+    `test/ai_message_render_test.dart` 的「快照卡只给两行，点开才看正文」（标题渲染 / 不印包裹标签）+
+    同文件的 `SkillSection` 两条 + `skillBodyOf` 一条。
+  - 指纹是 16 位机器码：只在详情里出现，回答"当时用的是哪一版规则"。
 - 用户说的"不重启应用、新对话生效"就是这样满足的：提示词每次 Run 现渲染。
 
 ### 4.4 安全（AIH-044/045）

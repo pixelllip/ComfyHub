@@ -7,6 +7,10 @@
 // 防线：后端在工具结果里带 `skillSnapshot`（名字 / 描述 / 版本 / 来源 / 指纹 / 字数 /
 // 附带文件 / 正文开头），并把它一并落进 `tool_result` 块 —— 这里钉住两条读入路
 // （实时事件与重开 App 之后的历史回放）都能把它解析出来，且别的工具不受影响。
+//
+// 2026-12-04 用户反馈"截断的返回结果对用户还有什么意义"：卡片上只留
+// `技能名 · 来源 · 版本 · 字数` 一行，`excerpt` 仍随快照来但界面不画，
+// 正文 / 指纹 / 附带文件都进详情弹窗（见 `ai_message_render_test.dart` 的「点开才看正文」）。
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viewer/models/ai_models.dart';
@@ -41,6 +45,31 @@ void main() {
     expect(card.files.first.path, 'references/tags.md');
     expect(card.files.first.sizeLabel, '4.0 KB');
     expect(card.excerpt, contains('erotic-core'));
+    expect(
+      card.summaryLine,
+      'anima-prompt · 内置 · v2.2.0 · 2.3 万字',
+      reason: '卡片只画这一行：哪一份、从哪来、哪一版、多大',
+    );
+    expect(
+      card.scaleLine,
+      '2.3 万字 · 2 个附带文件 · 指纹 0123456789abcdef',
+      reason: '指纹与附带文件收进详情，不再占卡片的位置',
+    );
+  });
+
+  test('字数按量级：千字级精确到百位，不足一千精确到个位', () {
+    expect(
+      AiSkillSnapshot.fromJson({'name': 'a', 'chars': 9619}).sizeLabel,
+      '9.6 千字',
+    );
+    expect(
+      AiSkillSnapshot.fromJson({'name': 'a', 'chars': 47000}).sizeLabel,
+      '4.7 万字',
+    );
+    expect(
+      AiSkillSnapshot.fromJson({'name': 'a', 'chars': 120}).sizeLabel,
+      '120 字',
+    );
   });
 
   test('历史回放：快照落在 tool_result 块里，重开 App 之后那张卡还是快照卡', () {

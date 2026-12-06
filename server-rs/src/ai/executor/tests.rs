@@ -229,6 +229,118 @@ fn explicit_skill_body_comes_from_the_user_message() {
 }
 
 /// 取消旗标：**立起来 ≠ 立刻停**（主循环在安全点自己收尾，R6 要求它先把话说完）。
+/// 工具结果 → 上游一轮：**截断上限按工具挑**（2026-12-05）。
+///
+/// 执行器是"结果回给模型"的唯一闸口。这里钉的是"整份"这条路不被 32k 拦住，
+/// 并且**结尾那段说明确实进了模型看到的那一轮**（不是只存在 `CallOutcome` 里）。
+/// 反向的那一半（普通工具照旧截断）在 `tools/tests.rs` 的
+/// 「load_skill_的正文整份回给模型_别的工具照旧截断」里。
+#[test]
+fn sink_keeps_a_whole_skill_body_but_trims_ordinary_results() {
+    // 末句是判据：截断只会从**结尾**切，尾巴还在就说明整份都进去了
+    const TAIL: &str = "末尾的收尾纪律";
+    let long = format!(
+        "<skill_content name=\"long\">\n{}{TAIL}\n</skill_content>",
+        "规则一段。\n".repeat(8000)
+    );
+    let make = |content: String, keep_whole: bool| {
+        let mut outcome = CallOutcome::failure("X", "", "not_required", 0);
+        outcome.ok = true;
+        outcome.code = None;
+        outcome.content = content;
+        outcome.keep_whole = keep_whole;
+        outcome
+    };
+    let result_text = |call_id: &str| {
+        let mut sink = Sink::default();
+        sink.push_tool_result(
+            call_id,
+            "load_skill",
+            &make(
+                crate::tools::tools::truncate_for_tool(&long, true).0,
+                true,
+            ),
+        );
+        let text = sink
+            .parts
+            .iter()
+            .find(|(kind, _, id, _)| kind == "tool_result" && id.as_deref() == Some(call_id))
+            .map(|(_, text, _, _)| text.clone())
+            .expect("工具结果要落成一个块");
+        text
+    };
+
+    // ① 整份：模型看到的那块块里，结尾还在
+    let kept = result_text("call-1");
+    assert!(
+        kept.ends_with(&format!("{TAIL}\n</skill_content>")),
+        "整份的正文被切掉了尾巴：{}",
+        &kept[..kept.len().min(120)]
+    );
+
+    // ② 普通口径：同一段正文走 32k 截断，模型看到的块块里是带说明的那份
+    let mut sink = Sink::default();
+    let (short, cut) = crate::tools::tools::truncate_for_tool(&long, false);
+    assert!(cut, "普通工具必须照旧被截断");
+    sink.push_tool_result("call-2", "web_fetch", &make(short, false));
+    let trimmed = sink
+        .parts
+        .iter()
+        .find(|(kind, _, id, _)| kind == "tool_result" && id.as_deref() == Some("call-2"))
+        .map(|(_, text, _, _)| text.clone())
+        .expect("工具结果要落成一个块");
+    assert!(trimmed.contains("结果过长已截断"));
+    assert!(!trimmed.contains(TAIL), "截断后的正文不该还带着结尾");
+    assert!(trimmed.chars().count() < long.chars().count());
+}
+
+/// 快照卡里的**正文全文**（2026-12-06）。
+///
+/// 现场：点开 skill 卡的详情，永远只看到开头的 400 字（用户："为什么老给我截断？"）。
+/// 根因是详情弹窗读的是工具卡摘要（`tool.completed` 的 `preview`，上限
+/// `MAX_PREVIEW_CHARS`），而流式那一刻消息块还没落库，界面手上只有事件。
+///
+/// 这条用例钉两件事：
+/// ① `skillSnapshot.body` 带着**整份**正文（详情弹窗点开读的就是它）；
+/// ② 落进 `ai_message_parts` 的 payload **去掉** `body` —— 同一行的 `text`
+///    就是这份正文，留着等于同一行里存两遍（历史回放从 `text` 取全文）。
+#[test]
+fn snapshot_body_reaches_the_ui_but_not_the_part_payload() {
+    const TAIL: &str = "末尾的收尾纪律";
+    let body = format!("{}{TAIL}", "规则一段。\n".repeat(2000));
+    let mut outcome = CallOutcome::failure("X", "", "not_required", 0);
+    outcome.ok = true;
+    outcome.code = None;
+    outcome.content = format!("<skill_content name=\"long\">\n{body}\n</skill_content>");
+    outcome.result = json!({
+        "name": "load_skill",
+        "skillSnapshot": { "name": "long", "body": body, "excerpt": "规则一段。…" },
+    });
+    let mut sink = Sink::default();
+    sink.push_tool_result("call-1", "load_skill", &outcome);
+    let part = sink
+        .parts
+        .iter()
+        .find(|(kind, _, id, _)| kind == "tool_result" && id.as_deref() == Some("call-1"))
+        .expect("工具结果要落成一个块");
+    // ① 事件 / 结构化结果里是完整正文
+    let snapshot = outcome.result["skillSnapshot"].clone();
+    assert_eq!(snapshot["body"].as_str(), Some(body.as_str()));
+    // ② 落库的那份 payload 不带 `body`（正文在同块的 `text` 里），但快照的其余键还在
+    let payload = part.3.as_ref().expect("工具结果块要有 payload");
+    let stored = &payload["skillSnapshot"];
+    assert!(
+        stored.get("body").is_none(),
+        "落库的 payload 不该再存一份正文：{stored}"
+    );
+    assert_eq!(stored["name"], json!("long"));
+    assert_eq!(stored["excerpt"], json!("规则一段。…"));
+    assert!(
+        part.1.contains(TAIL) && part.1.contains(&body),
+        "块正文必须是整份（从 text 读全文）"
+    );
+}
+
 #[test]
 fn cancel_flag_lifecycle() {
     let executor = Executor::new();

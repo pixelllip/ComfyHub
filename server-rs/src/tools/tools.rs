@@ -89,6 +89,16 @@ pub struct ToolOutcome {
     ///
     /// 只有 `ask_follow_up` 会置它：问题要落在回复的最后，模型不能在这之后再写正文。
     pub ends_turn: bool,
+    /// 正文**整份**回给模型，不走 [`MAX_RESULT_CHARS`] 截断。
+    ///
+    /// 只给 `load_skill` 用：Skill 正文就是**用户授权执行的规则**（`docs/ai-tools-and-skills.md`
+    /// §4.4），按固定 3.2 万字切断等于让模型拿着半份规则干活 —— 而且它没有任何办法把
+    /// 下半份取回来（同一轮里再调只会得到"已经加载过了"）。2026-12-05 用户报：
+    /// `r2i-prompt` 正文 46715 字符，模型只拿到前 32000，结尾那几条收尾纪律全丢了。
+    ///
+    /// ⚠ 不截断**不等于不设上限**：正文自身有 256KB 的写入上限（`skills.rs`），
+    ///     [`MAX_UNTRUNCATED_RESULT_CHARS`] 是它的保险丝，越过仍然截断并如实说明。
+    pub keep_whole: bool,
 }
 
 impl ToolOutcome {
@@ -102,6 +112,7 @@ impl ToolOutcome {
             preview,
             payload,
             ends_turn: false,
+            keep_whole: false,
         }
     }
 
@@ -110,10 +121,21 @@ impl ToolOutcome {
         self.ends_turn = true;
         self
     }
+
+    /// 标记"正文整份回给模型"（见 [`ToolOutcome::keep_whole`]）。
+    pub fn whole(mut self) -> Self {
+        self.keep_whole = true;
+        self
+    }
 }
 
 /// 工具结果回给模型前的截断上限（Kotlin `ToolRegistry.MAX_RESULT_CHARS`）。
 pub const MAX_RESULT_CHARS: usize = 32_000;
+/// [`ToolOutcome::keep_whole`] 的工具仍然要遵守的保险丝（Kotlin `ToolResults.MAX_WHOLE_CHARS`）。
+///
+/// 取 Skill 正文写入上限的同一档（256KB 字节 ≈ 6.5 万汉字，这里留足余量）：
+/// 它是"手改文件 / 外部注入"的兜底，不是日常能被撞到的额度。
+pub const MAX_UNTRUNCATED_RESULT_CHARS: usize = 200_000;
 /// 资料库类工具一次最多回几条（Kotlin `MAX_LIBRARY_RESULTS`）。
 pub const MAX_LIBRARY_RESULTS: i64 = 20;
 /// 资料库类工具里"提示词正文"每一段的截断上限（Kotlin `MAX_PROMPT_CHARS`）。
@@ -132,15 +154,31 @@ pub const ABSOLUTE_CALL_CAP: i64 = 200;
 /// 结果截断（Kotlin `truncate`）：超限时**追加一句说明**再交给模型 ——
 /// 悄悄砍掉半句话，模型会以为那就是全部。
 pub fn truncate_result(text: &str) -> (String, bool) {
+    truncate_at(text, MAX_RESULT_CHARS)
+}
+
+/// 结果截断，上限由调用方给（`load_skill` 走 [`MAX_UNTRUNCATED_RESULT_CHARS`]）。
+///
+/// 只有一份实现：截断的行为（按字符切、末尾那句说明）不许在两条路上各写一遍。
+pub fn truncate_at(text: &str, max: usize) -> (String, bool) {
     let chars: Vec<char> = text.chars().collect();
-    if chars.len() <= MAX_RESULT_CHARS {
+    if chars.len() <= max {
         return (text.to_string(), false);
     }
-    let head: String = chars[..MAX_RESULT_CHARS].iter().collect();
+    let head: String = chars[..max].iter().collect();
     (
         format!("{head}\n…（结果过长已截断，共 {} 字符）", chars.len()),
         true,
     )
+}
+
+/// [`truncate_result`] 的"按工具挑上限"版本：`keep_whole` 的工具只受保险丝约束。
+pub fn truncate_for_tool(text: &str, keep_whole: bool) -> (String, bool) {
+    if keep_whole {
+        truncate_at(text, MAX_UNTRUNCATED_RESULT_CHARS)
+    } else {
+        truncate_result(text)
+    }
 }
 
 /// 工具卡摘要（Kotlin `preview`）：空白压平 + 超长补省略号。
@@ -1153,6 +1191,40 @@ fn list_skills(state: &AppState) -> Result<ToolOutcome, ToolFailure> {
     Ok(ToolOutcome::new(payload.to_string(), payload))
 }
 
+/// 附件清单：拼在 `load_skill` 正文后面，告诉模型"这个 skill 还有哪些附带文件、各管什么"。
+///
+/// 为什么需要它：正文与结构化结果是两条通道，模型只读正文。正文里写着"配方在
+/// `references/`"时，模型拿不到那份目录，于是附件从来没人读（`aesthetic-direction`
+/// 的 8 份 references 共 8 万字，一直没人打开过）。
+///
+/// **只列不载**：清单不算正文，真读仍要调 `read_skill_file` —— 预加载会把几十万字
+/// 一次灌进上下文，正是这条清单要避免的事。
+fn attachment_catalog(name: &str, files: &[Value]) -> String {
+    if files.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(
+        "\n---\n\n\
+         这个 skill 还带有附带文件。正文里提到 `references/` 之类的位置时，\
+         用 `read_skill_file`（参数 `name` + `path`）去读；这里只是目录，**没有把内容装进来**。\n\n",
+    );
+    for f in files {
+        let path = f.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        let size = f.get("size").and_then(|v| v.as_i64()).unwrap_or(0);
+        let gist = f.get("gist").and_then(|v| v.as_str()).unwrap_or("");
+        // 中文按字符给规模，字节对中文没有参考价值（本仓的 references 多为中文）。
+        out.push_str(&format!("- `{path}` — {size} 字节"));
+        if !gist.is_empty() {
+            out.push_str(&format!(" — {gist}"));
+        }
+        out.push('\n');
+    }
+    out.push_str(&format!(
+        "\n按正文里的时机读，不要一次全读完；读之前先确认这份文件的用途与当前任务对得上（skill「{name}」）。\n"
+    ));
+    out
+}
+
 /// `load_skill`：正文从**本地磁盘**读（不缓存），同一个技能一轮只返回一次。
 fn load_skill(
     state: &AppState,
@@ -1201,9 +1273,15 @@ fn load_skill(
         .unwrap_or_default();
     // 附带文件只扫一次：`files` 给模型看，快照卡给界面看，两者必须来自同一份目录
     let bundled = crate::ai::skills::bundle_files(&found);
+    // 每条附上一句用途（frontmatter 的 description 或首个一级标题）：
+    // 只有路径和字节数时，模型没法判断"这一份要不要读"，清单等于摆设。
+    let dir_path = Path::new(&dir);
     let files: Vec<Value> = bundled
         .iter()
-        .map(|(path, size)| json!({ "path": path, "size": size }))
+        .map(|(path, size)| {
+            let gist = crate::ai::skills::file_gist(&dir_path.join(path));
+            json!({ "path": path, "size": size, "gist": gist })
+        })
         .collect();
     // 快照卡的**事实来源**（`skillSnapshot`，见 `SkillBody::snapshot_card`）：
     // 用的是**刚读到磁盘上的这一份**，不是扫描结果里那份 —— 卡片上的字数 / 摘录 / 指纹
@@ -1217,9 +1295,18 @@ fn load_skill(
         open.push_str(&format!(" version=\"{version}\""));
     }
     open.push_str(">\n");
-    let content = format!("{open}{}\n</skill_content>", found.body);
+    // 附件清单拼在正文**后面**、`</skill_content>` 之前（2026-12-05）：
+    // 正文里写着"配方在 references/"，可模型只收到正文，看不到 `files` 这份结构化结果，
+    // 于是附件等于不存在（`aesthetic-direction` 的 8 份 references 就一直没人读）。
+    // 清单只报"有什么、多长、干什么用"，**不预加载**——真读仍由模型调 `read_skill_file`。
+    let catalog = attachment_catalog(&entry.name, &files);
+    let content = format!("{open}{}{catalog}\n</skill_content>", found.body);
     session.loaded_skills.insert(name.clone());
 
+    // `whole()`：正文整份回给模型（2026-12-05）。Skill 正文是用户授权执行的规则，
+    // 截掉下半份等于让模型拿半套规则干活，而且它没有任何办法把下半份取回来
+    // （同一轮里再调只会得到"已经加载过了"）。快照卡上的字数仍是**文件里真实的**
+    // `chars`，触到保险丝时 `truncated` 会一并出现在结构化结果里，界面据此如实标出。
     Ok(ToolOutcome::new(
         content,
         json!({
@@ -1232,7 +1319,8 @@ fn load_skill(
             // 这一份是给**界面**的完整摘要（描述 / 版本 / 字数 / 附带文件 / 正文开头）。
             "skillSnapshot": snapshot,
         }),
-    ))
+    )
+    .whole())
 }
 
 /// `read_skill_file`：只读一个 Skill **自己目录内**的附带文件。

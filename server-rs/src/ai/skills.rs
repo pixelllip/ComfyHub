@@ -26,6 +26,7 @@
 //! * 路径先经 `safe_child`（`..` 等不得逃出自定义根）。
 
 use std::collections::{BTreeMap, HashSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -1197,6 +1198,12 @@ impl SkillBody {
     /// ⚠ `digest` 与 Run 的 `skill_snapshot` 同一个口径（文件原文 sha256 前 16 位）：
     /// 卡片上的指纹与库里那份快照能直接对上，答得了"当时用的是哪一版规则"。
     /// ⚠ `excerpt` 只用于**展示**，正文仍整份回给模型（见 [`SNAPSHOT_EXCERPT_CHARS`]）。
+    /// ⚠ `body` 是**正文全文**：详情弹窗要读的是整份规则，不是开头那 400 字。
+    ///    以前它只随工具结果的 `text` 走，而 `tool.completed` 事件里只有 400 字的
+    ///    `preview`（`MAX_PREVIEW_CHARS`），流式那一刻消息块还没落库 —— 界面手上
+    ///    只有这一份事件，于是点开详情永远是半句话（2026-12-06 用户："为什么老给我
+    ///    截断？"）。事件因此每个 skill 多带一份正文（十几 KB 到几十 KB），
+    ///    落库时 `ai_message_parts` 那份会去掉它（那一块的 `text` 本来就是同一份正文）。
     pub fn snapshot_card(&self, files: &[(String, i64)]) -> serde_json::Value {
         let description = collapse_whitespace(&self.entry.description)
             .trim()
@@ -1226,6 +1233,8 @@ impl SkillBody {
                 .map(|(path, size)| serde_json::json!({ "path": path, "size": size }))
                 .collect::<Vec<_>>(),
             "excerpt": clip_chars(&self.body, SNAPSHOT_EXCERPT_CHARS),
+            // 正文**全文**：详情弹窗读的就是它（理由见 `snapshot_card` 的注释）。
+            "body": self.body,
         })
     }
 }
@@ -1311,6 +1320,51 @@ pub fn bundle_root(body: &SkillBody) -> Option<&Path> {
     }
     body.path.parent()
 }
+
+/// 从附带文件里取一句**用途说明**：frontmatter 的 `description`，否则首个 `# 标题`，
+/// 否则空串。给 `load_skill` 的附件清单用 —— 只给路径和字节数，模型没法判断
+/// "这一份要不要读"；给一句用途，选择才成立。
+///
+/// 只读文件头部的前 4 KB：附录动辄几万字，为了取一句标题整份读进来不值得。
+pub fn file_gist(path: &Path) -> String {
+    const HEAD_BYTES: u64 = 4096;
+    let Ok(file) = std::fs::File::open(path) else {
+        return String::new();
+    };
+    let mut buf = Vec::new();
+    if std::io::Read::take(file, HEAD_BYTES).read_to_end(&mut buf).is_err() {        return String::new();
+    }
+    // 按字节截断可能切在汉字中间 —— 丢掉尾巴那半个字即可（from_utf8_lossy 会替成 replacement）。
+    let head = String::from_utf8_lossy(&buf).to_string();
+    let mut in_fm = false;
+    for (i, line) in head.lines().enumerate() {
+        let t = line.trim();
+        if i == 0 && t == "---" {
+            in_fm = true;
+            continue;
+        }
+        if in_fm {
+            if t == "---" {
+                in_fm = false;
+                continue;
+            }
+            if let Some(rest) = t.strip_prefix("description:") {
+                let gist = collapse_whitespace(rest).trim().to_string();
+                if !gist.is_empty() {
+                    return clip_chars(&gist, GIST_CHARS);
+                }
+            }
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("# ") {
+            return clip_chars(&collapse_whitespace(rest).trim(), GIST_CHARS);
+        }
+    }
+    String::new()
+}
+
+/// 附件用途说明的字数上限（一行能放下，不至于把清单撑成一篇文章）。
+const GIST_CHARS: usize = 60;
 
 /// bundle 里的附带文件（相对路径 + 字节数，按路径升序，最多 200 条）。
 ///

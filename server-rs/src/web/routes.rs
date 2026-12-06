@@ -145,6 +145,25 @@ impl AppState {
         }
     }
 
+    /// 同 [`AppState::project_root`]，但**不读环境变量** —— 只按"这个 state 落在哪"往上推。
+    ///
+    /// 为什么需要它：`COMFYHUB_PROJECT_ROOT` 是**进程级**的，而 `cargo test` 的用例在同一个进程里
+    /// 并行跑，谁 set / 谁清都说不准（2026-12-05：两条带它的用例互相把对方的根冲掉了）。
+    /// 用例要一个"确定的项目根"时用这个，别去改进程环境。
+    pub fn project_root_from_disk(&self) -> std::path::PathBuf {
+        let media = self.media_dir();
+        let storage = media.parent().unwrap_or(media);
+        let is_storage = storage
+            .file_name()
+            .map(|n| n.to_string_lossy().eq_ignore_ascii_case("storage"))
+            .unwrap_or(false);
+        if is_storage {
+            storage.parent().unwrap_or(storage).to_path_buf()
+        } else {
+            storage.to_path_buf()
+        }
+    }
+
     pub fn with<F, T>(&self, f: F) -> Result<T, ApiError>
     where
         F: FnOnce(&Connection) -> rusqlite::Result<T>,

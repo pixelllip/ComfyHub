@@ -2392,7 +2392,22 @@ class AiSkillSnapshot {
   final List<AiSkillFile> files;
 
   /// 正文开头（最多 400 字，截断时带省略号）。只用于展示，正文本身整份给了模型。
+  ///
+  /// ⚠ 2026-12-04 起**界面不画它**：截下来的一小段不能证明这份规则写没写对，也看不出
+  /// 上下文里到底进了什么，卡片上只会多出一大块读不完的字。它仍随快照送给界面（老数据、
+  /// 外部调用方照旧能拿到），界面要正文时点卡片打开详情。
   final String excerpt;
+
+  /// 这次加载的**正文全文**（后端 `skillSnapshot.body`，2026-12-06）。
+  ///
+  /// 为什么不能拿 [excerpt] 或工具卡摘要代替：摘要是 [preview][AiToolCallState.preview]
+  /// 那条 400 字上限的路。流式那一刻这一轮的块还没落库，界面手上只有 `tool.completed`
+  /// 事件 —— 摘要就是它全部能看到的正文，于是点开详情永远是半句话
+  /// （用户：「为什么老给我截断？」）。
+  ///
+  /// 空串 = 后端这次没带（老数据 / 落库那份刻意去掉了它，见 `Sink::push_tool_result`）：
+  /// 历史回放时正文在工具结果的 `text` 里，界面从那里取。
+  final String body;
 
   const AiSkillSnapshot({
     required this.name,
@@ -2405,6 +2420,7 @@ class AiSkillSnapshot {
     this.chars = 0,
     this.files = const [],
     this.excerpt = '',
+    this.body = '',
   });
 
   factory AiSkillSnapshot.fromJson(Map<dynamic, dynamic> json) =>
@@ -2430,6 +2446,7 @@ class AiSkillSnapshot {
                   .toList()
             : const [],
         excerpt: (json['excerpt'] ?? '').toString(),
+        body: (json['body'] ?? '').toString(),
       );
 
   /// 从工具结构化结果里取快照（没有就是 null —— `load_skill` 以外的工具都没有）。
@@ -2459,15 +2476,41 @@ class AiSkillSnapshot {
   /// `v1.2.3`；没写版本就是空串（卡片上不画那一格）。
   String get versionLabel => version == null ? '' : 'v$version';
 
-  /// `1.2 万字` 这类规模说明；0 字是实话（空正文），照样显示。
-  String get sizeLabel => chars <= 0
-      ? '正文为空'
-      : (chars >= 10000
-            ? '${(chars / 10000).toStringAsFixed(1)} 万字'
-            : '$chars 字');
+  /// `4.7 万字` 这类规模说明；0 字是实话（空正文），照样显示。
+  ///
+  /// 只给一个量级：字符数精确到个位没有用处，反而把一行数字堆得读不下去。
+  /// 上限接上万字时精确到千位（`12.3 万字`），上万字时只到万位（`4.7 万字`）。
+  String get sizeLabel {
+    if (chars <= 0) return '正文为空';
+    if (chars >= 10000) return '${(chars / 10000).toStringAsFixed(1)} 万字';
+    if (chars >= 1000) return '${(chars / 1000).toStringAsFixed(1)} 千字';
+    return '$chars 字';
+  }
 
   /// `3 个附带文件`；没有就是空串。
   String get filesLabel => files.isEmpty ? '' : '${files.length} 个附带文件';
+
+  /// 卡片副标题：`r2i-prompt · 内置 · v21 · 4.7 万字`。
+  ///
+  /// 有哪一项画哪一项：技能名永远在，来源 / 版本 / 正文规模有才画。
+  /// 指纹是 16 位机器码，不放在这一行——有事要核实时它和正文一起在详情里给。
+  String get summaryLine => [
+    name,
+    if (sourceLabel.isNotEmpty) sourceLabel,
+    if (versionLabel.isNotEmpty) versionLabel,
+    if (chars > 0) sizeLabel,
+  ].join(' · ');
+
+  /// 正文大小那一行：`4.7 万字 · 10 个附带文件 · 指纹 e96a282af716496f`。
+  ///
+  /// 正文为空时照样画（空着是个事实），**不再给"正文开头"**：
+  /// 截下来的一小段既不能据此判断这份规则写没写对，也看不出上下文里进了什么。
+  /// 要读正文就点卡片看详情；要带正文就给模型加载这一份（`/技能名`）。
+  String get scaleLine => [
+    sizeLabel,
+    if (filesLabel.isNotEmpty) filesLabel,
+    if (digest.isNotEmpty) '指纹 $digest',
+  ].join(' · ');
 }
 
 /// skill 目录里的一个附带文件（`references/xxx.md`）。

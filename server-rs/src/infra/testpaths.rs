@@ -61,5 +61,23 @@ pub fn cleanup(dir: &Path) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// 把一棵目录树整份拷到 `dst`（`dst` 不存在就建）。
+///
+/// 用途只有一个：用例需要一份"确定是随包带来的"目录（比如 `skills/builtin`），
+/// 又不许去改进程级环境变量来改项目根（见 `tools/tools/tests.rs` 的注释）。
+pub fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let target = dst.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests;

@@ -578,6 +578,43 @@ class MobileToolsTest {
         assertTrue("读到的是目录版正文", loaded.content.contains("正文（目录版）"))
     }
 
+    /// `load_skill` 的正文里要带上**附件清单**（2026-12-05，与桌面同一口径）。
+    ///
+    /// 现场：目录版 skill 的正文写着"配方在 references/"，但手机只把正文回给模型，
+    /// 附件目录在手机上等于不存在。清单只列不载，真读仍走 `read_skill_file`。
+    @Test
+    fun `load_skill 正文带附件清单_但只列不载`() = runBlocking {
+        val bundle = File(files.skillsDir, "prompt-engine")
+        val refs = File(bundle, "references")
+        refs.mkdirs()
+        File(bundle, "SKILL.md").writeText(
+            "---\nname: prompt-engine\ndescription: 提示词写作\n---\n正文：先读 references/framing.md。",
+            Charsets.UTF_8,
+        )
+        File(refs, "framing.md").writeText(
+            "---\ndescription: 裁切边界表\n---\n附件秘密：BUNDLE_SECRET_MARKER\n",
+            Charsets.UTF_8,
+        )
+        File(refs, "plain.md").writeText("# 没有 frontmatter 的附件\n", Charsets.UTF_8)
+
+        val loaded = LoadSkillTool().invoke(buildJsonObject { put("name", "prompt-engine") }, context())
+        assertTrue(loaded.ok)
+        assertTrue("要列出附件路径", loaded.content.contains("references/framing.md"))
+        assertTrue("要带用途（frontmatter description）", loaded.content.contains("裁切边界表"))
+        assertTrue("要告诉模型怎么读", loaded.content.contains("read_skill_file"))
+        assertTrue("无 frontmatter 时回退到标题", loaded.content.contains("没有 frontmatter 的附件"))
+        assertTrue("只列不载，不许预加载内容", !loaded.content.contains("BUNDLE_SECRET_MARKER"))
+
+        // 平铺（单文件）skill 没有附件，不该挂空清单
+        File(files.skillsDir, "flat-only.md").writeText(
+            "---\nname: flat-only\ndescription: 平铺\n---\n平铺正文",
+            Charsets.UTF_8,
+        )
+        val flat = LoadSkillTool().invoke(buildJsonObject { put("name", "flat-only") }, context())
+        assertTrue(flat.ok)
+        assertTrue("平铺 skill 不该拼附件清单", !flat.content.contains("read_skill_file"))
+    }
+
     /** 假桌面：只认 [bodies] 里有的名字；[unreachable] 模拟"连不上"。 */
     private class FakeRemoteSkills(
         private val bodies: Map<String, String> = emptyMap(),
@@ -694,5 +731,32 @@ class MobileToolsTest {
         assertTrue(cut.length > ToolResults.MAX_RESULT_CHARS)
         assertTrue(cut.endsWith("字符）"))
         assertEquals("短的原样返回", "短", ToolResults.truncate("短"))
+    }
+
+    @Test
+    fun `skill 正文整份回给模型，越过保险丝仍然如实截断`() {
+        // 2026-12-05 用户报：`r2i-prompt` 46715 字符只进了 32000，结尾的收尾纪律全丢。
+        val body = "规则一段。\n".repeat(9000) + "末尾的收尾纪律"
+        assertTrue("用例正文要超过 32k", body.length > ToolResults.MAX_RESULT_CHARS)
+        val whole = ToolResults.whole(body)
+        assertEquals("整份必须一个字符都不少", body, whole)
+
+        val huge = "字".repeat(ToolResults.MAX_WHOLE_CHARS + 1)
+        val fused = ToolResults.whole(huge)
+        assertFalse("越过保险丝要截断", fused.startsWith(huge))
+        assertTrue("截断必须如实说明", fused.endsWith("字符）"))
+    }
+
+    @Test
+    fun `load_skill 超过 32k 的正文不截断`() = runBlocking {
+        val name = "longskill${System.nanoTime()}"
+        val body = "# 规则\n" + "规则一段。\n".repeat(9000) + "末尾的收尾纪律"
+        val file = File(files.skillsDir, "$name.md")
+        file.parentFile?.mkdirs()
+        file.writeText("---\nname: $name\ndescription: 超长正文用例\n---\n$body", Charsets.UTF_8)
+        val out = LoadSkillTool().invoke(buildJsonObject { put("name", name) }, context())
+        assertTrue(out.content, out.ok)
+        assertTrue("结尾的收尾纪律必须还在：${out.content.takeLast(80)}", out.content.endsWith("末尾的收尾纪律"))
+        assertTrue(out.content.length > ToolResults.MAX_RESULT_CHARS)
     }
 }

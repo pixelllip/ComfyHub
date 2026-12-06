@@ -92,7 +92,14 @@ List<Map<String, dynamic>> _skillHistory() => [
       {
         'type': 'tool_result',
         'toolCallId': 'call_skill',
-        'text': '<skill_content name="anima-prompt" version="2.2.0">…</skill_content>',
+        'text':
+            '<skill_content name="anima-prompt" version="2.2.0">\n'
+            '# 我是谁\n'
+            '这份规则管提示词正文，还该配合 `card-writer`。\n'
+            '\n'
+            '# Anima 提示词\n'
+            '先找 erotic-core。\n'
+            '</skill_content>',
         'jsonPayload': {
           'name': 'load_skill',
           'ok': true,
@@ -315,6 +322,17 @@ MockClient _streamingBackend(Stream<List<int>> events) =>
       return _jsonResponse(_json(request.method, path));
     });
 
+/// 与 [_skillHistory] 完全一样，只把回包正文换成 [body]：
+/// 用来把"正文比一屏长"这种情况单独撑出来。
+List<Map<String, dynamic>> _skillHistoryWithBody(String body) {
+  final history = _skillHistory();
+  final parts = history[1]['parts'] as List;
+  final result = parts[2] as Map;
+  result['text'] = '<skill_content name="anima-prompt" version="2.2.0">\n'
+      '$body\n</skill_content>';
+  return history;
+}
+
 Future<Widget> _homePage(MockClient client) async {
   SharedPreferences.setMockInitialValues({});
   final settings = SettingsStore();
@@ -533,9 +551,10 @@ void main() {
   });
   // `load_skill` 的**快照卡**（2026-12-01）：重开 App 之后（历史回放）那张卡仍然要画成
   // "这次加载的是哪一份 skill"，而不是一句被 `<skill_content>` 包裹的预览。
-  // 快照由后端落进 `tool_result` 块，界面只负责把它摊开：名字 / 来源·版本 / 正文规模 /
-  // 附带文件 / 指纹 / 正文开头。
-  testWidgets('历史里的 load_skill：按快照卡渲染（名字 / 版本 / 字数 / 正文开头）', (tester) async {
+  // 快照由后端落进 `tool_result` 块，界面只摊开两行：`技能名 · 来源 · 版本 · 字数`。
+  // 2026-12-04 用户反馈"截断的返回结果没有意义"：卡片上**不再画正文开头**，
+  // 正文 / 指纹 / 说明都进详情弹窗（点卡片任意处打开）。
+  testWidgets('历史里的 load_skill：快照卡只给两行，点开才看正文', (tester) async {
     tester.view.physicalSize = const Size(1200, 1200);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -556,12 +575,181 @@ void main() {
     expect(
       find.text('anima-prompt · 内置 · v2.2.0'),
       findsOneWidget,
-      reason: '快照卡要把"哪一份、哪一版、从哪来"写在名字那一行',
+      reason: '卡片第二行说清"哪一份、哪一版、从哪来"，大小与指纹进详情',
     );
-    expect(find.textContaining('2.3 万字'), findsOneWidget);
-    expect(find.textContaining('1 个附带文件'), findsOneWidget);
-    expect(find.text('正文开头'), findsOneWidget);
+    expect(
+      find.text('正文开头'),
+      findsNothing,
+      reason: '截断的正文开头不画：它既不能判断规则写没写对，也看不出上下文里进了什么',
+    );
+    expect(
+      find.textContaining('先找 erotic-core'),
+      findsNothing,
+      reason: '正文的开头不该再漏到卡片上',
+    );
+
+    // 点卡片收起的两行 → 只读详情：元信息（键值表）+ 整段正文都在这里
+    await tester.tap(find.text('anima-prompt · 内置 · v2.2.0'));
+    await tester.pumpAndSettle();
+    expect(find.text('技能 · anima-prompt'), findsOneWidget);
+    expect(
+      find.text('把模糊输入转成 Anima 优化的提示词'),
+      findsOneWidget,
+      reason: '用途在键值表里摊开，不用再点一次',
+    );
+    expect(find.textContaining('指纹 0123456789abcdef'), findsOneWidget);
+    expect(find.textContaining('references/tags.md'), findsOneWidget);
+    // 2026-12-05 用户："这么显示我看什么？"：正文按 Markdown 排（标题是标题，不是
+    // 带着井号的一行等宽字），而且 `_resultText` 的包裹标签不再印出来。
+    expect(
+      find.text('Anima 提示词'),
+      findsOneWidget,
+      reason: '正文里的 Markdown 标题要按标题排出来',
+    );
+    expect(
+      find.textContaining('<skill_content'),
+      findsNothing,
+      reason: '包裹标签是给模型的协议，不是内容',
+    );
+    expect(
+      find.textContaining('先找 erotic-core'),
+      findsOneWidget,
+      reason: '详情给的是这次加载的正文（这一节是规则本身，默认展开）',
+    );
+
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+    expect(find.text('技能 · anima-prompt'), findsNothing);
   });
+
+  // 技能详情：**阅读器**弹窗（2026-12-05 改版，用户口径："弹窗尽可能占满可用屏幕，
+  // 标题栏固定，正文独立滚动，底部操作栏固定"）。
+  //
+  // 旧实现是"正文高度 → 头部测量 → 外层还能滚多少 → 重排"的收敛链：既要帧后回调，
+  // 又要一个量尺，正文到底能不能滚还取决于时机。现在尺寸只由屏幕决定，这里钉住：
+  // ① 只有一个滚动区（正文），且它真的能滚；
+  // ② 标题栏与底部按钮是固定的，滚正文时一动不动；
+  // ③ 往回滚得回来（不是死锁在里面）。
+  testWidgets('技能详情：标题栏与底部按钮固定，只滚正文', (tester) async {
+    tester.view.physicalSize = const Size(1000, 700);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    // 30 节规则正文（比一屏长得多）：夹具那份只有两节，撑不出"要滚"的局面
+    final longBody = [
+      for (var i = 1; i <= 30; i++)
+        '# 规则 $i\n${'这一节的规则正文，需要连着读下去。' * 6}\n',
+    ].join('\n');
+    final client = MockClient((request) async {
+      final path = request.url.path;
+      if (path == '/api/ai/conversations/$_skillConversationId/messages') {
+        return _jsonRes(_skillHistoryWithBody(longBody));
+      }
+      return _jsonRes(_json(request.method, path));
+    });
+    await tester.pumpWidget(await _homePage(client));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('技能回合'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('anima-prompt · 内置 · v2.2.0'));
+
+    await tester.pumpAndSettle();
+    expect(find.text('技能 · anima-prompt'), findsOneWidget);
+
+    // 弹窗里正文那个滚动区（`SelectionArea` 自己也会带一个不可滚的 `Scrollable`，
+    // 键值表溢出时也有一根自己的，所以按 key 精确定位正文）
+    final scroll = tester.state<ScrollableState>(
+      find.descendant(
+        of: find.byKey(SkillDetailDialog.bodyScrollKey),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    expect(
+      scroll.position.maxScrollExtent,
+      greaterThan(0),
+      reason: '正文必须能滚（旧方案里它经常恒为 0）',
+    );
+
+    final titleFinder = find.text('技能 · anima-prompt');
+    final closeFinder = find.text('关闭');
+    final titleBefore = tester.getRect(titleFinder);
+    final closeBefore = tester.getRect(closeFinder);
+
+    scroll.position.jumpTo(scroll.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(titleFinder), titleBefore, reason: '标题栏固定');
+    expect(tester.getRect(closeFinder), closeBefore, reason: '底部按钮固定');
+
+    // ③ 往回滚得回顶部
+    scroll.position.jumpTo(0);
+    await tester.pumpAndSettle();
+    expect(scroll.position.pixels, 0);
+    expect(find.text('规则 1'), findsOneWidget);
+
+    await tester.tap(closeFinder);
+    await tester.pumpAndSettle();
+    expect(find.byType(SkillDetailDialog), findsNothing);
+  });
+
+  // 技能详情里正文的**拆分规则**（2026-12-05）：结构性那几节默认收起，规则本身默认展开。
+  // 判据要窄：只有标题字面上讲"这份文档怎么用"的才折；正文里出现"用法"不算。
+  test('SkillSection：按标题切节，只折"怎么用这份"的那几节', () {
+    const body = '''
+<skill_content name="x" version="8">
+# 我是谁
+看完再看 r2i-prompt。
+
+## 边界
+| 管 | 不管 |
+| --- | --- |
+| 构图 | 出图 |
+
+# 审美统筹
+先定一个记忆点，再定几何。
+
+## 顺序
+1. 先判介质
+2. 再选构图
+''';
+    final sections = SkillSection.split(skillBodyOf(body));
+    expect(
+      sections.map((s) => s.heading).toList(),
+      ['我是谁', '边界', '审美统筹', '顺序'],
+    );
+    expect(
+      sections.where((s) => s.structural).map((s) => s.heading).toList(),
+      ['我是谁', '边界'],
+      reason: '讲"这份文档怎么用"的默认收起，规则正文（审美统筹 / 顺序）必须展开',
+    );
+    expect(sections[2].structural, isFalse);
+    expect(
+      sections[2].body,
+      contains('先定一个记忆点'),
+      reason: '每一节的正文要跟着那一节走',
+    );
+  });
+
+  test('SkillSection：代码块里的井号不算标题', () {
+    const body = '# 规则\n```bash\n# 这是注释，不是标题\npip install x\n```\n后面照旧';
+    final sections = SkillSection.split(body);
+    expect(sections.length, 1, reason: '代码围栏里的 # 不许把一节切碎');
+    expect(sections.single.body, contains('# 这是注释'));
+  });
+
+  test('skillBodyOf：只剥最外层那对包裹标签', () {
+    expect(
+      skillBodyOf('<skill_content name="a" version="2">\n正文\n</skill_content>'),
+      '正文',
+    );
+    expect(skillBodyOf('没有包裹的正文'), '没有包裹的正文');
+    expect(
+      skillBodyOf('正文里提到 <skill_content> 这个标签'),
+      '正文里提到 <skill_content> 这个标签',
+      reason: '正文中间出现的同名标签不是包裹，不能删',
+    );
+  });
+
   // 环节标记的兜底摘取（手机 harness 本地跑模型，后端那条摘取链路不在它前面）。
   // 只摘"名字恰好是那六个"的：别的方括号文本一个字都不能动（与后端"绝不吞内容"同一条纪律）。
   test('stripStepMarkers：只摘固定枚举的环节标记', () {

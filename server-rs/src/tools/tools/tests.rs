@@ -1416,9 +1416,10 @@ fn search_prompts_按关联产物给媒体_id_与文件名_和用户认知一致
 
 /// `load_skill` 读的是**随包**的那一份，`list_skills` 也只报内置。
 ///
-/// 为什么去设置环境变量：`skill_roots()` 取的是 `state.project_root()`，而它第一顺位认
-/// `COMFYHUB_PROJECT_ROOT` —— 不设的话，用例会去读**这台机器真实的**投放口
-/// （`<storage>\ai\skills` 里是别人拷进来的 skill 正文），断言就全变成了环境依赖。
+/// ⚠ **不再改进程环境变量**（2026-12-05）：`COMFYHUB_PROJECT_ROOT` 是进程级的，而用例在同一个
+/// 进程里并行跑 —— 这条与下面那条各自 set / 清 `COMFYHUB_PROJECT_ROOT`，互相把对方的根冲掉，
+/// 表现为"单跑绿、全量红"。现在改成把随包的 `skills\builtin` 拷进 scratch，
+/// 让 `AppState::project_root_from_disk()`（不读环境）自己算出 scratch 当项目根。
 ///
 /// 这条用例守的是两个内置 skill 的**可加载性**：`aesthetic-direction`（定构图与画风）
 /// 与 `style-reverse`（从参考图反推画风）。两份都在 `_README.txt` 里点名，且互相交叉引用，
@@ -1429,20 +1430,21 @@ fn 内置的美学两份_能被_load_skill_读到() {
 
     let scratch = crate::infra::testpaths::scratch("load-skill-builtin");
     std::fs::create_dir_all(scratch.join("media")).unwrap();
-    let project =
-        std::fs::canonicalize(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))
-            .expect("项目根要在");
-    // ⚠ 环境变量是进程级的：`set_var` 在 2024 edition 之后是 unsafe。
-    // 这个测试二进制里只有这里读写它，所以串行是安全的；结尾恢复原值，别污染同进程的其它用例。
-    let previous = std::env::var("COMFYHUB_PROJECT_ROOT").ok();
-    unsafe {
-        std::env::set_var("COMFYHUB_PROJECT_ROOT", &project);
-    }
+    crate::infra::testpaths::copy_dir(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../skills/builtin"),
+        &scratch.join("skills").join("builtin"),
+    )
+    .expect("随包的 skills/builtin 要能拷进 scratch");
 
     let state = AppState::new(
         crate::infra::db::open_memory().unwrap(),
         ":memory:",
         scratch.join("media"),
+    );
+    assert_eq!(
+        state.project_root_from_disk(),
+        scratch,
+        "用例的项目根必须就是 scratch（否则读的是别的投放口）"
     );
     let result = (|| -> Result<(), String> {
         for name in ["aesthetic-direction", "style-reverse"] {
@@ -1504,10 +1506,187 @@ fn 内置的美学两份_能被_load_skill_读到() {
         Ok(())
     })();
 
-    match previous {
-        Some(value) => unsafe { std::env::set_var("COMFYHUB_PROJECT_ROOT", value) },
-        None => unsafe { std::env::remove_var("COMFYHUB_PROJECT_ROOT") },
-    }
+    crate::infra::testpaths::cleanup(&scratch);
+    result.unwrap();
+}
+
+/// `load_skill` 的正文**整份**回给模型，不受 32k 截断（2026-12-05，用户报）。
+///
+/// 现场：`r2i-prompt` 正文 46715 字符，模型只拿到前 32000，卡片上却写着"共 46715 字符"。
+/// 用户的意思是"AI 需要使用完整 skill，不应该截断"。这条用例守三件事：
+/// ① 超过 32k 的正文到了执行器之后**一个字不少**；
+/// ② 别的工具照旧被截断（不能顺手把整条防线拆了）；
+/// ③ `load_skill` 自己仍然有保险丝，越线要**如实说明**（不许悄悄砍）。
+#[test]
+fn load_skill_的正文整份回给模型_别的工具照旧截断() {
+    use crate::web::routes::AppState;
+
+    let scratch = crate::infra::testpaths::scratch("load-skill-whole-body");
+    std::fs::create_dir_all(scratch.join("media")).unwrap();
+    let storage = scratch.clone();
+    let user_root = storage.join("ai").join("skills");
+    std::fs::create_dir_all(&user_root).unwrap();
+    // 比 32k 多出 1 万字：正好落在"旧口径必截、新口径必须完整"的那一段
+    let body = format!(
+        "---\nname: long-skill\ndescription: 超长正文用例\n---\n{}末尾的收尾纪律",
+        "规则一段。\n".repeat(8000)
+    );
+    let body_chars = body.chars().count();
+    assert!(
+        body_chars > MAX_RESULT_CHARS + 10_000,
+        "用例的正文要明显超过 32k，现在是 {body_chars}"
+    );
+    std::fs::write(user_root.join("long-skill.md"), &body).unwrap();
+
+    // ⚠ 不设 `COMFYHUB_PROJECT_ROOT`：它是进程级的，与本文件另一条用例互相冲掉。
+    //    scratch 就是"项目根"（`<scratch>\media` 与 `<scratch>\ai\skills` 都落在它下面）。
+    let state = AppState::new(
+        crate::infra::db::open_memory().unwrap(),
+        ":memory:",
+        scratch.join("media"),
+    );
+    let result = (|| -> Result<(), String> {
+        let mut session = ToolSession::default();
+        let out = load_skill(&state, &json!({ "name": "long-skill" }), &mut session)
+            .map_err(|e| format!("加载失败：{}", e.message))?;
+        if !out.keep_whole {
+            return Err("load_skill 没有声明\"整份回给模型\"".to_string());
+        }
+        let (content, truncated) = crate::tools::tools::truncate_for_tool(&out.content, out.keep_whole);
+        if truncated {
+            return Err(format!(
+                "load_skill 的正文被截断了：拿到 {} / {}",
+                content.chars().count(),
+                out.content.chars().count()
+            ));
+        }
+        if content != out.content {
+            return Err("整份回给模型的正文与工具输出不一致".to_string());
+        }
+        // 结尾判定不能写成 `ends_with("…\n</skill_content>")`：skill 带附件时，
+        // 正文与收尾标签之间还会插一段附件清单（见 `attachment_catalog`）。
+        // 这里要守的是"正文的下半份没被切掉"，所以定位最后一个 `</skill_content>` 再比。
+        let tail = content
+            .rfind("</skill_content>")
+            .ok_or("没收尾标签")?;
+        if !content[..tail].trim_end().ends_with("末尾的收尾纪律") {
+            return Err("正文的结尾丢了 —— 截断正是从这里切掉的".to_string());
+        }
+
+        // ④ 快照卡要带**正文全文**（2026-12-06）：详情弹窗读的就是它。
+        //    只随 `text` 走是不够的 —— 流式那一刻消息块还没落库，界面手上只有事件，
+        //    而事件里原本只有 400 字的 `preview`（用户："为什么老给我截断？"）。
+        let card_body = out.payload["skillSnapshot"]["body"]
+            .as_str()
+            .unwrap_or_default();
+        if !card_body.ends_with("末尾的收尾纪律") {
+            return Err("快照卡没带完整正文（详情弹窗只能读到半句话）".to_string());
+        }
+
+        // ② 别的工具照旧：同一条正文走普通口径必须被截，并且如实标注总长
+        let (short, cut) = crate::tools::tools::truncate_result(&out.content);
+        if !cut || short.chars().count() <= MAX_RESULT_CHARS {
+            return Err("普通工具的 32k 截断防线被破坏了".to_string());
+        }
+        if !short.contains("结果过长已截断") {
+            return Err("截断之后没有如实说明".to_string());
+        }
+
+        // ③ 保险丝：越过 `MAX_UNTRUNCATED_RESULT_CHARS` 仍然要截，并且照旧带说明
+        let huge = "字".repeat(MAX_UNTRUNCATED_RESULT_CHARS + 1);
+        let (fused, fused_cut) = crate::tools::tools::truncate_for_tool(&huge, true);
+        if !fused_cut || !fused.contains("结果过长已截断") {
+            return Err("保险丝没有生效，或截断时没有说明".to_string());
+        }
+        Ok(())
+    })();
+
+    crate::infra::testpaths::cleanup(&scratch);
+    result.unwrap();
+}
+
+/// `load_skill` 的正文里要带上**附件清单**（2026-12-05）。
+///
+/// 现场：`aesthetic-direction` 正文写着"配方在 `references/`"，8 份 references 共 8 万字，
+/// 可模型只收到正文（`files` 是结构化结果，模型读不到），于是附件从来没被读过。
+/// 这条用例守三件事：
+/// ① 带附件的 skill，正文里出现清单，路径与用途都在；
+/// ② 清单**只列不载**——正文里不能出现附件的内容本身；
+/// ③ 不带附件的平铺 skill 不拼清单（别给每份 skill 尾巴上挂一段空话）。
+#[test]
+fn load_skill_正文带附件清单_但只列不载() {
+    use crate::web::routes::AppState;
+
+    let scratch = crate::infra::testpaths::scratch("load-skill-catalog");
+    std::fs::create_dir_all(scratch.join("media")).unwrap();
+    let user_root = scratch.join("ai").join("skills");
+    let bundle = user_root.join("with-refs");
+    std::fs::create_dir_all(bundle.join("references")).unwrap();
+    std::fs::write(
+        bundle.join("SKILL.md"),
+        "---\nname: with-refs\ndescription: 带附件的用例\n---\n正文：配方见 references/。",
+    )
+    .unwrap();
+    std::fs::write(
+        bundle.join("references").join("framing.md"),
+        "---\ndescription: 裁切边界表\n---\n# 裁切边界\n\n附件里的秘密内容：BUNDLE_SECRET_MARKER\n",
+    )
+    .unwrap();
+    std::fs::write(
+        bundle.join("references").join("plain.md"),
+        "# 没有 frontmatter 的附件\n",
+    )
+    .unwrap();
+    // 平铺 skill：没有附件
+    std::fs::write(
+        user_root.join("flat-one.md"),
+        "---\nname: flat-one\ndescription: 平铺用例\n---\n平铺正文。",
+    )
+    .unwrap();
+
+    let state = AppState::new(
+        crate::infra::db::open_memory().unwrap(),
+        ":memory:",
+        scratch.join("media"),
+    );
+    let result = (|| -> Result<(), String> {
+        let mut session = ToolSession::default();
+        let out = load_skill(&state, &json!({ "name": "with-refs" }), &mut session)
+            .map_err(|e| format!("加载失败：{}", e.message))?;
+
+        // ① 清单在正文里，路径与用途都在
+        if !out.content.contains("references/framing.md") {
+            return Err("正文里没有列出 references/framing.md".to_string());
+        }
+        if !out.content.contains("裁切边界表") {
+            return Err(format!(
+                "附件清单没有带上用途说明（frontmatter description）：{}",
+                out.content
+            ));
+        }
+        if !out.content.contains("read_skill_file") {
+            return Err("清单没有告诉模型怎么读附件".to_string());
+        }
+        // 读不到 frontmatter 的附件退回首个一级标题
+        if !out.content.contains("没有 frontmatter 的附件") {
+            return Err("无 frontmatter 的附件没有回退到标题行".to_string());
+        }
+
+        // ② 只列不载
+        if out.content.contains("BUNDLE_SECRET_MARKER") {
+            return Err("附件内容被预加载进正文了 —— 清单只该列路径".to_string());
+        }
+
+        // ③ 平铺 skill 不挂空清单
+        let mut session2 = ToolSession::default();
+        let flat = load_skill(&state, &json!({ "name": "flat-one" }), &mut session2)
+            .map_err(|e| format!("加载平铺 skill 失败：{}", e.message))?;
+        if flat.content.contains("read_skill_file") {
+            return Err("平铺 skill 不该拼附件清单".to_string());
+        }
+        Ok(())
+    })();
+
     crate::infra::testpaths::cleanup(&scratch);
     result.unwrap();
 }

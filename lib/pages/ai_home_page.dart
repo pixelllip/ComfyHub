@@ -40,7 +40,18 @@ import '../widgets/workflow_viewer.dart';
 import '../widgets/zoomable_image_view.dart';
 import 'media_detail_page.dart';
 import 'detail_window_manager.dart';
+import 'skill_detail_dialog.dart';
 import 'train_page.dart';
+
+// 详情弹窗与正文拆节从这个文件搬到了 `skill_detail_dialog.dart`（这里已经八千多行）。
+// 再导出一次，老的引用方（用例、别的页面）不用跟着改 import。
+export 'skill_detail_dialog.dart'
+    show
+        SkillBodyView,
+        SkillDetailDialog,
+        SkillSection,
+        skillBodyFor,
+        skillBodyOf;
 
 part 'ai_home_ask_card.dart';
 part 'ai_home_context_panel.dart';
@@ -2645,16 +2656,35 @@ class _ToolCallCardState extends State<_ToolCallCard> {
     );
   }
 
+  /// 点快照卡 → **只读**详情弹窗：说明、规模、附带文件、这次加载的整段正文。
+  ///
+  /// 只给看、不给改：技能正文的真源在磁盘上（`skills/`），改它要走技能编辑，不在这里。
+  ///
+  /// 正文按 Markdown 排、按节折叠（见 [SkillBodyView]）：一份技能 4–9 万字，整段铺开
+  /// 既读不完也看不出版面；去掉 `<skill_content>` 包裹后，结构性的那几节默认收起，
+  /// 打开先看到规则本身。
+  ///
+  /// 弹窗的尺寸与内部排版见 [SkillDetailDialog]：它是一个**阅读器**，尺寸只由屏幕决定，
+  /// 正文多长都不影响标题栏和底部按钮的位置。
+  void _openSnapshotDetail() {
+    final skill = widget.call.skillSnapshot!;
+    // 正文取**快照里带回来的全文**（后端 `skillSnapshot.body`）；没有才退回工具回包的
+    // 原文（历史回放的 `tool_result.text`），再去掉 `<skill_content>` 包裹。
+    // ⚠ 不能直接用 `call.resultText`：流式那一刻它就是 400 字的摘要（`preview`），
+    //   点开详情永远是半句话（2026-12-06 用户："为什么老给我截断？"）。
+    final body = skillBodyFor(skill, widget.call.resultText);
+    showDialog<void>(
+      context: context,
+      // 标题栏右侧的关闭键已经给了明确的出口；点外面就关，会让"正读到一半"误触。
+      barrierDismissible: false,
+      builder: (_) => SkillDetailDialog(skill: skill, body: body),
+    );
+  }
+
   /// **skill 快照卡片**（`load_skill` 的结果，2026-12-01）。
   ///
-  /// 头一行与普通工具卡一样（图标 + 标题 + 状态 + 耗时），下面换成"这一份 skill 是什么"：
-  /// 名字与来源徽标 / 版本 / 指纹 / 正文规模 / 附带文件 / 正文开头。
-  /// 这些字段**全部来自后端当时读到的那份文件**——前端不重读磁盘，也不自己算指纹。
-  ///
-  /// 为什么值得单独一张卡：`load_skill` 回给模型的正文是包在 `<skill_content>` 里的整份
-  /// 规则，摘要只有开头几百字，普通工具卡看上去与"读了个配置文件"没区别，事后分不清
-  /// 这次到底加载的是哪一份、哪一版（同名 skill 可能被用户的版本覆盖或改过）。
-  /// 摘要靠 [AiToolCallState.displayTitle]（模型写的"为什么加载"），没有时退回技能名。
+  /// 头一行与普通工具卡一样（图标 + 标题 + 状态 + 耗时），第二行是 `技能名 · 来源 · 版本`。
+  /// 点它打开只读详情（[_openSnapshotDetail]）：正文不进卡片，卡片只是**入口**。
   Widget _buildSkillSnapshotBody(
     BuildContext context,
     ThemeData theme,
@@ -2671,127 +2701,78 @@ class _ToolCallCardState extends State<_ToolCallCard> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _expandTarget(
-          Tooltip(
-            message: '${_expanded ? '收起' : '展开'} ${skill.name} 的调用详情',
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Icon(Icons.auto_awesome_outlined, size: 14, color: color),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        headline,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.labelMedium,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    _StatusChip(label: call.status.label, color: color),
-                    if (call.elapsedLabel.isNotEmpty) ...[
+        // 整个标题块（两行）都是命中区：点了就打开详情。
+        Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            onTap: _openSnapshotDetail,
+            borderRadius: BorderRadius.circular(6),
+            child: Tooltip(
+              message: '查看 ${skill.name} 的详情',
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.auto_awesome_outlined, size: 14, color: color),
                       const SizedBox(width: 6),
-                      Text(call.elapsedLabel, style: detailStyle),
-                    ],
-                    if (call.isRunning) ...[
+                      Expanded(
+                        child: Text(
+                          headline,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelMedium,
+                        ),
+                      ),
                       const SizedBox(width: 6),
-                      const SizedBox(
-                        width: 12,
-                        height: 12,
-                        child: CircularProgressIndicator(strokeWidth: 2),
+                      _StatusChip(label: call.status.label, color: color),
+                      if (call.elapsedLabel.isNotEmpty) ...[
+                        const SizedBox(width: 6),
+                        Text(call.elapsedLabel, style: detailStyle),
+                      ],
+                      if (call.isRunning) ...[
+                        const SizedBox(width: 6),
+                        const SizedBox(
+                          width: 12,
+                          height: 12,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                      ],
+                      // 展开键只表明"点得开"：真正的内容在弹窗里，不在这里往下长
+                      const SizedBox(width: 4),
+                      Padding(
+                        padding: const EdgeInsets.all(2),
+                        child: Icon(
+                          Icons.chevron_right,
+                          size: 16,
+                          color: scheme.outline,
+                        ),
                       ),
                     ],
-                    // 这张卡展开后是**调用参数与完整回包**（快照本身已经摊在上面了）
-                    const SizedBox(width: 4),
-                    Padding(
-                      padding: const EdgeInsets.all(2),
-                      child: Icon(
-                        _expanded ? Icons.expand_less : Icons.expand_more,
-                        size: 16,
-                        color: scheme.outline,
-                      ),
-                    ),
-                  ],
-                ),
-                // 名字一行：`技能名 · 来源 · 版本`。技能名永远在，来源与版本有才画。
-                Padding(
-                  padding: const EdgeInsets.only(left: 20, top: 1),
-                  child: Text(
-                    [
-                      skill.name,
-                      if (skill.sourceLabel.isNotEmpty) skill.sourceLabel,
-                      if (skill.versionLabel.isNotEmpty) skill.versionLabel,
-                    ].join(' · '),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: detailStyle,
                   ),
-                ),
-              ],
-            ),
-          ),
-        ),
-        if (skill.description.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(top: 4),
-            child: Text(skill.description, style: theme.textTheme.bodySmall),
-          ),
-        // 规模与附带文件：一眼看出"这份 rules 有多大、有没有要我另读的参考文件"
-        Padding(
-          padding: const EdgeInsets.only(top: 2),
-          child: Text(
-            [
-              skill.sizeLabel,
-              if (skill.filesLabel.isNotEmpty) skill.filesLabel,
-              if (skill.digest.isNotEmpty) '指纹 ${skill.digest}',
-            ].join(' · '),
-            style: detailStyle,
-          ),
-        ),
-        if (skill.excerpt.isNotEmpty)
-          Container(
-            width: double.infinity,
-            margin: const EdgeInsets.only(top: 6),
-            padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
-            decoration: BoxDecoration(
-              color: AppSurfaces.fill(scheme),
-              borderRadius: BorderRadius.circular(6),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('正文开头', style: detailStyle),
-                const SizedBox(height: 2),
-                Text(
-                  skill.excerpt,
-                  maxLines: 6,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall,
-                ),
-              ],
-            ),
-          ),
-        if (_expanded)
-          Padding(
-            padding: const EdgeInsets.only(top: 6),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 320),
-              child: SingleChildScrollView(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _ToolSection(title: '调用参数', text: _argumentsText),
-                    _ToolSection(title: '调用结果', text: _resultText),
-                  ],
-                ),
+                  // 名字一行：`技能名 · 来源 · 版本`。技能名永远在，来源与版本有才画。
+                  Padding(
+                    padding: const EdgeInsets.only(left: 20, top: 1),
+                    child: Text(
+                      [
+                        skill.name,
+                        if (skill.sourceLabel.isNotEmpty) skill.sourceLabel,
+                        if (skill.versionLabel.isNotEmpty) skill.versionLabel,
+                      ].join(' · '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: detailStyle,
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
+        ),
       ],
     );
   }
+
 
   /// 普通工具卡：状态头 + 需要时给「批准 / 拒绝」+ 展开后的参数 / 结果 / 说明。
   Widget _buildToolBody(

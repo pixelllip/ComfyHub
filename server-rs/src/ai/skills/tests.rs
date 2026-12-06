@@ -245,6 +245,14 @@ fn snapshot_card_带描述版本字数与正文开头() {
         SNAPSHOT_EXCERPT_CHARS
     );
     assert_eq!(found.body.chars().count(), SNAPSHOT_EXCERPT_CHARS + 50);
+    // `body` 是**整份**正文：界面详情弹窗读的是它（2026-12-06，用户："为什么老给我截断？"）。
+    // 只认 `excerpt` 的话，流式那一刻消息块还没落库，界面手上只有事件 —— 点开永远是半句话。
+    assert_eq!(card["body"].as_str(), Some(found.body.as_str()));
+    assert!(
+        card["body"].as_str().unwrap().chars().count()
+            > card["excerpt"].as_str().unwrap().chars().count(),
+        "正文全文必须比摘录长，否则摘录还是被当成了正文"
+    );
     // 附带文件与 bundle_files 一致
     let listed = card["files"].as_array().unwrap();
     assert_eq!(listed.len(), files.len());
