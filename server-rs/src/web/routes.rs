@@ -2734,17 +2734,14 @@ pub(crate) fn query_prompts(
             // 从画廊存下来的预设，产物指向的是**自动捕获那条**提示词行，
             // 直连判定会使卡片显示「未关联」—— 而该图正是从该行保存的。
             //
-            // 已经算过 `with_media` 集合时就白拿（`hasMedia` 那次过滤顺便算的）。
-            item.media_count = match with_media.as_ref() {
-                Some(ids) => {
-                    if ids.binary_search(&item.id).is_ok() {
-                        counts.get(&item.id).copied().unwrap_or(0)
-                    } else {
-                        0
-                    }
-                }
-                None => counts.get(&item.id).copied().unwrap_or(0),
-            };
+            // ⚠ 这里以前写成"命中 `with_media` 才给数、否则 0"：`with_media` 只在**显式传了
+            //    `hasMedia`** 时才存在，而它装的是"**有**关联产物的那些 id" —— 决定的是
+            //   "这个预设有没有关联产物"，不是"这张卡片该显示几个"。于是 `hasMedia=1` 时
+            //   命中就取 `counts`、没命中的（本来就不该出现在结果里）取 0，看似无事；
+            //   真正出事的是**按 id 取单条**那条路（`search_prompts(id=…)` 走的是
+            //   `get_prompt_dto`，那里刻意不现算，`media_count` 恒为 0）。
+            //   现在数一律以 `counts` 为准，单一来源。
+            item.media_count = counts.get(&item.id).copied().unwrap_or(0);
         }
         Ok(Paged::new(items, total, page, size))
     })

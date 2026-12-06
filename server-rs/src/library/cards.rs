@@ -489,6 +489,20 @@ fn search_tokens(q: &str) -> Vec<String> {
     out
 }
 
+/// 库里这类卡一共几张（不跟 `limit` 走）。
+///
+/// 存在的理由只有一条：AI 工具的结果**带 `limit`**（默认 5），而模型会把"命中 N 张"
+/// 读成"本机一共 N 张"—— 2026-12-05 现场：画风卡库里有一批，`search_style_cards`
+/// 默认只回 5 张，AI 据此对用户说"你库里五张画风卡，三张是墨水"，再顺手把水墨定成了
+/// 这次的方向。**没有总数**，模型就没法知道自己看到的是不是全部。
+pub fn count(conn: &Connection, kind: CardKind) -> rusqlite::Result<i64> {
+    conn.query_row(
+        &format!("SELECT COUNT(*) FROM {table}", table = kind.table()),
+        [],
+        |row| row.get(0),
+    )
+}
+
 pub fn list(
     conn: &Connection,
     kind: CardKind,
@@ -1090,6 +1104,18 @@ fn missing_prompt(card: &CardDto) -> bool {
 }
 
 /// `search_character_cards` / `search_style_cards`：查本机存下来的卡片。
+///
+/// # 返回里必须带"库里一共几张"（2026-12-05 用户报）
+///
+/// 这两条工具**默认只回 5 张**，而以前正文第一句就是「画风卡：命中 5 张」，json 里的
+/// `count` 也是本页条数。模型于是把"这一页"当成了"本机的全部卡片"：现场是它看到 5 张里
+/// 3 张水墨，就认定用户的库是水墨为主，顺手把水墨定成了这次的方向 —— 用户的原话是
+/// "谁问你用水墨了？"。
+///
+/// 所以现在三处一起交代：① 正文第一句给出 `total`；② 被 `limit` 截过时**明写
+/// "只列了前 N 张、还有 M 张没列"** 并给出怎么往下看；③ json 补 `total` / `returned` /
+/// `hasMore`（界面与模型读同一份事实）。**搜不到时也一样**：要写清"库里共 N 张、
+/// 只是没有匹配这个词的"，否则模型会说"你库里没有这张卡"。
 pub fn tool_search(
     state: &AppState,
     kind: CardKind,
@@ -1099,6 +1125,9 @@ pub fn tool_search(
     let limit = arg_i64(arguments, "limit")
         .unwrap_or(5)
         .clamp(1, MAX_LIBRARY_RESULTS);
+    let total = state
+        .with(|conn| count(conn, kind))
+        .map_err(api_failure)?;
     let cards = state
         .with(|conn| list(conn, kind, query.as_deref(), limit as usize))
         .map_err(api_failure)?;
@@ -1119,13 +1148,30 @@ pub fn tool_search(
         return Err(crate::tools::tools::ToolFailure::new(
             "NOT_FOUND",
             format!(
-                "本机没有匹配的{}（关键字：{}）。下一步：{next}",
+                // 必须带上"库里一共几张"：有没有这张卡（库里空 / 有卡但这个词没命中）
+                // 决定模型下一步做的是"去存一张"还是"换个词再查"，它猜错就会说
+                // "你库里没有这张卡"。
+                "本机{}里没有匹配「{}」的（库里共 {total} 张）。下一步：{next}",
                 kind.label(),
                 query.unwrap_or_else(|| "（空）".to_string())
             ),
         ));
     }
-    let mut text = format!("{}：命中 {} 张\n", kind.label(), cards.len());
+    let shown = cards.len() as i64;
+    let mut text = if shown < total {
+        format!(
+            "{}：命中 {shown} 张，只列了前 {shown} 张 —— **本机一共有 {total} 张，\
+             还有 {} 张这次没列出来**（这里不是全部，别把这几张当成本机的全部卡片）。\
+             要看更多就传 limit（上限 {MAX_LIBRARY_RESULTS}）或加 query 缩小范围。\n",
+            kind.label(),
+            total - shown
+        )
+    } else {
+        format!(
+            "{}：命中 {shown} 张（本机一共 {total} 张，这次全部列出来了）\n",
+            kind.label()
+        )
+    };
     for card in cards.iter() {
         text.push('\n');
         text.push_str(&render_card(kind, card));
@@ -1147,7 +1193,12 @@ pub fn tool_search(
     }
     text.push_str(&siblings_line(kind, &related));
     let payload = serde_json::json!({
+        // `count` 是本页条数（老调用方读它），`total` 才是"库里一共几张"：
+        // 两个都给，是为了让"只列了 5 张"这件事在任何读取路径上都拿得到。
         "count": cards.len(),
+        "total": total,
+        "returned": cards.len(),
+        "hasMore": shown < total,
         "items": cards.iter().map(card_json).collect::<Vec<_>>(),
         "related": related.iter().map(card_json).collect::<Vec<_>>(),
     });

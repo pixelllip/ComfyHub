@@ -829,3 +829,75 @@ fn 找不到卡时列出名字相近的() {
         err.message
     );
 }
+
+/// **默认只回 5 张时，必须写明本机一共几张**（2026-12-05 用户报）。
+///
+/// 现场：AI 生成提示词前查了 `search_style_cards`，拿到默认的 5 条（其中 3 条是水墨），
+/// 就当成"用户库里的全部画风卡"，顺手把水墨定成了这次的方向 —— 用户的原话是
+/// "谁问你用水墨了？"。判据只有一条：**返回里的条数不许被读成总数**，
+/// 所以正文第一句与 json 的 `total` 都必须是库里真实的总数。
+#[test]
+fn 工具_搜索只列一部分时写明本机一共几张() {
+    let conn = conn();
+    // 12 张画风卡，标题各不相同（免得被当成同名合并）
+    for i in 0..12 {
+        create(&conn, CardKind::Style, &input(&format!("画风{i}"))).unwrap();
+    }
+    let state = AppState::new(
+        conn,
+        ":memory:",
+        crate::infra::testpaths::scratch("cards-total"),
+    );
+
+    let out = tool_search(&state, CardKind::Style, &serde_json::json!({})).unwrap();
+    // ① 默认 5 条，但正文要说清"一共 12 张、还有 7 张没列"
+    assert_eq!(out.payload["count"], 5, "默认仍只回 5 条");
+    assert_eq!(out.payload["total"], 12, "{}", out.payload);
+    assert_eq!(out.payload["returned"], 5, "{}", out.payload);
+    assert_eq!(out.payload["hasMore"], true, "{}", out.payload);
+    assert!(
+        out.content.contains("本机一共有 12 张"),
+        "正文第一句就要给出总数：{}",
+        out.content
+    );
+    assert!(
+        out.content.contains("还有 7 张这次没列出来"),
+        "少了这句，模型会把这一页当全集：{}",
+        out.content
+    );
+    assert!(
+        out.content.contains("别把这几张当成本机的全部卡片"),
+        "{}",
+        out.content
+    );
+
+    // ② 列全了就说"全部列出来了"（不许反过来让模型以为还有没列完的）
+    let all = tool_search(
+        &state,
+        CardKind::Style,
+        &serde_json::json!({ "limit": 20 }),
+    )
+    .unwrap();
+    assert_eq!(all.payload["total"], 12, "{}", all.payload);
+    assert_eq!(all.payload["hasMore"], false, "{}", all.payload);
+    assert!(
+        all.content.contains("这次全部列出来了"),
+        "{}",
+        all.content
+    );
+    assert!(!all.content.contains("没列出来"), "{}", all.content);
+
+    // ③ 搜不到时也要给出库里的总数：否则模型会说"你库里没有这张卡"
+    let err = tool_search(
+        &state,
+        CardKind::Style,
+        &serde_json::json!({ "query": "水墨" }),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "NOT_FOUND");
+    assert!(
+        err.message.contains("库里共 12 张"),
+        "没命中 ≠ 库里没有：{}",
+        err.message
+    );
+}

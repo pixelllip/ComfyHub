@@ -1223,6 +1223,9 @@ pub fn media_counts_of_presets(
     }
 
     /// 走散的产物 / 预设按这个 key 归并；`normalize` 结果本就有序去重，直接拼串。
+    ///
+    /// 负提示词走 [`normalize_negative`]（与 `same_group` 同一个函数）：`None` 与空白串
+    /// 在判据里是同一件事，两边必须用同一把尺子，否则 `NULL` 与 `''` 会在计数表里分叉。
     fn key_of(kind: &str, positive: &str, negative: Option<&str>) -> String {
         let pos = normalize(positive).join("\u{1}");
         let neg = normalize_negative(negative).join("\u{1}");
@@ -1261,6 +1264,10 @@ pub fn media_counts_of_presets(
     }
 
     // 2) 一次扫描同 kind 的产物：每行只 normalize 一次，累计到计数表
+    //
+    // ⚠ `kind` 两列都可能大小写 / 前后空格不一致（`IMAGE` / `image `），`same_group` 比的是
+    //   `trim + 大写`。这里把**两边**都折成大写再配对（以前只有产物那一侧 `UPPER(TRIM())`，
+    //   预设侧只有 Rust 里 `to_uppercase`，`' image'` 与 `'IMAGE'` 就对不上 —— 2026-12-05 修）。
     let kinds: Vec<String> = {
         let mut v: Vec<String> = want
             .iter()

@@ -307,6 +307,26 @@ async fn preset_media_matches_by_normalized_prompt() {
     let (status, empty) = get_json(app.clone(), "/api/presets/999/media").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(empty, serde_json::json!([]));
+
+    // `mediaCount` 与"有没有关联产物"不是一回事：带 `hasMedia` 过滤时**每一条命中都该
+    // 给出真实张数**（2026-12-05 修：以前那条分支会在某些路径上回 0，卡片写"0 张"，
+    // 点进去却是一屏图）。判据仍只有一份（`media_counts_of_presets`）。
+    let (status, filtered) = get_json(
+        app.clone(),
+        "/api/prompts?hasMedia=1&size=50",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let rows = filtered["items"].as_array().expect("分页信封里要有 items");
+    let row = rows
+        .iter()
+        .find(|p| p["id"] == serde_json::json!(10))
+        .expect("hasMedia=1 时这条预设（有一条同款产物）必须在结果里");
+    let media_count = row["mediaCount"].as_i64().unwrap_or(-1);
+    assert!(
+        media_count >= 1,
+        "有关联产物的预设，张数不能是 0：{row}"
+    );
 }
 
 #[tokio::test]

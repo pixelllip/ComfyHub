@@ -2148,16 +2148,35 @@ fn search_prompts(state: &AppState, arguments: &Value) -> Result<ToolOutcome, To
         .filter(|q| !q.is_empty())
         .map(str::to_string);
 
-    let items = if let Some(id) = id {
-        // 按 id 取那一条（与 `/api/prompts/{id}` 同一个取法：标签 + 产物数一起补齐）
-        vec![crate::web::routes::get_prompt_dto(state, id).map_err(|_| {
+    let (items, total) = if let Some(id) = id {
+        // 按 id 取那一条（与 `/api/prompts/{id}` 同一个取法：标签一起补齐）。
+        //
+        // ⚠ 产物数要**在这里补齐**（2026-12-05）：`get_prompt_dto`（详情接口）为了不拖慢
+        //    详情页把 `media_count` 固定成 0，而它自己的注释写着"列表接口仍给准确数字"。
+        //    按 id 取走的这条正好绕过了列表接口 —— 于是正文写"产物 0 张"、下一行却列出
+        //    「关联产物: b.png (#2)、a.png (#1)」，模型会照着"0 张"下结论。
+        //    判据仍只有一份（`media_counts_of_presets`，与卡片同一个来源）。
+        let mut prompt = crate::web::routes::get_prompt_dto(state, id).map_err(|_| {
             ToolFailure::new(
                 "NOT_FOUND",
                 format!("库里没有 id={id} 的提示词；用 query 搜一下角色名或 tag 片段"),
             )
-        })?]
+        })?;
+        prompt.media_count = state
+            .with(|conn| {
+                crate::media::collection::media_counts_of_presets(conn, &[id])
+                    .map_err(crate::web::routes::as_sql_error)
+            })
+            .ok()
+            .and_then(|counts| counts.get(&id).copied())
+            .unwrap_or(0);
+        // 按 id 取的是"就这一条"，没有分页，total 就是 1
+        (vec![prompt], 1i64)
     } else {
-        crate::web::routes::query_prompts(
+        // 分页信封里的 `total` 是"匹配这条查询的一共几条"，**不能丢**：只拿 `items.len()`
+        // 当命中数的话，模型会把"这一页 5 条"读成"库里只有 5 条"（2026-12-05 与
+        // `search_style_cards` 同一个病，见 `cards::tool_search` 的文件头）。
+        let page = crate::web::routes::query_prompts(
             state,
             &crate::web::routes::PromptQuery {
                 q: query.clone(),
@@ -2172,15 +2191,18 @@ fn search_prompts(state: &AppState, arguments: &Value) -> Result<ToolOutcome, To
                 has_media: None,
             },
         )
-        .map_err(library_failure)?
-        .items
+        .map_err(library_failure)?;
+        (page.items, page.total)
     };
 
     if items.is_empty() {
         return Err(ToolFailure::new(
             "NOT_FOUND",
             format!(
-                "库里没有匹配的提示词（关键字：{}）。换个词再搜（角色名 / 作品名 / 一个 tag），\
+                // 带上库里的总数：模型要靠它分清"库里一条都没有"与"这个词没命中"，
+                // 猜错就会对用户说"库里没有写这个角色的提示词"。
+                "提示词库里没有匹配「{}」的（库里共 {total} 条）。\
+                 换个词再搜（角色名 / 作品名 / 一个 tag），\
                  或者换 `comfy_list_workflows` 找本机的工作流文件 —— **不要**因为库里没有就自己编 tag。",
                 query.as_deref().unwrap_or("（空）")
             ),
@@ -2199,6 +2221,16 @@ fn search_prompts(state: &AppState, arguments: &Value) -> Result<ToolOutcome, To
         items.len(),
         id.map(|i| format!("（id={i}）")).unwrap_or_default()
     ));
+    // 只列了一部分时必须**当场说明**（见本函数开头那段注释）：默认只回 5 条，
+    // 而库里的提示词动辄上百条 —— 不说这句，模型会把一页当全集。
+    let shown = items.len() as i64;
+    if id.is_none() && shown < total {
+        text.push_str(&format!(
+            "⚠ 这里只列了前 {shown} 条，**匹配这条查询的一共 {total} 条**，还有 {} 条没列出来\
+             （不是全部）。要看更多就传 limit（上限 {MAX_LIBRARY_RESULTS}）或换个更具体的词。\n",
+            total - shown
+        ));
+    }
     for (index, prompt) in items.iter().enumerate() {
         text.push('\n');
         text.push_str(&format!(
@@ -2311,6 +2343,10 @@ fn search_prompts(state: &AppState, arguments: &Value) -> Result<ToolOutcome, To
 
     let payload = json!({
         "count": items.len(),
+        // 与正文同一份事实（界面与模型读同一个数）：这一页几条、匹配的一共几条。
+        "total": total,
+        "returned": items.len(),
+        "hasMore": id.is_none() && shown < total,
         "items": items
             .iter()
             .zip(examples.iter())

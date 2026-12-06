@@ -1373,7 +1373,12 @@ fn search_prompts_按关联产物给媒体_id_与文件名_和用户认知一致
         json!({"id": second, "fileName": "b.png"}),
         "文件名也要给（用户只认它），并与 id 一一对应"
     );
-    assert_eq!(out.payload["items"][0]["mediaCount"], json!(2));
+    assert_eq!(
+        out.payload["items"][0]["mediaCount"],
+        json!(2),
+        "张数要与关联产物一致（2026-12-05：`hasMedia` 过滤那条路把张数冲成 0）：{}",
+        out.payload
+    );
     assert!(
         out.content
             .contains(&format!("关联产物: b.png（#{second}）、a.png（#{first}）")),
@@ -1405,6 +1410,25 @@ fn search_prompts_按关联产物给媒体_id_与文件名_和用户认知一致
     let bare = search_prompts(&state, &json!({ "id": 3 })).unwrap();
     assert_eq!(bare.payload["items"][0]["exampleMediaIds"], json!([]));
     assert_eq!(bare.payload["items"][0]["exampleMedia"], json!([]));
+
+    // 按 id 取单条（`search_prompts(id=…)`）与按关键字搜，两边的"张数"必须是**同一个数**
+    // （2026-12-05：按 id 那条走的是 `get_prompt_dto`，它刻意不现算、恒为 0；
+    //  于是正文写"产物 0 张"，下一行却列着两张图）。
+    let by_query = search_prompts(&state, &json!({ "query": "a girl in the rain" })).unwrap();
+    let by_id_count = out.payload["items"][0]["mediaCount"].as_i64();
+    let by_query_row = by_query
+        .payload["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == json!(1))
+        .expect("关键字搜要能搜到这条预设");
+    assert_eq!(
+        by_query_row["mediaCount"].as_i64(),
+        by_id_count,
+        "按 id 与按关键字取到的张数不一致"
+    );
+    assert_eq!(by_id_count, Some(2));
     assert!(
         !bare.content.contains("关联产物:"),
         "没出过图就别列这一行：{}",
