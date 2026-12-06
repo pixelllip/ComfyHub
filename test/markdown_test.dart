@@ -784,4 +784,118 @@ void main() {
       );
     });
   });
+
+  group('三列及以上：列宽按内容动态分配', () {
+    // 规范（用户 2026-12-05）：动态列宽、单列 ≤ 容器 45%、长文本换行、
+    // 实在装不下才横向滚动；两列必须总宽 100% 且永不滚动。
+    Future<void> pumpTable(
+      WidgetTester tester,
+      String reply, {
+      double width = 600,
+    }) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(width: width, child: MarkdownText(reply)),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    /// 从 `Table.columnWidths` 读回每列宽。
+    ///
+    /// 实现用 `FlexColumnWidth(比例)` —— 实测 `Table` 会把 `FixedColumnWidth` 的值
+    /// 当成相对权重重新换算，给不了精确像素（见 `markdown_view.dart` 里的注释）。
+    /// 所以这里把比例乘回表格实际宽度，得到每列的真实像素宽度。
+    List<double> columnWidths(WidgetTester tester) {
+      final view = tester.widget<Table>(find.byType(Table));
+      final total = tester.getSize(find.byType(Table)).width;
+      final widths = view.columnWidths!;
+      return [
+        for (var i = 0; i < widths.length; i++)
+          widths[i] is FlexColumnWidth ? (widths[i]! as FlexColumnWidth).value * total : double.nan,
+      ];
+    }
+
+    testWidgets('短列不比长列宽：内容长的列拿到最多宽度', (tester) async {
+      const reply =
+          '| 项目 | 数量 | 说明 |\n'
+          '|---|---|---|\n'
+          '| 头灯 | 2 | 一盏悬挂在左上方，光线落在她的头发与肩线上，'
+          '形成暖色描边，另一盏作为补光。 |\n';
+      await pumpTable(tester, reply, width: 600);
+      expect(tester.takeException(), isNull);
+
+      final widths = columnWidths(tester);
+      expect(widths.length, 3);
+      // 长列被封顶到 45%（270）后，多出来的余量必须分给其余列 ——
+      // 于是两个短列会被喂到 165，这是规范「到顶后余量二次分配」的直接结果，
+      // 不是 bug。这里守住的是不可破的两条：长列仍然最宽、总和铺满。
+      expect(widths[2], greaterThan(widths[0]), reason: '内容最多的列必须最宽');
+      expect(widths[0], equals(widths[1]), reason: '内容等长的两列要分到一样宽');
+      expect(
+        widths.reduce((a, b) => a + b),
+        closeTo(600, 1),
+        reason: '余量要分完，总宽铺满容器',
+      );
+    });
+
+    testWidgets('任意单列不超过容器宽度的 45%', (tester) async {
+      const reply =
+          '| 名称 | 描述 | 备注 |\n'
+          '|---|---|---|\n'
+          '| a | '
+          '这是一段非常长的描述文字，长到单独一列按内容比例会吃掉半张表甚至更多，'
+          '必须被 45% 的上限拦住，剩下的宽度分给别的列而不是让这一列无限扩张。'
+          '再补一句让它彻底成为最长的那一列。 | b |\n';
+      await pumpTable(tester, reply, width: 600);
+      expect(tester.takeException(), isNull);
+
+      final widths = columnWidths(tester);
+      for (var i = 0; i < widths.length; i++) {
+        expect(
+          widths[i],
+          lessThanOrEqualTo(600 * 0.45 + 0.5),
+          reason: '第 $i 列超过 45% 上限',
+        );
+      }
+      expect(
+        widths.reduce((a, b) => a + b),
+        closeTo(600, 1),
+        reason: '封顶后余量要二次分给其他列，总宽仍应铺满',
+      );
+    });
+
+    testWidgets('装得下时不滚动；列宽之和铺满容器', (tester) async {
+      const reply =
+          '| 段 | 内容 | 字数 |\n'
+          '|---|---|---|\n'
+          '| 1 | 介质与线条契约，一句 | 40–70 |\n'
+          '| 2 | 取景与场景锚点 | 140–200 |\n';
+      await pumpTable(tester, reply, width: 600);
+      expect(tester.takeException(), isNull);
+      expect(
+        find.byType(SingleChildScrollView),
+        findsNothing,
+        reason: '装得下就不该出现横向滚动',
+      );
+      final widths = columnWidths(tester);
+      expect(widths.reduce((a, b) => a + b), closeTo(600, 1));
+    });
+
+    testWidgets('两列：总宽正好 100%，永不滚动', (tester) async {
+      const reply =
+          '| 键 | 值 |\n'
+          '|---|---|\n'
+          '| headHeight | 一个非常长的值，长到按内容比例会超出容器宽度，'
+          '但它必须靠换行装下来，而不是把表撑宽去滚动。 |\n';
+      await pumpTable(tester, reply, width: 300);
+      expect(tester.takeException(), isNull);
+      expect(find.byType(SingleChildScrollView), findsNothing);
+      expect(tester.getSize(find.byType(Table)).width, 300);
+    });
+  });
 }

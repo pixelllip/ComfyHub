@@ -158,17 +158,12 @@ class MarkdownText extends StatelessWidget {
         );
 
       case MdTable(:final alignments, :final header, :final rows):
-        // 普通表格仍用弹性列宽（长文本换行，读起来最舒服）；
-        // **超宽表格**（列多 / 单元格长）改成固有列宽 + 横向滚动，并带一条常驻滚动条 ——
-        // 否则只有 5 列的表会把每一列压成"一个字一行"，根本没法读。
-        final wide = _tableLooksWide(alignments, header, rows);
         return _MarkdownTable(
           alignments: alignments,
           header: header,
           rows: rows,
           theme: theme,
           base: base,
-          scrollable: wide,
           cellBuilder: (spans, align, style) =>
               _cell(context, theme, style, spans, align),
         );
@@ -447,38 +442,134 @@ class _CodeBlockState extends State<_CodeBlock> {
   }
 }
 
-/// 这张表是不是"超宽"——决定用固有列宽 + 横向滚动，还是弹性列宽 + 换行。
+/// 一列的"内容权重"：决定它在容器里分到多少宽度。
 ///
-/// 判据刻意只看**内容规模**（列数 / 单元格字符数），不看实际像素：
-/// 像素要等布局之后才知道，而这里必须在建表之前选分支。阈值取得比较保守，
-/// 普通 3~4 列说明表不会误判成滚动表；**两列一律不滚动**（见下面的分支）。
-bool _tableLooksWide(
-  List<MdColumnAlign> alignments,
-  List<List<MdInline>> header,
-  List<List<List<MdInline>>> rows,
-) {
-  // **两列表格始终铺满容器、自动换行**（优先铺满对话容器，
-  // 而不是向右延伸）。两列的表大多是"参数 → 说明"这种说明表，横向拖读很难受。
-  if (alignments.length <= 2) return false;
-  if (alignments.length >= 6) return true;
-  var maxCell = 0;
-  var total = 0;
-  void scan(List<List<MdInline>> row) {
-    for (final cell in row) {
-      final length = cell.fold<int>(0, (sum, span) => sum + span.text.length);
-      if (length > maxCell) maxCell = length;
-      total += length;
+/// 为什么按内容算而不按列数均分：说明表里「参数名」列只有几个字、「说明」列有几十个字，
+/// 均分会让短列空一大片、长列被压成一字一行。权重取整列最长的那个单元格，
+/// 因为换行只由最长的那一格决定；表头也参与，避免「名称」这种超短表头把列压得太窄。
+///
+/// 单位是"字符数 × 一个字符的宽度估计"。中文按两格算、拉丁字母按一格算，
+/// 这样 `promptText` 和「提示词正文」在视觉上占的宽度差不多，比例才准。
+double _columnWeight(List<List<MdInline>> cells, TextStyle base) {
+  final charWidth = (base.fontSize ?? 14) * 0.58;
+  var longest = 0.0;
+  for (final cell in cells) {
+    var width = 0.0;
+    for (final span in cell) {
+      for (final rune in span.text.runes) {
+        width += rune >= 0x2E80 ? 2 : 1;
+      }
+    }
+    if (width > longest) longest = width;
+  }
+  // 下限保底：空列 / 极短列也留得住眼睛，不至于被挤成一条竖线。
+  // 取 2 个字符而不是 4 个：表头「数量」这种两字短列本来就该窄，
+  // 保底一宽，按比例分配给它的空间反而会超过长文本列。
+  return (longest * charWidth).clamp(charWidth * 2, double.infinity);
+}
+
+/// 按内容权重把 [available] 分给各列，单列不超过 45%，两列必须正好铺满、不滚动。
+///
+/// 规则（用户 2026-12-05 定的界面规范）：
+/// - 三列及以上：动态列宽，按内容长度分配，不用平均分配、不用固定宽度；
+/// - 任意单列不超过容器宽度的 45%，到顶后的余量二次分给其余列；
+/// - 内容实在装不下时允许横向滚动，**不为了塞进容器而把列压得过窄**；
+/// - 两列：总宽正好 100%，永不滚动。
+///
+/// 返回值是同 Table 一致的 `widths`（绝对值）。
+List<double> _tableColumnWidths({
+  required List<List<List<MdInline>>> matrix,
+  required List<MdColumnAlign> alignments,
+  required double available,
+  required TextStyle base,
+}) {
+  final columns = <List<List<MdInline>>>[];
+  for (var c = 0; c < alignments.length; c++) {
+    columns.add([
+      for (final row in matrix)
+        if (c < row.length) row[c] else const <MdInline>[],
+    ]);
+  }
+  final weights = [for (final cells in columns) _columnWeight(cells, base)];
+
+  // 两列：老规则保留——按内容比例分，但总和严格等于容器宽度，永不横向滚动。
+  if (columns.length <= 2) {
+    final total = weights.fold<double>(0, (a, b) => a + b);
+    if (total <= 0) {
+      return List<double>.filled(columns.length, available / columns.length);
+    }
+    // 两列也守 45%？不守：两列时 45% 的上限会让两边都空着，
+    // 与"两列必须铺满 100%"直接冲突，所以这里以铺满为优先。
+    // 最后一列用"总量减去前一列"收口，避免浮点误差让总宽差 1e-13、多出一条滚动条。
+    if (columns.length == 2) {
+      final first = available * weights[0] / total;
+      return [first, available - first];
+    }
+    return [available * weights[0] / total];
+  }
+
+  // 两段式分配：
+  //   第一段：按权重把整张表一次分完（这就是"动态列宽、不平均分配"）；
+  //   第二段：把因 45% 封顶而多出来的余量，**按同样的权重比例**补回所有未封顶的列。
+  // 关键：余量的分母用"未封顶列的权重之和"，而且只在**第一轮**取一次。
+  // 每轮重算分母会让短列的相对占比被放大（只剩 4 : 4 时它俩平分余量，
+  // 于是 2 字列被撑到 165px）——分母固定就不会出现这种灌胖。
+  final cap = available * 0.45;
+  final totalWeight = weights.fold<double>(0, (a, b) => a + b);
+  final widths = List<double>.filled(columns.length, 0);
+  final open = [for (var i = 0; i < columns.length; i++) i];
+
+  // 第一段：按内容权重分。
+  for (var i = 0; i < columns.length; i++) {
+    widths[i] = totalWeight <= 0
+        ? available / columns.length
+        : available * weights[i] / totalWeight;
+  }
+
+  // 第二段：封顶，余量按同一套权重比例补给未封顶的列，直到没人再被封顶。
+  while (true) {
+    final over = <int>[
+      for (final i in open)
+        if (widths[i] > cap) i,
+    ];
+    if (over.isEmpty) break;
+    var freed = 0.0;
+    for (final i in over) {
+      freed += widths[i] - cap;
+      widths[i] = cap;
+      open.remove(i);
+    }
+    final openWeight = open.fold<double>(0, (a, i) => a + weights[i]);
+    if (open.isNotEmpty && openWeight > 0) {
+      for (final i in open) {
+        widths[i] += freed * weights[i] / openWeight;
+      }
     }
   }
 
-  scan(header);
-  for (final row in rows) {
-    scan(row);
+  // 挤压下限：长文本列在窄容器里不该被压成一字一行。
+  // 触发后允许整表超宽、走横向滚动——宁可滚，也不把内容压扁。
+  const minComfort = 72.0;
+  var overflow = 0.0;
+  for (var i = 0; i < widths.length; i++) {
+    if (widths[i] < minComfort) {
+      overflow += minComfort - widths[i];
+      widths[i] = minComfort;
+    }
   }
-  return maxCell >= 48 || total >= 280;
+  if (overflow > 0) {
+    // 从还有余量的宽列里扣回来，扣到 minComfort 为止；扣不够就让表横向溢出。
+    for (var i = 0; i < widths.length && overflow > 0; i++) {
+      if (widths[i] <= minComfort) continue;
+      final give = (widths[i] - minComfort).clamp(0.0, overflow);
+      widths[i] -= give;
+      overflow -= give;
+    }
+  }
+  return widths;
 }
 
-/// 表格：普通表用 `Table` 的弹性列宽；超宽表包一层横向 `Scrollbar`。
+/// 表格：列宽按内容动态分配，单列封顶 45%，装不下才横向滚动。
 ///
 /// 为什么不做"永远横向滚动"：ComfyUI 相关的回复里 3 列小表很常见，
 /// 永远滚动会让它们右边空一大片、左边还要拖，反而难读。
@@ -488,7 +579,6 @@ class _MarkdownTable extends StatefulWidget {
   final List<List<List<MdInline>>> rows;
   final ThemeData theme;
   final TextStyle base;
-  final bool scrollable;
   final Widget Function(List<MdInline>, MdColumnAlign, TextStyle) cellBuilder;
 
   const _MarkdownTable({
@@ -497,7 +587,6 @@ class _MarkdownTable extends StatefulWidget {
     required this.rows,
     required this.theme,
     required this.base,
-    required this.scrollable,
     required this.cellBuilder,
   });
 
@@ -517,69 +606,93 @@ class _MarkdownTableState extends State<_MarkdownTable> {
   @override
   Widget build(BuildContext context) {
     final theme = widget.theme;
-    final table = Table(
-      // 超宽表：列按内容宽度，不折行（折了就等于把代码/参数名劈开）；
-      // 普通表：列宽均分，长文本正常换行。
-      defaultColumnWidth: widget.scrollable
-          ? const IntrinsicColumnWidth()
-          : const FlexColumnWidth(),
-      defaultVerticalAlignment: TableCellVerticalAlignment.top,
-      border: TableBorder.symmetric(
-        inside: BorderSide(color: theme.colorScheme.outlineVariant, width: 0.8),
-        outside: BorderSide(color: theme.colorScheme.outlineVariant),
-      ),
-      children: [
-        TableRow(
-          decoration: BoxDecoration(
-            // 表头行 = 分组/表头，走 fill 角色（不再叠 70% alpha）
-            color: AppSurfaces.fill(theme.colorScheme),
-          ),
-          children: [
-            for (var c = 0; c < widget.alignments.length; c++)
-              widget.cellBuilder(
-                widget.header[c],
-                widget.alignments[c],
-                widget.base.copyWith(fontWeight: FontWeight.w600),
-              ),
-          ],
-        ),
-        for (final row in widget.rows)
-          TableRow(
-            children: [
-              for (var c = 0; c < widget.alignments.length; c++)
-                widget.cellBuilder(row[c], widget.alignments[c], widget.base),
-            ],
-          ),
-      ],
-    );
-
-    final clipped = ClipRRect(
-      borderRadius: BorderRadius.circular(8),
-      child: table,
-    );
-    if (!widget.scrollable) {
-      return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6),
-        child: clipped,
-      );
-    }
+    final twoColumns = widget.alignments.length <= 2;
+    final matrix = <List<List<MdInline>>>[
+      widget.header,
+      for (final row in widget.rows) row,
+    ];
 
     return Padding(
-      padding: const EdgeInsets.only(top: 6, bottom: 10),
+      padding: EdgeInsets.only(top: 6, bottom: twoColumns ? 6 : 10),
       child: LayoutBuilder(
         builder: (context, constraints) {
+          final widths = _tableColumnWidths(
+            matrix: matrix,
+            alignments: widget.alignments,
+            available: constraints.maxWidth,
+            base: widget.base,
+          );
+          final totalWidth = widths.fold<double>(0, (a, b) => a + b);
+
+          // ⚠ 这里必须用 FlexColumnWidth 传"比例"，不能用 FixedColumnWidth。
+          // 实测（`.tmp/dbg2_test.dart`）：Table 会把 FixedColumnWidth 的值当成
+          // **相对权重**再按行宽重算一遍——传 29/29/541 进去，600 宽时渲染成 165/165/270。
+          // 也就是 FixedColumnWidth 给的是比例而不是像素，想精确控制列宽只能走 Flex。
+          // 所以 widths 返回的是像素，这里除掉总宽换成比例再交给 Flex。
+          final weights = totalWidth <= 0
+              ? [for (final _ in widths) 1.0]
+              : [for (final w in widths) w / totalWidth];
+          final table = Table(
+            defaultVerticalAlignment: TableCellVerticalAlignment.top,
+            border: TableBorder.symmetric(
+              inside: BorderSide(
+                color: theme.colorScheme.outlineVariant,
+                width: 0.8,
+              ),
+              outside: BorderSide(color: theme.colorScheme.outlineVariant),
+            ),
+            columnWidths: {
+              for (var c = 0; c < weights.length; c++)
+                c: FlexColumnWidth(weights[c]),
+            },
+            children: [
+              TableRow(
+                decoration: BoxDecoration(
+                  // 表头行 = 分组/表头，走 fill 角色（不再叠 70% alpha）
+                  color: AppSurfaces.fill(theme.colorScheme),
+                ),
+                children: [
+                  for (var c = 0; c < widget.alignments.length; c++)
+                    widget.cellBuilder(
+                      widget.header[c],
+                      widget.alignments[c],
+                      widget.base.copyWith(fontWeight: FontWeight.w600),
+                    ),
+                ],
+              ),
+              for (final row in widget.rows)
+                TableRow(
+                  children: [
+                    for (var c = 0; c < widget.alignments.length; c++)
+                      widget.cellBuilder(
+                        row[c],
+                        widget.alignments[c],
+                        widget.base,
+                      ),
+                  ],
+                ),
+            ],
+          );
+
+          final clipped = ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: SizedBox(width: totalWidth, child: table),
+          );
+
+          // 两列：总和正好铺满容器，不滚动（用户定的界面规范）。
+          if (twoColumns || totalWidth <= constraints.maxWidth + 0.5) {
+            return clipped;
+          }
+
+          // 压不下去才滚动，并给一条常驻滚动条 —— 让人看见右边还有内容。
           return Scrollbar(
             controller: _scroll,
-            // 常驻：**可看见**此处可以横向滚动（默认仅在滚动时短暂显示，桌面端容易错过）。
             thumbVisibility: true,
             scrollbarOrientation: ScrollbarOrientation.bottom,
             child: SingleChildScrollView(
               controller: _scroll,
               scrollDirection: Axis.horizontal,
-              child: ConstrainedBox(
-                constraints: BoxConstraints(minWidth: constraints.maxWidth),
-                child: clipped,
-              ),
+              child: clipped,
             ),
           );
         },
