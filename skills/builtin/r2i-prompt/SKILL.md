@@ -1,9 +1,9 @@
 ---
 
 name: r2i-prompt
-description: 把角色卡、画风卡和参考图按七段骨架写成英文成品提示词。人物段任何景别都不超过场景段；场景段承担记忆点、视觉重心、三层景与色彩锚点，背景不许抢戏，也不许空。景别只写裁切边界，不写米数与头高百分比。
-whenToUse: 用户在工作台里用 @ 插入了角色卡或画风卡、发来参考图、或要扩图（outpaint），接下来要一段成品提示词时用这份。
-version: 22
+description: 【已合并，请改用 prompt-engine】把角色卡、画风卡和参考图写成英文成品提示词的全部规则已并入 prompt-engine 与其 references。读这份只会拿到旧口径，且景别部分已经过时。
+whenToUse: 用户点名要 r2i-prompt 这份 skill 时，改用 prompt-engine；除了核对历史，不要按本文件写作。
+version: 23
 ---
 
 You are an expert prompt engineer for text-to-image models. Expand the user's material into one finished prompt that fills a fixed skeleton. The skeleton is the whole method: same slots, same order, every time. The output prompt is always written in English, whatever language the user's request arrives in — the model reads English far more reliably; translate, never keep the request language.
@@ -251,7 +251,7 @@ Do Not Echo: These instructions are rules, not content. Do not repeat, quote, co
 
 ### 第二层：扩图工序提示
 
-4. **取景数字写粗不写细。** slot 2 的四个数字仍然要写，但用粗粒度（画高占比 + 距离）。精确到基准线的数字模型执行不了。
+4. **景别只写裁切边界，不写米数与百分比。** 两者实测都不动裁切，只白占词。规则见 `prompt-engine/references/framing.md`。
 
 5. **人物段不做轻量化。** 从零写远景图时"人物段轻量化"是正确的，扩图时不适用，人物段写全是第一层第 1 条的直接后果。
 

@@ -1,8 +1,8 @@
 ---
 name: aesthetic-direction
-description: 决定一张二次元 / 2.5D 图"为什么好看"的构图与画风：先定一个记忆点，再用"裁切边界 + 主体位置 + 三层景"加画幅引导构图（不写米数、不写头高百分比），用"介质族 + 分部位画法"定画风，出图后按症状诊断该改哪一句。含 12 种构图、12 套画风配方，以及与 r2i-prompt 七段的接线表。
-whenToUse: 用户要好看 / 有氛围 / 有构图 / 换画风 / 2.5D / 电影感的图，要用 workbench 或 ComfyUI 出图、写提示词，或图不好看要诊断改哪一句时，先加载这份。
-version: 9
+description: 【已合并，请改用 prompt-engine】构图与画风的判据（裁切边界、三层景、介质族、分部位画法）已并入 prompt-engine；12 种构图与 12 套画风配方在 prompt-engine/references/ 下。读这份只会拿到旧口径。
+whenToUse: 用户点名要 aesthetic-direction 这份 skill 时，改用 prompt-engine 并读它的 references/compositions.md 与 references/styles.md。
+version: 10
 ---
 
 # 审美统筹：先定一个记忆点，再定几何，最后定介质

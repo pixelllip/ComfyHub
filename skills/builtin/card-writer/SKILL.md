@@ -1,8 +1,8 @@
 ---
 name: card-writer
-description: 写 / 改 / 优化角色卡与画风卡。每张卡只有**一版自然语言正面提示词**：角色卡 600+ token、从头到脚写全；画风卡 100~200 token 起步（下限不是上限），按媒介与笔触 → 上色 → 打光 → 分部位材质 → 后期写，复杂画风按需写长。优化时不许改掉核心身份与画风。
-whenToUse: 用户要建 / 改 / 优化角色卡或画风卡；要把一段描述或一串 Danbooru tag 变成可复用的卡；要复刻某种画风并存成卡时。
-version: 5
+description: 【已合并，请改用 prompt-engine】角色卡与画风卡的写作规则已并入 prompt-engine/references/identity.md。读这份只会拿到旧口径。
+whenToUse: 用户要建 / 改 / 优化角色卡或画风卡时，改用 prompt-engine 并读 references/identity.md。
+version: 6
 ---
 
 # 角色卡 / 画风卡写作
