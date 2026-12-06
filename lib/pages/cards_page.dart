@@ -516,12 +516,10 @@ class _CardTile extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 6),
-              _VersionBlock(
-                label: '正面提示词',
-                value: card.prompt,
-                emptyText: '还没有正面提示词',
-                maxLines: kind == CardKind.character ? 8 : 5,
-              ),
+              // 列表上**不铺正文**（2026-12-04 用户："截断的返回结果对用户还有什么意义？
+              // 正确做法是卡片，点击查看详情"）：截断的几行既读不出这张卡写没写对，
+              // 还把列表撑得很高。这里只说一句事实，正文点卡片进编辑看。
+              _CardPromptState(hasPrompt: card.hasPrompt),
               if (card.negative != null) ...[
                 const SizedBox(height: 6),
                 Text(
@@ -546,6 +544,8 @@ class _CardTile extends StatelessWidget {
                     Expanded(
                       child: Text(
                         '正面提示词还空着 —— 可以让 AI 写一版，或点这张卡自己补。',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.labelSmall?.copyWith(
                           color: theme.colorScheme.tertiary,
                         ),
@@ -619,46 +619,39 @@ class _CardTile extends StatelessWidget {
   }
 }
 
-class _VersionBlock extends StatelessWidget {
-  final String label;
-  final String? value;
-  final String emptyText;
-  final int maxLines;
+/// 卡片上"正面提示词有没有写"那一句（列表不铺正文，正文点卡片进编辑看）。
+///
+/// 空着是个事实，要显式说出来；有正文时给一句就绪，不画截断的几行 ——
+/// 截断的片段读不出这张卡写没写对，却把每一张卡都撑到小半屏高。
+class _CardPromptState extends StatelessWidget {
+  final bool hasPrompt;
 
-  const _VersionBlock({
-    required this.label,
-    required this.value,
-    required this.emptyText,
-    required this.maxLines,
-  });
+  const _CardPromptState({required this.hasPrompt});
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    if (value == null) {
-      return Text(
-        emptyText,
-        style: theme.textTheme.bodySmall?.copyWith(
-          color: theme.colorScheme.outline,
-        ),
-      );
-    }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    return Row(
       children: [
-        Text(
-          label,
-          style: theme.textTheme.labelSmall?.copyWith(
-            color: theme.colorScheme.outline,
-            fontWeight: FontWeight.w600,
-          ),
+        Icon(
+          hasPrompt ? Icons.check_circle_outline : Icons.info_outline,
+          size: 14,
+          color: hasPrompt
+              ? theme.colorScheme.outline
+              : theme.colorScheme.tertiary,
         ),
-        const SizedBox(height: 1),
-        Text(
-          value!,
-          style: theme.textTheme.bodySmall,
-          maxLines: maxLines,
-          overflow: TextOverflow.ellipsis,
+        const SizedBox(width: 4),
+        Expanded(
+          child: Text(
+            hasPrompt ? '正面提示词已就绪，点这张卡查看或编辑' : '还没有正面提示词',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: hasPrompt
+                  ? theme.colorScheme.outline
+                  : theme.colorScheme.tertiary,
+            ),
+          ),
         ),
       ],
     );

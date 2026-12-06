@@ -116,7 +116,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('列表画出正面提示词 空着就明说', (tester) async {
+  testWidgets('列表不铺正文：只说有没有正面提示词，空着就明说', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final b = backend([
       card(negative: 'bad hands'),
@@ -133,15 +133,19 @@ void main() {
     expect(b.calls, ['GET /api/ai/character-cards'], reason: '除了列表不该再问别的端点');
     expect(find.text('shinku'), findsOneWidget);
     expect(find.text('iroi'), findsOneWidget);
+    // 2026-12-04：列表**不再铺正文**（截断的一段读不出对错，还把列表撑得很高），
+    // 只给"有没有正面提示词"这一句事实；正文点卡片进编辑看。
+    expect(find.textContaining('正面提示词已就绪'), findsOneWidget);
     expect(
       find.text('A quiet girl with red eyes and silver hair.'),
-      findsOneWidget,
+      findsNothing,
+      reason: '正文只在编辑弹窗里出现，列表上不再铺',
     );
     expect(find.text('负面提示词是 bad hands'), findsOneWidget);
     expect(
       find.textContaining('还没有正面提示词'),
       findsOneWidget,
-      reason: '空着是个事实，要显式画出来',
+      reason: '空着是个事实，要显式画出来（有正文的那张不该也冒出这句）',
     );
   });
 
@@ -271,7 +275,9 @@ void main() {
     expect(find.text('画风卡'), findsOneWidget);
     expect(b.calls, ['GET /api/ai/style-cards']);
     expect(find.text('赛博国风'), findsOneWidget);
-    expect(find.text('semi-thick line work'), findsOneWidget);
+    // 画风卡与角色卡共用列表：正文同样不铺在卡上，只给一句就绪
+    expect(find.textContaining('正面提示词已就绪'), findsOneWidget);
+    expect(find.text('semi-thick line work'), findsNothing);
 
     // 新建也打 style-cards
     await tester.tap(find.text('新建画风卡'));
