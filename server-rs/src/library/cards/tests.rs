@@ -439,6 +439,19 @@ fn 工具_save_可以顺手挂示例产物() {
 fn 工具_view_examples_把示例图交给执行器附给模型() {
     let conn = conn();
     let media_id = media(&conn, "example.png");
+    // 示例要带**提示词底稿**：`view_card_examples` 得把它的 promptId 交给模型，
+    // 否则 AI 只能凭画面重写一条，画风与细节都容易散（2026-12-06）。
+    conn.execute(
+        "INSERT INTO prompts (id, title, positive_prompt, source) \
+         VALUES (7, '示例出图', 'Contemporary ink on xuan paper, three washes deep.', 'Manual')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE media_assets SET prompt_id = 7 WHERE id = ?1",
+        params![media_id],
+    )
+    .unwrap();
     // 示例要能附给模型，文件必须真的在 storage 里（`resolve_media` 只认磁盘）。
     let dir = crate::infra::testpaths::scratch("cards-view-examples");
     std::fs::create_dir_all(&dir).unwrap();
@@ -471,6 +484,18 @@ fn 工具_view_examples_把示例图交给执行器附给模型() {
     );
     assert_eq!(out.payload["count"], 1);
     assert_eq!(out.payload["items"][0]["fileName"], "example.png");
+    assert_eq!(
+        out.payload["items"][0]["promptId"],
+        7,
+        "示例要带着生成它的提示词 id：{}",
+        out.payload
+    );
+    assert!(
+        out.content.contains("生成提示词: #7")
+            && out.content.contains("search_prompts(id=7)"),
+        "正文要指路到整段提示词（示例的提示词底稿）：{}",
+        out.content
+    );
     assert_eq!(
         out.payload["referenceImages"][0]["nodeId"],
         media_id.to_string()

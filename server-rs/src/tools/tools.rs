@@ -140,6 +140,14 @@ pub const MAX_UNTRUNCATED_RESULT_CHARS: usize = 200_000;
 pub const MAX_LIBRARY_RESULTS: i64 = 20;
 /// 资料库类工具里"提示词正文"每一段的截断上限（Kotlin `MAX_PROMPT_CHARS`）。
 pub const MAX_PROMPT_CHARS: usize = 1500;
+/// 按 **id 取单条**时正面提示词的返回上限（列表仍按 [`MAX_PROMPT_CHARS`] 截）。
+///
+/// 2026-12-06：画风卡的示例产物现在同时是**提示词底稿** —— 用户要"照这张的感觉再画
+/// 一张"时，AI 拿 `search_prompts(id=示例的 promptId)` 读到的就是那条全文。底稿动辄
+/// 五六千字，截到 1500 只剩开头那段媒介句，改出来的画面必然不像（用户实测：全新写
+/// 与在示例提示词上改，后者细节与画风都更稳）。列表查询照旧截：那里一次五条，
+/// 全文会把上下文吃光。
+pub const MAX_FULL_PROMPT_CHARS: usize = 60_000;
 /// `search_prompts` 每条命中最多列几张「关联产物」。
 ///
 /// 与 `view_card_examples` 的"一次最多 4 张"同量级：这里**只给文件名与 id**（不附图），
@@ -2317,9 +2325,15 @@ fn search_prompts(state: &AppState, arguments: &Value) -> Result<ToolOutcome, To
             ));
         }
         if include_prompt {
+            // 单条（id）路径给全文 —— 示例提示词就是改写的底稿，见 `MAX_FULL_PROMPT_CHARS`。
+            let (prompt_clip, negative_clip) = if id.is_some() {
+                (MAX_FULL_PROMPT_CHARS, MAX_PROMPT_CHARS)
+            } else {
+                (MAX_PROMPT_CHARS, MAX_PROMPT_CHARS / 2)
+            };
             text.push_str(&format!(
                 "   正面: {}\n",
-                clip_text(&prompt.positive_prompt, MAX_PROMPT_CHARS)
+                clip_text(&prompt.positive_prompt, prompt_clip)
             ));
             if let Some(negative) = prompt
                 .negative_prompt
@@ -2328,7 +2342,7 @@ fn search_prompts(state: &AppState, arguments: &Value) -> Result<ToolOutcome, To
             {
                 text.push_str(&format!(
                     "   负面: {}\n",
-                    clip_text(negative, MAX_PROMPT_CHARS / 2)
+                    clip_text(negative, negative_clip)
                 ));
             }
         }

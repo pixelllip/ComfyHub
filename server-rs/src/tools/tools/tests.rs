@@ -1714,3 +1714,42 @@ fn load_skill_正文带附件清单_但只列不载() {
     crate::infra::testpaths::cleanup(&scratch);
     result.unwrap();
 }
+
+/// 按 id 取单条时正面提示词给**全文**（2026-12-06）：画风卡示例的提示词就是改写底稿，
+/// 列表路径照旧截断 —— 一次五条、每条五六千字会把上下文吃光。
+#[test]
+fn 按_id_取提示词给全文_列表仍然截断() {
+    let dir = crate::infra::testpaths::scratch("prompt-full-body");
+    std::fs::create_dir_all(dir.join("media")).unwrap();
+    let conn = crate::infra::db::open_memory().unwrap();
+    let schema = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("db")
+            .join("schema.sqlite.sql"),
+    )
+    .unwrap();
+    conn.execute_batch(&schema).unwrap();
+    // 超过列表截断上限（1500 字）的正文，末尾留一个只可能出现在全文里的记号。
+    let body = format!("{}末尾记号KEEP_WHOLE", "水墨分面。".repeat(500));
+    conn.execute(
+        "INSERT INTO prompts (id, title, kind, positive_prompt, source) \
+         VALUES (1, '长正文', 'IMAGE', ?1, 'Manual')",
+        rusqlite::params![body],
+    )
+    .unwrap();
+    let state = AppState::new(conn, ":memory:", dir.join("media"));
+
+    let by_id = search_prompts(&state, &json!({ "id": 1 })).unwrap();
+    assert!(
+        by_id.content.contains("末尾记号KEEP_WHOLE"),
+        "按 id 要回全文（示例提示词是改写底稿）：{}",
+        &by_id.content[..by_id.content.len().min(200)]
+    );
+
+    let list = search_prompts(&state, &json!({ "query": "水墨分面" })).unwrap();
+    assert!(
+        !list.content.contains("末尾记号KEEP_WHOLE"),
+        "列表一次多条，仍按 MAX_PROMPT_CHARS 截断"
+    );
+}
