@@ -567,11 +567,18 @@ try {
         $iText = [array]::IndexOf($types, 'text')
         Check "parts 顺序 tool_call($iCall) < tool_result($iRes) < text($iText)" `
             ($iCall -ge 0 -and $iRes -gt $iCall -and $iText -gt $iRes) ($types -join ',')
-        $tc = $assistant.parts | Where-Object { $_.type -eq 'tool_call' } | Select-Object -First 1
+        # 打开会话时较早的助手消息只给"位置占位"（aa6551d）：工具参数要用
+        # 「展开全文」那条端点拿完整块，不能拿占位去断言 arguments。
+        $fullParts = if ($null -ne $assistant.partsTotal) {
+            @(Invoke-Api 'GET' "/api/ai/messages/$($assistant.id)/body-parts" $null)
+        } else {
+            @($assistant.parts)
+        }
+        $tc = $fullParts | Where-Object { $_.type -eq 'tool_call' } | Select-Object -First 1
         Check 'tool_call part 带 name 与 arguments' `
             ($null -ne $tc -and $tc.jsonPayload.name -eq 'register_skill' -and $tc.jsonPayload.arguments -like '*e2e-tool-demo*') `
             ($tc | ConvertTo-Json -Depth 6 -Compress)
-        $tw = $assistant.parts | Where-Object { $_.type -eq 'tool_result' } | Select-Object -First 1
+        $tw = $fullParts | Where-Object { $_.type -eq 'tool_result' } | Select-Object -First 1
         Check 'tool_result part 带 ok=true' ($null -ne $tw -and $tw.jsonPayload.ok -eq $true) ($tw | ConvertTo-Json -Depth 6 -Compress)
     }
 
@@ -1042,7 +1049,11 @@ try {
 
     $s15 = Receive-Scenario -ConversationId $breakConv.id -Text $BreakAsk
     $breakEv = @(Get-Events $s15.events 'run.failed') | Select-Object -First 1
-    Check '中途断流的那次 Run 如实失败（不假装答完）' ($null -ne $breakEv) ($s15.events[-1].event)
+    # 2026-11-14 起断流会**自动续写**（最多 2 次）：续得上就是 completed，续不上才 failed。
+    # 这条判据保留"不许假装答完"的本意 —— 终态必须明确，且下面的正文 / parts 断言一条不少。
+    $breakDone = @(Get-Events $s15.events 'run.completed') | Select-Object -First 1
+    Check '中途断流的那次 Run 有明确终态（failed 或续写后 completed）' `
+        (($null -ne $breakEv) -or ($null -ne $breakDone)) ($s15.events[-1].event)
 
     $msgs15 = @(Invoke-Api 'GET' "/api/ai/conversations/$($breakConv.id)/messages" $null)
     $breakMsg = @($msgs15 | Where-Object { $_.id -eq $s15.run.assistantMessageId }) | Select-Object -First 1

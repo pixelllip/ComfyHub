@@ -296,3 +296,7 @@ Skills 是文件、角色卡/画风卡/提示词库是 SQLite 表、工具结果
   - 用例：memory 相关度单测 + 1 条集成（相关记忆确实附在提问后）、
     memory 检索端点 1 条、收尾沉淀 1 条、Kotlin `MobileToolsTest` 2 条；
     `:harness:testDebugUnitTest` 通过。
+- **2026-12-08 验收**：`cargo test` 1000 lib + 204 api 全绿；`flutter test` 全绿；
+  Android harness 297 条全绿；`e2e-ai-tools-test.ps1` **111/111**（顺手修了脚本里
+  4 处与后端语义漂移的旧断言：打开会话的占位块要走 `/body-parts`、`remember` 要带
+  `kind`、断流现在会自动续写、以及手机镜像表补 `capture_runs.nsfw`）。
