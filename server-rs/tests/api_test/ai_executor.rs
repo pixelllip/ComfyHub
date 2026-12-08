@@ -679,7 +679,7 @@ async fn approval_gate_opens_before_the_user_can_click() {
     // 这里用**逐工具覆盖**把它变成 ASK。这样这一条测的纯粹是闸门 ——
     // 用 `civitai_search` 那种要出网的工具会让用例因为网络抖动而红。
     let (base_url, gateway) =
-        fake_tool_gateway("remember", r#"{"content":"用户偏好 4:3 画幅"}"#).await;
+        fake_tool_gateway("remember", r#"{"content":"用户偏好 4:3 画幅","kind":"preference"}"#).await;
     let state = state();
     seed_provider_and_model(&state);
     point_at_gateway(&state, &base_url);
@@ -806,7 +806,7 @@ async fn approval_gate_opens_before_the_user_can_click() {
 #[tokio::test]
 async fn a_denied_call_is_recorded_and_never_runs() {
     let (base_url, gateway) =
-        fake_tool_gateway("remember", r#"{"content":"用户偏好 4:3 画幅"}"#).await;
+        fake_tool_gateway("remember", r#"{"content":"用户偏好 4:3 画幅","kind":"preference"}"#).await;
     let state = state();
     seed_provider_and_model(&state);
     point_at_gateway(&state, &base_url);

@@ -40,6 +40,9 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 # dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
 target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
+# 启动时修通知 / 任务栏图标的 AUMID 快捷方式（main.cpp 的 RepairAppShortcut）：
+# IShellLink + PKEY_AppUserModel_ID 需要 shell32 / ole32 / propsys。
+target_link_libraries(${BINARY_NAME} PRIVATE "shell32.lib" "ole32.lib" "propsys.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.

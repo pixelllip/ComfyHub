@@ -6,10 +6,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../core/layout_constants.dart';
+import '../core/page_size.dart';
 import '../core/settings_store.dart';
 import '../core/theme.dart';
 import '../models/models.dart';
 import '../state/library_store.dart';
+import '../state/nsfw_store.dart';
 import '../widgets/collection_thumb.dart';
 import '../widgets/scroll_linked_title.dart';
 import '../widgets/common.dart';
@@ -203,6 +205,12 @@ class GalleryPageState extends State<GalleryPage> {
     await store.refreshMedia();
   }
 
+  /// 上传产物（AppBar 的主操作）。成功后整库刷新，产物立刻出现在画廊里。
+  Future<void> _uploadMedia(LibraryStore store) async {
+    final ok = await showUploadSheet(context);
+    if (ok) await store.refreshAll();
+  }
+
   /// 导出**全部**产物（不受画廊当前筛选影响 —— 弹窗里会把范围写清楚）。
   Future<void> _exportAll() async {
     await showExportDialog(context);
@@ -285,12 +293,11 @@ class GalleryPageState extends State<GalleryPage> {
                       icon: const Icon(Icons.auto_awesome_motion),
                       onPressed: _busy ? null : _regroup,
                     ),
-                    if (_canExport)
-                      IconButton(
-                        tooltip: '导出产物',
-                        icon: const Icon(Icons.save_alt),
-                        onPressed: _exportAll,
-                      ),
+                    IconButton(
+                      tooltip: '上传产物',
+                      icon: const Icon(Icons.add_photo_alternate_outlined),
+                      onPressed: () => _uploadMedia(store),
+                    ),
                     IconButton(
                       tooltip: '刷新',
                       icon: const Icon(Icons.refresh),
@@ -299,20 +306,8 @@ class GalleryPageState extends State<GalleryPage> {
                     const SizedBox(width: 4),
                   ],
           ),
-          floatingActionButton: _selectionMode && _picked.isNotEmpty
-              ? null
-              : liftFabAbovePageBar(
-                  FloatingActionButton.extended(
-                    onPressed: () async {
-                      final ok = await showUploadSheet(context);
-                      if (ok) await store.refreshAll();
-                    },
-                    icon: const Icon(Icons.add_photo_alternate_outlined),
-                    label: const Text('上传产物'),
-                  ),
-                  // 只有真有翻页条时才需要抬高；单页画廊别白留一条空白
-                  lift: store.media.pages > 1,
-                ),
+          // 上传产物在 AppBar，导出产物在搜索栏下方：不再有悬浮按钮压住最后一排
+          // 缩略图，自动每页数量也不必为它留出底部空间。
           bottomNavigationBar: _selectionMode && _picked.isNotEmpty
               ? _SelectionBar(
                   count: _pickedCount,
@@ -394,21 +389,63 @@ class GalleryPageState extends State<GalleryPage> {
               ],
             ),
             // 收起时**显示当前生效的筛选摘要** —— 否则无法判断处于筛选状态，
-            // 会误认为"图片数量减少"。
+            // 会误认为"图片数量减少"。导出产物放在摘要 / 筛选条的同一行右侧：
+            // 它在搜索栏下方，但不再是一枚压住缩略图的悬浮按钮。
             if (collapsed)
               Padding(
                 padding: const EdgeInsets.only(top: 6),
-                child: _FilterSummary(
-                  text: _filterSummary(store),
-                  theme: theme,
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: _FilterSummary(
+                        text: _filterSummary(store),
+                        theme: theme,
+                      ),
+                    ),
+                    if (_canExport && !_selectionMode) ...[
+                      const SizedBox(width: 10),
+                      _exportButton(),
+                    ],
+                  ],
                 ),
               ),
             if (!collapsed) ...[
               const SizedBox(height: 10),
-              _filterSections(context, store, theme),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(child: _filterSections(context, store, theme)),
+                  if (_canExport && !_selectionMode) ...[
+                    const SizedBox(width: 12),
+                    _exportButton(),
+                  ],
+                ],
+              ),
             ],
           ],
         ),
+      ),
+    );
+  }
+
+  /// 搜索栏下方的次操作：导出产物。
+  ///
+  /// 它原来是 AppBar 里的一个图标；和 AppBar 的上传产物对调之后，导出留在工具栏，
+  /// 上传回到 AppBar —— 上传是"加东西进来"，属于全局主操作；导出是"把东西带出去"，
+  /// 与筛选 / 排序待在同一区更顺手。
+  ///
+  /// 样式跟同一行的「清除未关联产物」一致：**文字按钮**，不用填充色。它是这一排
+  /// 里的动作，不是筛选芯片，也不该比旁边的筛选控件更重。
+  Widget _exportButton() {
+    return TextButton.icon(
+      onPressed: _exportAll,
+      icon: const Icon(Icons.save_alt, size: 16),
+      label: const Text('导出产物'),
+      style: TextButton.styleFrom(
+        visualDensity: VisualDensity.compact,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        minimumSize: const Size(0, 40),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       ),
     );
   }
@@ -589,8 +626,20 @@ class GalleryPageState extends State<GalleryPage> {
   };
 
   Widget _buildBody(BuildContext context, LibraryStore store) => LayoutBuilder(
-    builder: (context, constraints) =>
-        _libraryBody(context, store, constraints.maxWidth),
+    builder: (context, constraints) {
+      // 自动每页数量按**画廊网格真正拿到的区域**算：这里已经扣掉了标题栏与
+      // 筛选栏（约束来自标题栏下方的 Expanded），再扣掉底部翻页条，就是网格
+      // 自己的高度。窗口一变、筛选栏展开 / 收起，这个数都会跟着变，不需要
+      // 另写一个"窗口高度减 170"的估算值。
+      final barHeight =
+          kPageBarOuterHeight + MediaQuery.viewPaddingOf(context).bottom;
+      final gridArea = Size(
+        constraints.maxWidth,
+        (constraints.maxHeight - barHeight).clamp(0.0, double.infinity),
+      );
+      store.updateGalleryViewport(gridArea);
+      return _libraryBody(context, store, constraints.maxWidth);
+    },
   );
 
   /// 集合面板的宽度：**随可用宽度缩放**，并夹在一个合理区间里。
@@ -605,66 +654,82 @@ class GalleryPageState extends State<GalleryPage> {
 
   /// 一页产物网格。当前页与预取到的相邻页都用它 —— 翻页动画要同时画出两页，
   /// 所以这里只吃"这一页的 [data]"，不再直接读 `store.media.items`。
-  Widget _mediaGrid(LibraryStore store, Paged<MediaAsset> data) =>
-      GridView.builder(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
-        // 每个格子**已经**带了自己的 RepaintBoundary（SliverChildBuilderDelegate
-        // 的 addRepaintBoundaries 默认就是 true），所以这里不用再手包一层；
-        // 但 keep-alive 媒体格子用不上（没有输入框 / 可保留的选择），关掉就少两个
-        // 包装 Element + State 要建。cacheExtent 也用默认的 250 逻辑像素：
-        // 只多预建一行的量，正是它挡住了"滑动时把几百张离屏图都解出来"。
-        addAutomaticKeepAlives: false,
-        gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-          maxCrossAxisExtent: 230,
-          crossAxisSpacing: 10,
-          mainAxisSpacing: 10,
-          childAspectRatio: 1,
-        ),
-        itemCount: data.items.length,
-        itemBuilder: (context, i) {
-          final m = data.items[i];
-          // 集合格子（同一批微调的产物折叠成一张）：叠放封面 + 右下角总数。
-          // 判定完全来自后端（`collectionId` + `collectionSize > 1`），前端不猜。
-          //
-          // ⚠ 例外是「仅收藏」：那一档**无视集合**，每个收藏都要显示成**单张图**
-          // 后端的折叠同样关闭，这里再把格子的
-          // "集合外观"关掉 —— 两件事必须同时做，不然会看到一个只含收藏的文件夹。
-          final favoritesFlat = store.mediaFavoritesFlat;
-          final grouped = m.isCollection && !favoritesFlat;
-          final thumb = grouped
-              ? CollectionThumb(
-                  media: m,
-                  previewIds: m.collectionPreview,
-                  selectionMode: _selectionMode,
-                  selected: _picked.containsKey(m.id),
-                  onToggleSelect: () => _togglePick(m),
-                  // 点文件夹 = **展开列出成员**，不再直接跳转封面详情页。
-                  onTap: () => _showFolder(m),
-                )
-              : MediaThumb(
-                  media: m,
-                  selectionMode: _selectionMode,
-                  selected: _picked.containsKey(m.id),
-                  onToggleSelect: () => _togglePick(m),
-                  onTap: () => _openDetail(m.id),
-                );
-          return GestureDetector(
-            // 长按 = 进入"整理/多选"模式（两件事合并为一个模式）。
-            // ⚠ 集合格子进来时**整组计入**，不然"选了一组、删掉一张"又会重演。
-            onLongPress: () => setState(() {
-              _selectionMode = true;
-              _pickOf(m);
-            }),
-            // 右键：单个产物最常用的三个操作，不用先点进详情页。
-            // 这里把 itemBuilder 的 context 传下去 —— 它在 ContextMenuScope **里面**，
-            // 而 `_GalleryPageState.context` 在 Scope 外面（页面 build 才返回 Scope），
-            // 用后者去找右键菜单宿主必然找不到。
-            onSecondaryTapDown: (details) =>
-                _showThumbMenu(context, m, details.globalPosition),
-            child: _draggableTile(m, thumb),
-          );
-        },
-      );
+  Widget _mediaGrid(LibraryStore store, Paged<MediaAsset> data) {
+    // 自动模式下格宽 / 列数 / 每页数量来自同一次计算（[GalleryGridMetrics]）；
+    // 固定模式仍按 230 的最大格宽排，行为与以前一致。
+    final metrics = store.galleryGridMetrics;
+    return GridView.builder(
+      padding: const EdgeInsets.fromLTRB(
+        16,
+        kGalleryGridTopPadding,
+        16,
+        kGalleryGridBottomPadding,
+      ),
+      // 每个格子**已经**带了自己的 RepaintBoundary（SliverChildBuilderDelegate
+      // 的 addRepaintBoundaries 默认就是 true），所以这里不用再手包一层；
+      // 但 keep-alive 媒体格子用不上（没有输入框 / 可保留的选择），关掉就少两个
+      // 包装 Element + State 要建。cacheExtent 也用默认的 250 逻辑像素：
+      // 只多预建一行的量，正是它挡住了"滑动时把几百张离屏图都解出来"。
+      addAutomaticKeepAlives: false,
+      gridDelegate: metrics == null
+          ? const SliverGridDelegateWithMaxCrossAxisExtent(
+              maxCrossAxisExtent: kGalleryCellMaxExtent,
+              crossAxisSpacing: kGalleryCellSpacing,
+              mainAxisSpacing: kGalleryCellSpacing,
+              childAspectRatio: 1,
+            )
+          : SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: metrics.columns,
+              crossAxisSpacing: kGalleryCellSpacing,
+              mainAxisSpacing: kGalleryCellSpacing,
+              childAspectRatio: 1,
+            ),
+      itemCount: data.items.length,
+      itemBuilder: (context, i) {
+        final m = data.items[i];
+        // 集合格子（同一批微调的产物折叠成一张）：叠放封面 + 右下角总数。
+        // 判定完全来自后端（`collectionId` + `collectionSize > 1`），前端不猜。
+        //
+        // ⚠ 例外是「仅收藏」：那一档**无视集合**，每个收藏都要显示成**单张图**
+        // 后端的折叠同样关闭，这里再把格子的
+        // "集合外观"关掉 —— 两件事必须同时做，不然会看到一个只含收藏的文件夹。
+        final favoritesFlat = store.mediaFavoritesFlat;
+        final grouped = m.isCollection && !favoritesFlat;
+        final thumb = grouped
+            ? CollectionThumb(
+                media: m,
+                previewIds: m.collectionPreview,
+                selectionMode: _selectionMode,
+                selected: _picked.containsKey(m.id),
+                onToggleSelect: () => _togglePick(m),
+                // 点文件夹 = **展开列出成员**，不再直接跳转封面详情页。
+                onTap: () => _showFolder(m),
+              )
+            : MediaThumb(
+                media: m,
+                selectionMode: _selectionMode,
+                selected: _picked.containsKey(m.id),
+                onToggleSelect: () => _togglePick(m),
+                onTap: () => _openDetail(m.id),
+              );
+        return GestureDetector(
+          // 长按 = 进入"整理/多选"模式（两件事合并为一个模式）。
+          // ⚠ 集合格子进来时**整组计入**，不然"选了一组、删掉一张"又会重演。
+          onLongPress: () => setState(() {
+            _selectionMode = true;
+            _pickOf(m);
+          }),
+          // 右键：单个产物最常用的三个操作，不用先点进详情页。
+          // 这里把 itemBuilder 的 context 传下去 —— 它在 ContextMenuScope **里面**，
+          // 而 `_GalleryPageState.context` 在 Scope 外面（页面 build 才返回 Scope），
+          // 用后者去找右键菜单宿主必然找不到。
+          onSecondaryTapDown: (details) =>
+              _showThumbMenu(context, m, details.globalPosition),
+          child: _draggableTile(m, thumb),
+        );
+      },
+    );
+  }
 
   Widget _libraryBody(
     BuildContext context,
@@ -702,43 +767,41 @@ class GalleryPageState extends State<GalleryPage> {
     // 页码请求走后端分页：`mediaPage` 表示目标页码。
     // 相邻页由 store 预取（`ensureMediaPage`），拖动时两页要同时在树里。
     final pageBusy = store.mediaPage != store.media.page;
-    final grid = Column(
-      children: [
-        Expanded(
-          // 左右滑动 = 翻当前页（与预设页同一套交互，见 SwipePageView）
-          child: SwipePageView(
-            page: store.mediaPage,
-            pages: store.media.pages,
-            builder: (page) {
-              final data = store.mediaPageData(page);
-              return data == null ? null : _mediaGrid(store, data);
-            },
-            onPageChanged: store.setMediaPage,
-            onPageNeeded: store.ensureMediaPage,
-            // 页码变了但这一页数据 / 选中状态没变时复用旧网格：翻页那一帧不重建
-            // 几十张卡片（当前页与预建的相邻页都不重建）。
-            pageVersion: (page) {
-              final data = store.mediaPageData(page);
-              return Object.hash(
-                data,
-                _selectionMode,
-                Object.hashAll(_picked.keys),
-                store.mediaFavoritesFlat,
-              );
-            },
-            // 桌面格子可以直接拖去组成集合，横向拖动会被格子先抢走；
-            // 关掉翻页手势，翻页只走下面那条显式按钮，避免"想翻页却拖走一张图"。
-            swipeEnabled: !_mouseFirst,
-          ),
-        ),
-        PageBar(
-          page: store.mediaPage,
-          pages: store.media.pages,
-          busy: pageBusy,
-          showSwipeHint: !_mouseFirst,
-          onChanged: store.setMediaPage,
-        ),
-      ],
+
+    // 左右滑动 = 翻当前页（与预设页同一套交互，见 SwipePageView）
+    final pages = SwipePageView(
+      page: store.mediaPage,
+      pages: store.media.pages,
+      builder: (page) {
+        final data = store.mediaPageData(page);
+        return data == null ? null : _mediaGrid(store, data);
+      },
+      onPageChanged: store.setMediaPage,
+      onPageNeeded: store.ensureMediaPage,
+      // 页码变了但这一页数据 / 选中状态没变时复用旧网格：翻页那一帧不重建
+      // 几十张卡片（当前页与预建的相邻页都不重建）。
+      pageVersion: (page) {
+        final data = store.mediaPageData(page);
+        return Object.hash(
+          data,
+          _selectionMode,
+          Object.hashAll(_picked.keys),
+          store.mediaFavoritesFlat,
+        );
+      },
+      // 桌面格子可以直接拖去组成集合，横向拖动会被格子先抢走；
+      // 关掉翻页手势，翻页只走下面那条显式按钮，避免"想翻页却拖走一张图"。
+      swipeEnabled: !_mouseFirst,
+    );
+
+    // 翻页条只是一条紧凑的控制条（上一页 / 页码 / 下一页），不铺满整行；
+    // 上传产物已经移到搜索栏下方，不再占这里的右侧。
+    final pager = PageBar(
+      page: store.mediaPage,
+      pages: store.media.pages,
+      busy: pageBusy,
+      showSwipeHint: !_mouseFirst,
+      onChanged: store.setMediaPage,
     );
 
     final open = _openFolder != null;
@@ -758,13 +821,13 @@ class GalleryPageState extends State<GalleryPage> {
     final docked = open && style == CollectionDetailStyle.dock;
     final panelWidth = collectionPanelWidth(available);
 
-    return Stack(
+    final body = Column(
       children: [
-        Positioned.fill(
+        Expanded(
           child: docked
               ? Row(
                   children: [
-                    Expanded(child: grid),
+                    Expanded(child: pages),
                     // 停靠：面板**占真实布局空间**（网格自己收窄），谁都不遮谁 ——
                     // 于是"让开 / 回来 / 只藏不销毁"整套机制都不需要。
                     // （由设置决定是否停靠，不以"窗口够宽"为判据，见上面 [docked]）
@@ -777,8 +840,15 @@ class GalleryPageState extends State<GalleryPage> {
                     ),
                   ],
                 )
-              : grid,
+              : pages,
         ),
+        pager,
+      ],
+    );
+
+    return Stack(
+      children: [
+        Positioned.fill(child: body),
         // 选择弹窗模式时才使用居中弹窗（虚化背景；拖出时完全让开，见 `_folderLayer`）
         if (open && !docked) _folderLayer(theme),
         // 拖动中给一条"移出集合"的落点提示（两种形态都有；
@@ -926,11 +996,22 @@ class GalleryPageState extends State<GalleryPage> {
         await store.refreshAll();
         break;
       case 'nsfw':
+        // 先把 store 取出来：后面有 await，再碰 `context` 就是跨异步间隙用 BuildContext。
+        final nsfwStore = context.read<NsfwStore?>();
         await store.api.updateMedia(media.id, nsfw: !media.nsfw);
         await store.refreshAll();
+        // 标记成功 ≠ 一定会打码：模糊是**第二个开关**。这里必须如实说，
+        // 否则"已标记为 NSFW，预览图会按设置打码"听起来像已经生效（2026-12-06 用户报障）。
+        final blurOn = nsfwStore?.blurEnabled ?? false;
         messenger.showSnackBar(
           SnackBar(
-            content: Text(media.nsfw ? '已取消 NSFW 标记' : '已标记为 NSFW，预览图会按设置打码'),
+            content: Text(
+              media.nsfw
+                  ? '已取消 NSFW 标记'
+                  : (blurOn
+                        ? '已标记为 NSFW，预览图会打码'
+                        : '已标记为 NSFW；「NSFW 内容模糊显示」没开，预览图不会打码'),
+            ),
           ),
         );
         break;

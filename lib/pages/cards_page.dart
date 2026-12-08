@@ -516,23 +516,18 @@ class _CardTile extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 6),
-              // 列表上**不铺正文**（2026-12-04 用户："截断的返回结果对用户还有什么意义？
-              // 正确做法是卡片，点击查看详情"）：截断的几行既读不出这张卡写没写对，
-              // 还把列表撑得很高。这里只说一句事实，正文点卡片进编辑看。
-              _CardPromptState(hasPrompt: card.hasPrompt),
-              if (card.negative != null) ...[
-                const SizedBox(height: 6),
+              // 卡片正文（正面提示词）是这张卡的主体，列表上给它三行预览。
+              // 2026-12-06 用户："只显示负面提示词而不显示正面提示词，和一般预期相反"：
+              // 负面是排除项、是补充，不能顶替正文；正文太长时省略号收尾，三行足够
+              // 认出这张卡写的是什么，全文点卡片进编辑看。
+              if (card.hasPrompt)
                 Text(
-                  '负面提示词是 ${card.negative}',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.outline,
-                  ),
-                  maxLines: 2,
+                  card.prompt!,
+                  maxLines: 3,
                   overflow: TextOverflow.ellipsis,
-                ),
-              ],
-              if (!card.hasPrompt) ...[
-                const SizedBox(height: 8),
+                  style: theme.textTheme.bodySmall,
+                )
+              else
                 Row(
                   children: [
                     Icon(
@@ -543,7 +538,7 @@ class _CardTile extends StatelessWidget {
                     const SizedBox(width: 4),
                     Expanded(
                       child: Text(
-                        '正面提示词还空着 —— 可以让 AI 写一版，或点这张卡自己补。',
+                        '还没有正面提示词 —— 可以让 AI 写一版，或点这张卡自己补。',
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.labelSmall?.copyWith(
@@ -552,6 +547,16 @@ class _CardTile extends StatelessWidget {
                       ),
                     ),
                   ],
+                ),
+              if (card.negative != null) ...[
+                const SizedBox(height: 6),
+                Text(
+                  '负面提示词是 ${card.negative}',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.outline,
+                  ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ],
               const SizedBox(height: 8),
@@ -615,45 +620,6 @@ class _CardTile extends StatelessWidget {
           ),
         ),
       ),
-    );
-  }
-}
-
-/// 卡片上"正面提示词有没有写"那一句（列表不铺正文，正文点卡片进编辑看）。
-///
-/// 空着是个事实，要显式说出来；有正文时给一句就绪，不画截断的几行 ——
-/// 截断的片段读不出这张卡写没写对，却把每一张卡都撑到小半屏高。
-class _CardPromptState extends StatelessWidget {
-  final bool hasPrompt;
-
-  const _CardPromptState({required this.hasPrompt});
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Row(
-      children: [
-        Icon(
-          hasPrompt ? Icons.check_circle_outline : Icons.info_outline,
-          size: 14,
-          color: hasPrompt
-              ? theme.colorScheme.outline
-              : theme.colorScheme.tertiary,
-        ),
-        const SizedBox(width: 4),
-        Expanded(
-          child: Text(
-            hasPrompt ? '正面提示词已就绪，点这张卡查看或编辑' : '还没有正面提示词',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: hasPrompt
-                  ? theme.colorScheme.outline
-                  : theme.colorScheme.tertiary,
-            ),
-          ),
-        ),
-      ],
     );
   }
 }

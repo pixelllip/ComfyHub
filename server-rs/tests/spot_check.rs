@@ -129,6 +129,7 @@ async fn real_db_spot_check_replay_ingest() {
         "ComfyUI",
         Some(&entry),
         false,
+        false,
     )
     .expect("claim");
     println!(
@@ -162,6 +163,7 @@ async fn real_db_spot_check_replay_ingest() {
         "ComfyUI",
         "ComfyUI",
         Some(&entry),
+        false,
         false,
     )
     .expect("重新抢");

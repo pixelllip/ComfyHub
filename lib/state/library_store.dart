@@ -161,22 +161,34 @@ class LibraryStore extends ChangeNotifier {
 
   bool _disposed = false;
 
-  /// 窗口逻辑尺寸（由 `HomeShell` 每次 build 更新）。只有它能让"自动每页数量"
-  /// 跟着窗口走；测试里直接起画廊页时它是 null，仍用设置里的固定值。
+  /// 窗口逻辑尺寸（由 `HomeShell` 每次 build 更新）。它是**提示词列表**自动每页
+  /// 数量的依据；画廊不看窗口，改看下面 [_galleryViewport] 量到的实际网格区域。
+  /// 测试里直接起画廊页时它是 null，仍用设置里的固定值。
   Size? _viewport;
 
   /// 窗口尺寸变化后的合并刷新计时器（拖动改窗口时不要每个像素都发一次请求）。
   Timer? _viewportRefresh;
+
+  /// 画廊网格实际拿到的区域（由 `GalleryPage` 在 `LayoutBuilder` 里报告）。
+  ///
+  /// 它已经扣掉了标题栏、筛选栏与翻页栏，只差网格自己的内边距；所以按它算出来的
+  /// 列 × 完整行就是这一页真正放得下的预览数量，不再用"窗口高度减 170"那种估算。
+  Size? _galleryViewport;
+
+  /// 画廊区域变化后的合并刷新计时器。
+  Timer? _galleryViewportRefresh;
 
   /// 上一次看到的每页数量模式：模式切换要重新分页，滑杆只改固定值（由设置页刷新）。
   late PageSizeMode _lastPageSizeMode;
 
   String get baseUrl => _settings.baseUrl;
 
-  /// 当前这一轮分页实际用的每页数量。
+  /// 提示词列表当前这一轮分页实际用的每页数量。
   ///
   /// [PageSizeMode.auto] 在电脑端按窗口大小算（见 [autoPageSizeFor]），手机端仍用
   /// 设置里的固定值；[PageSizeMode.fixed] 两端都用固定值。
+  ///
+  /// 画廊的每页数量**不走这里**：它按自己的实际网格区域算，见 [mediaPageSize]。
   int get pageSize {
     final viewport = _viewport;
     if (_settings.pageSizeMode == PageSizeMode.auto &&
@@ -186,6 +198,25 @@ class LibraryStore extends ChangeNotifier {
     }
     return _settings.pageSize;
   }
+
+  /// 画廊网格这一轮自动排版的列 / 行 / 格宽；非自动模式或还不知道实际区域时
+  /// 返回 null（画廊退回固定数量与 230 的最大格宽）。
+  GalleryGridMetrics? get galleryGridMetrics {
+    final viewport = _galleryViewport;
+    if (_settings.pageSizeMode != PageSizeMode.auto ||
+        !_isDesktop ||
+        viewport == null) {
+      return null;
+    }
+    return galleryGridMetricsFor(viewport);
+  }
+
+  /// 画廊当前这一轮分页实际用的每页数量。
+  ///
+  /// 自动模式用 [galleryGridMetrics] 算出的"列 × 完整行"；其余情况与提示词共用
+  /// [pageSize]。它**不再看窗口高度减去固定值的估算**，也不为底部的「上传产物」
+  /// 按钮留格位。
+  int get mediaPageSize => galleryGridMetrics?.pageSize ?? pageSize;
 
   bool get _isDesktop {
     if (kIsWeb) return false;
@@ -202,25 +233,43 @@ class LibraryStore extends ChangeNotifier {
   }
 
   /// 更新窗口尺寸。`HomeShell` 在 build 里调用；它只记尺寸，不通知界面 ——
-  /// 分页数量变了才清缓存并合并刷新一次。
+  /// 提示词列表的每页数量变了才清缓存并合并刷新一次。
+  ///
+  /// 画廊不在这一路里：它按 [updateGalleryViewport] 量到的实际网格区域算，
+  /// 窗口变化会先反映为画廊自己那次布局，再由那一侧触发刷新。
   void updateViewport(Size size) {
     if (_viewport == size) return;
     final before = pageSize;
     _viewport = size;
     final after = pageSize;
     if (before == after) return;
-    _invalidateMediaPages();
     _invalidatePromptPages();
     _viewportRefresh?.cancel();
     // 首次进入：页面还没发过请求，直接用新数量发即可，不再多刷一次。
-    if (media.items.isEmpty &&
-        prompts.items.isEmpty &&
-        !loadingMedia &&
-        !loadingPrompts) {
+    if (prompts.items.isEmpty && prompts.total == 0 && !loadingPrompts) {
       return;
     }
     _viewportRefresh = Timer(const Duration(milliseconds: 250), () {
-      if (!_disposed) unawaited(refreshAll());
+      if (!_disposed) unawaited(refreshPrompts());
+    });
+  }
+
+  /// 更新画廊网格**实际可用**的区域（由 `GalleryPage` 在 `LayoutBuilder` 里报告）。
+  ///
+  /// 只影响产物分页：列 × 完整行变了才清缓存并合并刷新一次。保存区域时**不通知**
+  /// 界面 —— 它是在画廊 build 过程中调用的，同步通知会撞上"build 期间 setState"。
+  void updateGalleryViewport(Size size) {
+    if (_galleryViewport == size) return;
+    final before = mediaPageSize;
+    _galleryViewport = size;
+    final after = mediaPageSize;
+    if (before == after) return;
+    _invalidateMediaPages();
+    _galleryViewportRefresh?.cancel();
+    // 首次进入 / 当前筛选没有结果：没有旧页码需要纠正，直接等下一次正常拉取。
+    if (media.items.isEmpty && media.total == 0 && !loadingMedia) return;
+    _galleryViewportRefresh = Timer(const Duration(milliseconds: 250), () {
+      if (!_disposed) unawaited(refreshMedia());
     });
   }
 
@@ -244,6 +293,7 @@ class LibraryStore extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _viewportRefresh?.cancel();
+    _galleryViewportRefresh?.cancel();
     _settings.removeListener(_onSettingsChanged);
     api.dispose();
     super.dispose();
@@ -572,7 +622,7 @@ class LibraryStore extends ChangeNotifier {
     // 这一档需要展示"收藏过的图片"，见 [mediaFavoritesFlat]。
     collapse: !mediaFavoritesFlat,
     page: page,
-    size: pageSize,
+    size: mediaPageSize,
   );
 
   Future<void> refreshTags() async {

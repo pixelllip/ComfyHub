@@ -582,13 +582,25 @@ class _SwipePageViewState extends State<SwipePageView>
   }
 }
 
-/// 把 FAB 抬到 [PageBar] 之上（移动端底部的「新建 / 上传」会盖住翻页按钮）。
+/// 底部翻页条的高度（逻辑像素，不含系统底栏的内边距）。
+///
+/// 它是**一条紧凑的控制条**，不铺满整行；画廊的自动每页数量会从可用高度里扣掉
+/// [kPageBarOuterHeight]，所以这几个数必须和 [PageBar] 的实际布局是同一个真源。
+const double kPageBarHeight = 52;
+const double kPageBarTopGap = 8;
+const double kPageBarBottomGap = 12;
+
+/// 翻页条在页面里占用的**总高度**：上间距 + 条本身 + 下间距。
+const double kPageBarOuterHeight =
+    kPageBarHeight + kPageBarTopGap + kPageBarBottomGap;
+
+/// 把 FAB 抬到 [PageBar] 之上（移动端底部的「新建预设」会盖住翻页按钮）。
 ///
 /// Scaffold 只把 FAB 定位在**屏幕**底部，不知道 body 里还有一条 PageBar；
-/// 于是 360dp 上「上传产物」/「新建预设」的右半边正好压在「下一页」上
-/// 这里用透明 padding 把 FAB 的布局盒整体抬高，
-/// 比在 PageBar 上留右内边距更稳：翻页按钮仍然居中，FAB 也不会跑到内容上面。
-const double kFabPageBarLift = 56;
+/// 于是 360dp 上「新建预设」的右半边正好压在「下一页」上（2026-10-31 用户反馈）。
+/// 这里用一圈透明 padding 把 FAB 的布局盒整体抬高，比在 PageBar 上留右内边距
+/// 更稳：翻页按钮仍然居中，FAB 也不会跑到内容上面。
+const double kFabPageBarLift = kPageBarOuterHeight + 8;
 
 Widget liftFabAbovePageBar(Widget fab, {bool lift = true}) => lift
     ? Padding(
@@ -599,9 +611,11 @@ Widget liftFabAbovePageBar(Widget fab, {bool lift = true}) => lift
 
 /// 分页条：`‹ 第 3 / 12 页 ›`，与 [SwipePageView] 配套。
 ///
-/// 抽出来是因为画廊与预设页原本各写了一份**逐字相同**的实现；统一之后
-/// "左右滑动可翻页"的提示、按钮语义、窄屏形态只有一处要维护。
-/// 页数 ≤ 1 时它不占任何高度（调用方不用自己判 `pages > 1`）。
+/// 它只是**一条紧凑的控制条**，不铺满整行：浮在页面底部中间的一枚胶囊，
+/// 里面只有上一页 / 当前页数 / 下一页。底色用 `raised`，与正文分开；
+/// 四周留白，不做成一条横跨窗口的工具带。
+///
+/// 页数 ≤ 1 时不占任何高度（调用方不用自己判 `pages > 1`）。
 class PageBar extends StatelessWidget {
   final int page;
   final int pages;
@@ -626,83 +640,70 @@ class PageBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (pages <= 1) return const SizedBox.shrink();
+
     final theme = Theme.of(context);
-    return Container(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      decoration: BoxDecoration(
-        // 翻页条 = 贴底的工具条，与顶部工具条同一档（band 角色）
-        color: AppSurfaces.band(theme.colorScheme),
-        border: Border(top: BorderSide(color: theme.dividerColor)),
+    final scheme = theme.colorScheme;
+    final border = AppSurfaces.raisedBorder(scheme);
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        16,
+        kPageBarTopGap,
+        16,
+        kPageBarBottomGap + MediaQuery.viewPaddingOf(context).bottom,
       ),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          // 桌面 / 平板：按钮带文字（"上一页 / 下一页"），一眼就能看到；
-          // 360dp 上只放图标与页码，别把翻页条挤成两行。
-          final wide = constraints.maxWidth >= 520;
-          final canPrev = !busy && page > 1;
-          final canNext = !busy && page < pages;
-          final prev = wide
-              ? Tooltip(
-                  message: '上一页',
-                  child: TextButton.icon(
-                    onPressed: canPrev ? () => onChanged(page - 1) : null,
-                    icon: const Icon(Icons.chevron_left, size: 18),
-                    label: const Text('上一页'),
-                    style: TextButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                    ),
-                  ),
-                )
-              : IconButton(
+      child: Center(
+        child: Material(
+          key: const Key('page-bar-pill'),
+          color: AppSurfaces.raised(scheme),
+          elevation: 0,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(
+              AppShapes.of(context).extraLarge,
+            ),
+            side: border == null ? BorderSide.none : BorderSide(color: border),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: SizedBox(
+            height: kPageBarHeight,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
                   tooltip: '上一页',
                   visualDensity: VisualDensity.compact,
+                  iconSize: 20,
                   icon: const Icon(Icons.chevron_left),
-                  onPressed: canPrev ? () => onChanged(page - 1) : null,
-                );
-          final next = wide
-              ? Tooltip(
-                  message: '下一页',
-                  child: TextButton.icon(
-                    onPressed: canNext ? () => onChanged(page + 1) : null,
-                    icon: const Icon(Icons.chevron_right, size: 18),
-                    label: const Text('下一页'),
-                    style: TextButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                  onPressed: !busy && page > 1
+                      ? () => onChanged(page - 1)
+                      : null,
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  child: Tooltip(
+                    message: showSwipeHint
+                        ? '左右拖动可翻页，也可以点两侧的箭头'
+                        : '第 $page 页，共 $pages 页',
+                    child: Text(
+                      '第 $page / $pages 页',
+                      style: theme.textTheme.labelLarge?.copyWith(
+                        color: scheme.onSurface,
+                      ),
                     ),
                   ),
-                )
-              : IconButton(
+                ),
+                IconButton(
                   tooltip: '下一页',
                   visualDensity: VisualDensity.compact,
+                  iconSize: 20,
                   icon: const Icon(Icons.chevron_right),
-                  onPressed: canNext ? () => onChanged(page + 1) : null,
-                );
-          return Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              prev,
-              Text('第 $page / $pages 页'),
-              next,
-              if (wide && showSwipeHint) ...[
-                const SizedBox(width: 14),
-                Icon(
-                  Icons.swipe_outlined,
-                  size: 15,
-                  color: theme.colorScheme.outline,
-                ),
-                const SizedBox(width: 4),
-                Text(
-                  '左右滑动翻页',
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: theme.colorScheme.outline,
-                  ),
+                  onPressed: !busy && page < pages
+                      ? () => onChanged(page + 1)
+                      : null,
                 ),
               ],
-            ],
-          );
-        },
+            ),
+          ),
+        ),
       ),
     );
   }

@@ -529,6 +529,25 @@ async fn main() {
         Err(e) => eprintln!("[capture] 提示词回填失败（不影响使用）：{}", e.human()),
     }
 
+    // ---- 老产物的 NSFW 标记回填（2026-12-06）--------------------------------
+    //
+    // 2026-12-06 核对真库：提示词里明确写着 `nsfw` / `explicit anatomy` / `uncensored`
+    // 的 6 张图，`media_assets.nsfw` 全是 0 —— 标记只认 AI 声明与手动标记，而自动标签
+    // 又只在"已标记"时才打 `NSFW`（循环依赖）。这里按提示词正文补一遍，
+    // 只做 0 → 1（见 `capture_ingest::backfill_nsfw_media`），同一版本只跑一次。
+    match state.write(|tx| {
+        if !comfyhub_server_rs::comfy::capture_ingest::nsfw_backfill_needed(tx)? {
+            return Ok(0);
+        }
+        Ok(comfyhub_server_rs::comfy::capture_ingest::run_nsfw_backfill(tx)?)
+    }) {
+        Ok(n) if n > 0 => {
+            println!("[capture] NSFW 标记回填：{n} 条产物的提示词本身写着成人内容，已补标记")
+        }
+        Ok(_) => {}
+        Err(e) => eprintln!("[capture] NSFW 标记回填失败（不影响使用）：{}", e.human()),
+    }
+
     // ---- 「生成的产物」入口的历史回填（2026-11-20）-------------------------
     //
     // 2026-11-20 之前 `push_tool_result` 只把 `mediaIds` 抄进消息块：`capturedPromptId`

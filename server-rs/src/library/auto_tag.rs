@@ -8,7 +8,7 @@
 //! | 底模文件名 | `anima-base-v1.0.safetensors` → `Anima` | 模型 |
 //! | LoRA 文件名 | `add_detail.safetensors` → `add detail` | LoRA |
 //! | 产物类型 | 视频 → `视频` | 类型 |
-//! | NSFW 标记 | 手动或 AI 标记过 → `NSFW` | 内容 |
+//! | NSFW 标记 | 手动 / AI 标记过，或提示词本身就是成人内容 → `NSFW` | 内容 |
 //!
 //! # 四条纪律
 //!
@@ -488,7 +488,7 @@ fn strip_model_ext(name: &str) -> &str {
 ///
 /// 英文边界只把**字母**算作"同一个词"：`1girl` 能命中 `girl`（前面是数字），
 /// 而 `location` 不会命中 `cat`（前面是字母）、`girls` 不会命中 `girl`（后面是字母）。
-fn keyword_matches(text: &str, keyword: &str) -> bool {
+pub(crate) fn keyword_matches(text: &str, keyword: &str) -> bool {
     if keyword.is_empty() {
         return false;
     }
@@ -572,7 +572,11 @@ pub fn apply_existing(state: &AppState) -> Result<AutoTagReport, ApiError> {
                     weight: l.weight,
                 })
                 .collect();
-            let inferred = infer_parts(&positive, checkpoint.as_deref(), &loras, &kind, false);
+            // 提示词本身就是成人内容时，这条提示词与它的产物都该带 `NSFW` 标签。
+            // 以前这里写死 `false`，于是 `NSFW` 只在"已经被标记过"时才出现 —— 循环依赖，
+            // 详见 `library::nsfw` 的文件头。
+            let nsfw = crate::library::nsfw::looks_nsfw(&positive);
+            let inferred = infer_parts(&positive, checkpoint.as_deref(), &loras, &kind, nsfw);
             let added = repo::append_prompt_auto_tags(tx, prompt_id, &inferred)?;
             if added > 0 {
                 report.prompts += 1;
@@ -593,9 +597,19 @@ pub fn apply_existing(state: &AppState) -> Result<AutoTagReport, ApiError> {
                 })?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()?
             };
-            for (media_id, media_kind, nsfw) in media_rows {
-                let media_tags =
-                    infer_parts(&positive, checkpoint.as_deref(), &loras, &media_kind, nsfw);
+            for (media_id, media_kind, marked) in media_rows {
+                // 标签与标记必须同源：只补标签不改标记，会出现"标签写着 NSFW、预览图不糊"。
+                // 只做 0 → 1，绝不把已经标记过的改回去（用户手动取消过就尊重他）。
+                if nsfw && !marked {
+                    tx.execute("UPDATE media_assets SET nsfw = 1 WHERE id = ?1", [media_id])?;
+                }
+                let media_tags = infer_parts(
+                    &positive,
+                    checkpoint.as_deref(),
+                    &loras,
+                    &media_kind,
+                    marked || nsfw,
+                );
                 let added = repo::append_media_auto_tags(tx, media_id, &media_tags)?;
                 if added > 0 {
                     report.media += 1;

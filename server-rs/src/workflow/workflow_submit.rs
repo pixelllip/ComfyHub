@@ -1318,6 +1318,7 @@ pub async fn capture_run(
         "ComfyHub",
         Some(entry),
         false,
+        nsfw,
     )
     .map_err(|e| e.human().to_string())?;
     if !claim.claimed {
@@ -1332,6 +1333,16 @@ pub async fn capture_run(
             RECOVER_WAIT_STEPS,
         )
         .await;
+        // 轮询先到时产物已经按 `nsfw=false` 入库了；这一次带着 `nsfw=true` 回来，
+        // 必须把那一批补标上（只做 0 → 1，不重复入库）。
+        if claim.nsfw {
+            if let Err(e) = crate::comfy::capture_ingest::mark_run_media_nsfw(state, run_key) {
+                eprintln!(
+                    "[comfy_submit] 补标 NSFW 失败（产物已在库里，不影响这次运行）：{}",
+                    e.human()
+                );
+            }
+        }
         // 拿不到就**如实说**，不能让"已经捕获过了"这句话听起来像"产物 id 给你了"。
         let message = if media_ids.is_empty() {
             "这次运行已经捕获过了，但产物 id 暂时取不到（入库还没收尾，稍后可在画廊里看到）；\
@@ -1804,7 +1815,21 @@ pub async fn tool_submit(
     if !reference_images.is_empty() {
         out.insert("referenceImages".into(), json!(reference_images));
     }
-    out.insert("nsfw".into(), json!(nsfw));
+    // 本次产物的**真实**成人内容标记（可能来自 `nsfw=true` 声明，也可能来自提示词推断）。
+    // 界面靠它决定产物卡糊哪几张 —— 只报"模型声明了什么"会让推断出来的那几张露出来。
+    let nsfw_ids = match nsfw_media_ids_of(state, &submission.media_ids) {
+        Ok(ids) => ids,
+        Err(e) => {
+            // 查不到就**按声明兜底**：声明过就全部糊（宁可多糊，不可漏糊），并如实记日志。
+            eprintln!("[comfy_submit] 读取产物 NSFW 标记失败：{}", e.human());
+            if nsfw {
+                submission.media_ids.clone()
+            } else {
+                Vec::new()
+            }
+        }
+    };
+    out.insert("nsfw".into(), json!(!nsfw_ids.is_empty()));
     // **这份工作流认不认负面提示词**（2026-10-11）：有些 turbo 模型没有负面输入。
     //
     // 为什么要把这个事实交给模型：它是**工作流的属性**，不是预设的属性 ——
@@ -1820,14 +1845,7 @@ pub async fn tool_submit(
     if !warnings.is_empty() {
         out.insert("preflightWarnings".into(), json!(warnings));
     }
-    out.insert(
-        "nsfwMediaIds".into(),
-        if nsfw {
-            json!(submission.media_ids)
-        } else {
-            json!(Vec::<i64>::new())
-        },
-    );
+    out.insert("nsfwMediaIds".into(), json!(nsfw_ids));
     if submission.status == "timeout" {
         out.insert(
             "hint".into(),
@@ -1839,6 +1857,32 @@ pub async fn tool_submit(
     }
     let payload = Value::Object(out);
     Ok(ToolOutcome::new(payload.to_string(), payload))
+}
+
+/// 这批产物里**真正被标记为 NSFW** 的 id（按传入顺序）。
+///
+/// 不能拿 `nsfw` 参数直接当答案：`comfy_submit` 可能没声明，但入库那一步从提示词
+/// 认出了成人内容（见 `library::nsfw`）；反过来声明了 `nsfw=true` 但这次产物已经被
+/// 早先的轮询收成正常内容时，补标之后这里也要看库里的真值。
+fn nsfw_media_ids_of(
+    state: &AppState,
+    ids: &[i64],
+) -> Result<Vec<i64>, crate::web::routes::ApiError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    state.with(|conn| {
+        use rusqlite::OptionalExtension;
+        let mut stmt = conn.prepare("SELECT id FROM media_assets WHERE id = ?1 AND nsfw = 1")?;
+        let mut out = Vec::new();
+        for id in ids {
+            let found: Option<i64> = stmt.query_row([id], |row| row.get(0)).optional()?;
+            if found.is_some() {
+                out.push(*id);
+            }
+        }
+        Ok(out)
+    })
 }
 
 fn arg_i64(value: &Value) -> Option<i64> {

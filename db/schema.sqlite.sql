@@ -183,6 +183,9 @@ CREATE TABLE IF NOT EXISTS capture_runs (
   submitted_by TEXT   NOT NULL DEFAULT 'ComfyUI',
   source_kind TEXT    NOT NULL DEFAULT 'ComfyUI',
   recipe_id   INTEGER NULL,
+  -- 这一跑是不是成人内容（`comfy_submit(nsfw=true)` 写 1）。轮询先抢到同一跑时
+  -- 靠它把标记带进入库，见 `capture_ingest::RunClaim::nsfw`。
+  nsfw        INTEGER NOT NULL DEFAULT 0,
   prompt_id   INTEGER NULL REFERENCES prompts(id) ON DELETE SET NULL,
   status      TEXT    NOT NULL DEFAULT 'success',
   media_count INTEGER NOT NULL DEFAULT 0,

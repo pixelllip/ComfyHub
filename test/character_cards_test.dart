@@ -12,9 +12,8 @@ import 'package:viewer/pages/style_cards_page.dart';
 
 /// 卡片库（角色卡 / 画风卡）的回归。
 ///
-/// 2026-10-21 起每张卡有**两版正面提示词**（Danbooru tag 版 + 自然语言版）与
-/// 一组**示例产物**。这里盯五件事：
-///  ① 两版内容都要画出来，缺哪版要**明说**；
+/// 2026-10-21 起每张卡有**一版正面提示词**（自然语言）与一组**示例产物**。这里盯五件事：
+///  ① 正面提示词正文画在卡上（负面只作补充），缺正文要**明说**；
 ///  ② 新建 / 编辑打哪条请求、payload 恰好四个键（全量替换）；
 ///  ③ 画风卡走自己的端点，且与角色卡共用同一套 UI；
 ///  ④ "管理示例"发的是 `PUT .../examples` + `{"mediaIds":[...]}`；
@@ -116,7 +115,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('列表不铺正文：只说有没有正面提示词，空着就明说', (tester) async {
+  testWidgets('列表显示正面提示词正文，负面提示词只作补充，空着就明说', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final b = backend([
       card(negative: 'bad hands'),
@@ -133,13 +132,12 @@ void main() {
     expect(b.calls, ['GET /api/ai/character-cards'], reason: '除了列表不该再问别的端点');
     expect(find.text('shinku'), findsOneWidget);
     expect(find.text('iroi'), findsOneWidget);
-    // 2026-12-04：列表**不再铺正文**（截断的一段读不出对错，还把列表撑得很高），
-    // 只给"有没有正面提示词"这一句事实；正文点卡片进编辑看。
-    expect(find.textContaining('正面提示词已就绪'), findsOneWidget);
+    // 2026-12-06 用户："只显示负面提示词而不显示正面提示词，和一般预期相反"。
+    // 正文是卡片主体，列表上给三行预览（全文点卡片进编辑看）；负面只作补充。
     expect(
       find.text('A quiet girl with red eyes and silver hair.'),
-      findsNothing,
-      reason: '正文只在编辑弹窗里出现，列表上不再铺',
+      findsOneWidget,
+      reason: '正面提示词必须画在卡上，不能被一句"已就绪"顶掉',
     );
     expect(find.text('负面提示词是 bad hands'), findsOneWidget);
     expect(
@@ -275,9 +273,8 @@ void main() {
     expect(find.text('画风卡'), findsOneWidget);
     expect(b.calls, ['GET /api/ai/style-cards']);
     expect(find.text('赛博国风'), findsOneWidget);
-    // 画风卡与角色卡共用列表：正文同样不铺在卡上，只给一句就绪
-    expect(find.textContaining('正面提示词已就绪'), findsOneWidget);
-    expect(find.text('semi-thick line work'), findsNothing);
+    // 画风卡与角色卡共用列表：正文同样画在卡上
+    expect(find.text('semi-thick line work'), findsOneWidget);
 
     // 新建也打 style-cards
     await tester.tap(find.text('新建画风卡'));

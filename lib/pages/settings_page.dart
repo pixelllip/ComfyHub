@@ -716,7 +716,9 @@ class _NsfwSettingsCardState extends State<_NsfwSettingsCard> {
             SettingsSwitchRow(
               title: 'NSFW 模式',
               subtitle: enabled
-                  ? '已开启，但 AI 工作台的对话有可能被审查严格的模型拦截。'
+                  ? (blur
+                        ? '已开启，但 AI 工作台的对话有可能被审查严格的模型拦截。'
+                        : '已开启。预览图要打码，还要打开下面的「NSFW 内容模糊显示」。')
                   : '未开启，模型会按常规内容策略作答。',
               value: enabled,
               onChanged: busy ? null : (v) => apply(nextEnabled: v),

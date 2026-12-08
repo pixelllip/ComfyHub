@@ -145,7 +145,7 @@ class InterfaceSettingsPage extends StatelessWidget {
                     title: const Text('每页数量'),
                     subtitle: Text(
                       settings.pageSizeMode == PageSizeMode.auto
-                          ? '电脑端按窗口大小排满一页，手机端每页 ${settings.pageSize} 条。'
+                          ? '电脑端按窗口大小排满一页（画廊按实际网格区域算），手机端每页 ${settings.pageSize} 条。'
                           : '两端都用固定数量，当前 ${settings.pageSize} 条。',
                     ),
                     trailing: SegmentedButton<PageSizeMode>(

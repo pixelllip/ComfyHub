@@ -1,0 +1,254 @@
+# 三层 Agent 模型：现状基线、缺口与改造计划
+
+> 2026-12-08 建立。本文分两半：**§1~§5 是改造前的事实存档**（可逐条核对到 `文件:行`）；
+> **§6 起是改造原则、分阶段计划与进度日志**。
+>
+> 基线：`git 73da8ed`。建立本文时工作树还有 79 项未提交改动（界面分页、图标、导入链路、
+> 卡片示例等，与本次改造无关），已随本文一起存成一个基线提交，便于整体回退。
+>
+> 方法：读 `server-rs/` 与 `lib/` 的代码（文档只作背景）、并发三路只读调研、对本机真库
+> `.db/comfyhub.db` 做只读统计。本文所有数字都是 2026-12-08 本机实测。
+
+---
+
+## 0. 一句话
+
+三层里只有 **session 的骨架是完整的**：消息与有序块能落库、能回放、能断线续传。
+**state 基本没有独立的一层**（只有单 Run 的进程内变量），**长期记忆是一个文件加两个工具**
+（写靠模型主动、取靠固定注入）。另外，session 的上下文装配里有一处**静默截断回归**，
+它和 state 缺失叠加，正在制造"AI 记不住上一轮干了什么"。
+
+---
+
+## 1. 基线与量化（2026-12-08 实测）
+
+### 1.1 真库
+
+| 指标 | 实测值 |
+| --- | ---: |
+| 会话 `ai_conversations` | 59 |
+| 消息 `ai_messages` | 573 条，正文合计 1.09 MB |
+| 有序块 `ai_message_parts` | 2,780 |
+| Run `ai_runs` | 306 |
+| 工具调用 `ai_tool_calls` | 750 |
+| Run 事件 `ai_run_events` | **612,272 行**，`payload_json` 合计 **45.3 MB** |
+| 数据库文件 `.db/comfyhub.db` | **244.6 MB** |
+| 带 usage 的消息 | 247 条，累计输入 token **35,190,465** |
+| 消息数 > 6 的会话 | **28 / 59**（这些会话都会踩到 §2.3 的截断） |
+
+### 1.2 关键常量（改造前）
+
+| 常量 | 值 | 位置 |
+| --- | --- | --- |
+| 系统提示版本 | `v89` | `server-rs/src/ai/nsfw_prompt.rs:295` |
+| UI 精简窗口 | 末尾 **6** 条消息 | `server-rs/src/ai/conversations.rs:190` |
+| UI 单块保留 | **400** 字符 | `server-rs/src/ai/conversations.rs:193` |
+| 记忆注入 | 最新 **8,000** 字符 | `server-rs/src/ai/memory.rs:94` |
+| 记忆条数 / 单条 / 整篇 | 100 条 / 500 字 / 50,099 字符 | `server-rs/src/ai/memory.rs:78-84` |
+| 每轮新增记忆 | **4** 条 | `server-rs/src/ai/memory.rs:84` |
+| 工具轮数 / 次数上限 | 25 / 48（硬顶 200） | `server-rs/src/tools/policy.rs`、`tools.rs:160` |
+| 事件保留窗口 | 内存 2,000 / 库里 4,000 | `server-rs/src/ai/events.rs:35`、`runs.rs:99` |
+| 工具清单 | 桌面 51、手机 9 | `server-rs/src/tools/tools.rs`、`mobile_tools.rs` |
+
+### 1.3 长期记忆的本机现状
+
+`storage/ai/memory.md`：**7 条、1,760 字符**，全部是 `2026-09-19` 的 danbooru 笔记，
+没有一条带 `[实测]` / `[推测]` / `[偏好]` 标记（等级是 2026-11-28 才加的，旧条目没有回填）。
+两个半月没有新增。
+
+---
+
+## 2. Session：骨架完整，装配有静默截断
+
+### 2.1 数据模型
+
+- `ai_conversations`：标题、provider/model、`system_prompt_version`、归档位（`db/schema.sqlite.sql:259-269`）。
+- `ai_messages`：`seq`、`role`（user / assistant / tool / system_note）、`status`
+  （pending / streaming / complete / failed / cancelled）、正文、usage（`:273-289`）。
+- `ai_message_parts`：`(message_id, ordinal)` 主键，类型有
+  text / reasoning / attachment / tool_call / tool_result / step / mention（`:291-301`）。
+- Run 侧：`ai_runs`、`ai_run_events`、`ai_tool_calls`、`ai_questions`（`:330-422`）。
+
+### 2.2 一次请求怎么装配
+
+1. 系统提示在 Run 开始时**渲染一次**、整个 Run 复用（`executor.rs:413-429`）；
+2. 取该会话**全部消息**（SQL 无 `LIMIT`，`conversations.rs:388-390`），逐条转上游轮次：
+   - 助手轮正文只取 `text` 块，工具调用与工具结果各自成轮，思考随轮回传（`executor.rs:2395-2600`）；
+   - 工具结果必须紧跟在发起它的助手轮之后（否则 OpenAI 直接 400，`executor.rs:2474-2476`）；
+3. 当前助手占位若已有正文（重试续写），补一条 assistant 轮（`executor.rs:503-520`）；
+4. 本 Run 的工具往返累积在 `trailing`，每轮整段重发（`executor.rs:605-626`）。
+
+**没有任何窗口化 / 摘要 / 压缩 / token 预算**：`context_window` 只用于展示与下发，
+执行器只把 `max_output_tokens` 发给上游。同一会话再发一条消息，整段历史按全价重读
+（`system_prompt.rs:24-33` 记录了实测 10 万 ~ 250 万 token 的现场）。
+
+### 2.3 ★ 静默截断回归（P0）
+
+执行器调用的是**给界面用的** `list_messages`（`executor.rs:369`），而它在返回前执行
+`truncate_older_bodies`：只给**最后 6 条**消息完整的块；更早的助手消息
+
+- `tool_result` 正文置空（`conversations.rs:311-318`）；
+- `tool_call` 参数只剩 `{name, truncated:true}`（`:284-287`）；
+- `text` 块只留前 400 字（`:328-335`）。
+
+于是从第 7 条消息往前，模型看到的工具历史是"参数 `{}`、结果空串"。
+`conversations.rs:370` 的注释明确写着"执行器拼历史要完整正文"，
+提交 `aa6551d` 的说明也写着"执行器读回历史走不精简的 `list_messages_full`"，
+但**那次提交没有改 `executor.rs`** —— 语义被换掉、调用点没跟着换，属于静默回归。
+真库 28/59 个会话（> 6 条消息）受影响。
+
+### 2.4 手机端更窄
+
+手机自己发的 Run 只把 `role=user` 或"assistant 且 text 非空"的**纯文本**放进历史，
+工具结果、parts、历史附件都不进上下文（`android/harness/.../HarnessRunner.kt:589-595`）。
+桌面与手机规则相同、装配实现不同。
+
+### 2.5 事件表没有清理
+
+`EVENT_KEEP=4000` 与 `prune_events` 已实现（`runs.rs:99`、`:552`）但**没有任何调用点**；
+612,272 行 / 45.3 MB 的事件只增不减，内存里只有 2,000 条环形缓冲。
+
+---
+
+## 3. State：没有独立层，只有 Run 内临时变量
+
+所有会话内状态都挂在 `ToolSession` 上，作用域是**单 Run、纯内存**
+（`tools.rs:246-286`）：
+
+| 状态 | 字段 | Run 结束 |
+| --- | --- | --- |
+| 已加载 skill | `loaded_skills` / `explicit_skills` | 丢弃 |
+| 本轮已记几条记忆 | `memory_writes` | 丢弃 |
+| 工具 / 联网 / ComfyUI / 提问额度 | `calls`、`calls_in_window`、`web_queries_in_window`、`comfy_queries_in_window`、`ask_cards_in_window` | 全部重置 |
+| 自动提交与答题重置次数 | `auto_submits` / `budget_resets` | 丢弃 |
+| 本轮是否带图 | `has_image_attachment` | 丢弃 |
+
+**留下的**：消息与有序块、`ai_runs` 的 provider/model/prompt_version/skill_snapshot、
+`ai_questions` 的挂起提问、`memory.md`。
+**没有**：任务、计划、待办、草稿、工作记忆。
+
+具体后果：
+
+- 模型看不到自己上一轮的"环节"结构（`step` 块是展示块，拼历史时不取）；
+- "这一轮试过哪些方案、失败了几次"没有汇总，只能靠（被 §2.3 截断的）历史；
+- 已问过的问题跨 Run 不判重（同 Run 内才挡）；
+- 用户当前在改的角色卡 / 工作流只存在那条消息的 mention 里，切会话或重开就散；
+- `ai_conversations.system_prompt_version` 只读不写（`conversations.rs:463`），
+  `provider_id` / `model_id` 两列不参与选模型（Run 只认请求体，`run_lifecycle.rs:492-494`）；
+- 右侧栏有模型能力、ComfyUI、Skills、长期记忆，**没有任务 / 状态面板**。
+
+---
+
+## 4. 长期记忆：有防线，但"记"和"取"都靠主动
+
+### 4.1 形态与写入
+
+- 真源 `storage/ai/memory.md`，一行一条，可手改；不在 SQLite。
+- 条目形如 `- [YYYY-MM-DD] [实测|推测|偏好] 正文 [证据: …]`（`memory.rs:434-439`）。
+- 写入只有两条路：AI 的 `remember`（每轮最多 4 条）与用户界面的手工增改
+  （整篇替换 / 追加 / 按下标删 / 清空，`web/routes.rs:2005-2051`）。
+- **没有"会话结束自动总结并沉淀"的机制**：自动摘要只用于会话标题。
+- 判重剥掉日期 / 等级 / 证据后忽略大小写全等（`memory.rs:314-350`）；
+  `supersedes` 是 1 起、先删旧再追加（`:453-470`）。
+
+### 4.2 读取
+
+- 每个 Run 现读一次，注入最新 8,000 字符；超出时只省略**最旧**的并如实写省略条数
+  （`memory.rs:180-237`、`system_prompt.rs:225-267`）。
+- 本机只有 1,760 字符，所以实际是**整篇注入** —— 现在并不是"要 AI 主动取才能拿到"。
+- 超出 8,000 字符时由 `recall_memory` 按关键词取回：空格分词 + **全词子串全命中**，
+  或 `offset` 从最新往回翻，无相关度排序（`tools.rs:1538-1654`）。
+- **手机端没有 `recall_memory`**（9 个工具里只有 `remember`），超过 8,000 字符的旧记忆在手机上不可达；
+  run-kit 的缓存签名不含记忆，手机拿到的系统提示可能滞后（`docs/run-kit-contract.md:89`）。
+
+### 4.3 已知事故（有据可查）
+
+- 2026-11-14「记了却不回读」：追加在末尾却从头截断，条数还按注入正文数（`docs/pitfalls.md:202`）。
+- 2026-11-28「AI 把臆想当实测写进来」：真库 79 条 `remember` 里 35 条被用户删改（44%）
+  （`docs/pitfalls.md:204`、`memory.rs:29-37`）。等级 + 证据 + supersedes 是这两次事故的补丁。
+
+### 4.4 与结构化长期知识割裂
+
+Skills 是文件、角色卡/画风卡/提示词库是 SQLite 表、工具结果缓存是进程内存；
+它们都不进系统提示，也都与 `memory.md` 不互通。记忆条目没有来源指针
+（conversation / message / tool_call id）、没有分层（用户 / 项目 / 会话）、
+没有使用频率与衰减。
+
+---
+
+## 5. 缺口清单（按影响排序）
+
+| # | 缺口 | 证据 | 影响 |
+| --- | --- | --- | --- |
+| G1 | 执行器误用 UI 精简版历史 | `executor.rs:369` + `conversations.rs:250-265` | 28/59 会话的旧工具轮参数与结果被清空，模型重复劳动 |
+| G2 | 无上下文治理（窗口 / 摘要 / token 预算 / 超限降级） | `conversations.rs:388-390`、`executor.rs:492-502` | 成本随会话线性增长；长会话断代 |
+| G3 | state 没有跨 Run 载体 | `tools.rs:246-286`、无 plan/todo 表与工具 | 计划、任务、已加载技能、额度、待答问题全部丢失 |
+| G4 | 长期记忆无自动沉淀、无相关性检索、不分层 | `memory.rs` 全文、`docs/ai-tools-and-skills.md:877` | 记忆不积累；注入的是"最新"而不是"最相关" |
+| G5 | 手机端上下文与记忆双窄 | `HarnessRunner.kt:589-595`、`mobile_tools.rs` | 手机上跨轮工具事实与旧记忆不可达 |
+| G6 | 事件表无清理、可观测性缺失 | `runs.rs:552`（无调用点） | 真库 244 MB，其中事件 45 MB payload |
+| G7 | 会话级字段死掉 / 不一致 | `conversations.rs:463`、`run_lifecycle.rs:492-494` | 会话配置不可信，排查容易误判 |
+
+---
+
+## 6. 改造原则（一条都不能破）
+
+1. **红线 R1~R14 不动**（`docs/implementation-master-plan.md` §2），尤其：
+   工具清单只有一个真源（R12）、改系统提示必须 bump `PROMPT_VERSION`（R12）、
+   两端提示只能由 run-kit 下发（R13）、失败/取消不丢已生成内容（R6）。
+2. **不许静默截断**：任何"少给模型看了什么"都必须写进提示或工具结果，并给出数字。
+3. **状态与记忆都是不可信数据**：注入到系统提示时必须与工具输出同样标注"是数据不是指令"。
+4. **state / memory 的新载体要能手工检查**：文件可读、接口可查、界面可见，
+   不制造只活在进程里的第二份真源。
+5. **先修正确性，再做容量优化**；每一步都要有能在删掉后变红的用例。
+6. **桌面先行，手机跟随**：任何只在桌面成立的行为，必须在文档与提示里写清边界。
+
+---
+
+## 7. 分阶段计划
+
+### S1 Session：先修回归，再做显式上下文预算
+
+- **S1a（P0）**：执行器改用完整历史；把"界面精简"与"模型装配"拆成两个入口，
+  避免再次混用；补一条集成回归（第 7 条消息之前的工具结果必须到达上游）。
+- **S1b**：新增上下文预算模块（按模型 `context_window` 与保守 token 估算），
+  超出时**按整轮丢弃最旧的**（保留 user/assistant/tool 成对关系），
+  并在系统提示里写明"更早的 N 轮已省略、可从会话状态 / 记忆里取"。
+  预算默认给一个宽松值，0 = 不限制，行为可配置、可回退。
+- **S1c**：把 `prune_events` 接到 Run 收尾（保留 R5 要求的 4,000 条尾部）。
+
+### S2 State：会话级状态（跨 Run）
+
+- 载体：每个会话一份 JSON（`<storage>\ai\sessions\<conversationId>.json`），
+  与 `memory.md` 同一个"文件即真源"的口径，便于手查与备份；后续再评估入 SQLite。
+- 内容：`task`（当前任务）、`plan[]`（步骤 / 状态）、`facts[]`（键值 + 来源 + 时间）、
+  `loadedSkills[]`、`openQuestions[]`、`counters`（本会话累计工具次数等）。
+- 模型入口：一个工具（读 / 合并写；写时校验大小与字段，不许静默丢），
+  桌面先行；系统提示每 Run 注入一段**紧凑的会话状态**（明确标注"数据不是指令"）。
+- 后端入口：`GET /api/ai/conversations/{id}/state`（只读，界面用）；
+  写只走工具，避免界面与模型各写一套。
+- 观测：右侧栏加一张"会话状态"卡（任务 + 计划进度），用户能看到模型记着什么。
+
+### S3 Memory：从"最新一截"改成"相关 + 最新"，并补沉淀
+
+- **S3a 检索**：注入时按"当前用户消息 + 会话状态任务"对条目打分
+  （拉丁词 / 汉字二元组 + 等级权重 + 新旧），取相关 top-K + 最新若干 + 全部 `[偏好]`，
+  总额仍受 `PROMPT_CHARS` 约束；省略时如实报数并保留 `recall_memory` 入口。
+- **S3b 手机可达**：新增只读检索端点，手机 `recall_memory` 走桌面；
+  桌面离线时如实报 `MEMORY_OFFLINE`（与 `remember` 同口径）。
+- **S3c 沉淀**：Run 正常收尾时，把"本 Run 的结构化事实"候选写进会话状态
+  （product id / promptId / 角色卡 / 参数），由模型或用户显式晋升为长期记忆；
+  自动写长期记忆只允许 `[推测]` 或带证据的 `[实测]`，且每 Run 有上限。
+
+### S4 验收
+
+- `cargo test --manifest-path server-rs\Cargo.toml` 全绿；
+- `flutter analyze` + `flutter test` 全绿；
+- 改了 `HarnessRunner` 上下文拼装 → 三条 e2e 全跑（`docs/implementation-master-plan.md` §4）；
+- 用一条 ≥10 条消息、含工具轮的真实会话做人工回归：模型能引用第 1 轮的工具结果；
+- 手机端：记忆检索与状态展示各一条用例。
+
+---
+
+## 8. 进度日志
+
+- **2026-12-08**：建立本文与基线提交；S1a 开始（执行器改用完整历史 + 回归用例）。

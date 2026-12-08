@@ -51,6 +51,12 @@ pub struct RunClaim {
     pub claimed: bool,
     pub existing_prompt_id: Option<i64>,
     pub existing_status: Option<String>,
+    /// 这一跑在库里是否**已经被记为**成人内容（`capture_runs.nsfw`）。
+    ///
+    /// 轮询可能比 `comfy_submit` 先看到 `/history`：`comfy_submit` 稍后才带着
+    /// `nsfw=true` 回来认领同一跑。这个字段让"先到的轮询"也能把标记带进入库，
+    /// 而不是把 `request.nsfw` 一直留在 `false`（那正是"AI 说了 nsfw=true 也不糊"的一半根因）。
+    pub nsfw: bool,
 }
 
 /// 已经存在一条记录时，这次调用能不能抢占它（Kotlin `canReclaim`，**纯函数**）。
@@ -75,6 +81,9 @@ pub fn can_reclaim(status: &str, age_seconds: i64, force: bool) -> bool {
 /// 抢占一次运行（Kotlin `beginRun`）。
 ///
 /// `INSERT OR IGNORE` + 唯一键：抢不到说明这次生成已经处理过（或正在处理）。
+///
+/// `nsfw` 会落进 `capture_runs.nsfw`：轮询可能先看到这一跑并抢走，
+/// 那时它读到的就是这里写下的标记（见 [`RunClaim::nsfw`]）。
 pub fn begin_run(
     state: &AppState,
     run_key: &str,
@@ -82,74 +91,86 @@ pub fn begin_run(
     submitted_by: &str,
     raw: Option<&Value>,
     force: bool,
+    nsfw: bool,
 ) -> Result<RunClaim, ApiError> {
     let raw_text = raw.map(|value| value.to_string());
     let run_key = run_key.trim().to_string();
     let submitted_by = submitted_by.trim().to_string();
     state.write(|tx| {
         let inserted = tx.execute(
-            "INSERT OR IGNORE INTO capture_runs (run_key, source, submitted_by, status, raw) \
-             VALUES (?1,?2,?3,'running',?4)",
-            params![run_key, source, &submitted_by, raw_text],
+            "INSERT OR IGNORE INTO capture_runs (run_key, source, submitted_by, status, raw, nsfw) \
+             VALUES (?1,?2,?3,'running',?4,?5)",
+            params![run_key, source, &submitted_by, raw_text, nsfw as i64],
         )?;
         if inserted > 0 {
             return Ok(RunClaim {
                 claimed: true,
                 existing_prompt_id: None,
                 existing_status: None,
+                nsfw,
             });
         }
         // 僵尸 Run 的年龄：时间列是 ISO-8601 UTC 文本，`julianday` 认
-        let existing: Option<(Option<i64>, Option<String>, Option<i64>)> = tx
+        let existing: Option<(Option<i64>, Option<String>, Option<i64>, bool)> = tx
             .query_row(
                 "SELECT prompt_id, status, \
-                   CAST((julianday('now') - julianday(created_at)) * 86400 AS INTEGER) AS age \
+                   CAST((julianday('now') - julianday(created_at)) * 86400 AS INTEGER) AS age, \
+                   nsfw \
                    FROM capture_runs WHERE run_key = ?1",
                 params![run_key],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get::<_, i64>(3)? != 0)),
             )
             .ok();
-        let Some((prompt_id, status, age)) = existing else {
+        let Some((prompt_id, status, age, marked)) = existing else {
             // 行刚被别人删了（并发）——按"可以抢"处理，下面的 UPDATE 会再插一次
             return Ok(RunClaim {
                 claimed: true,
                 existing_prompt_id: None,
                 existing_status: None,
+                nsfw,
             });
         };
+        let nsfw = marked || nsfw;
         let status = status.unwrap_or_default();
         let age = age.unwrap_or(0);
         if !can_reclaim(&status, age, force) {
-            // 抢不到也**可以升级** `submitted_by`：应用提交的那一跑可能先被轮询收走
-            // （那一行是 success，不能让 `begin_run` 重抢），但"谁提交的"仍然可以记上。
-            if submitted_by == "ComfyHub" {
+            // 抢不到也**可以升级** `submitted_by` / `nsfw`：应用提交的那一跑可能先被轮询
+            // 收走（那一行是 success，不能让 `begin_run` 重抢），但"谁提交的"和
+            // "是不是成人内容"仍然可以记上。
+            if submitted_by == "ComfyHub" || nsfw {
                 tx.execute(
-                    "UPDATE capture_runs SET submitted_by = 'ComfyHub' WHERE run_key = ?1",
-                    params![run_key],
+                    "UPDATE capture_runs SET submitted_by = CASE WHEN ?2 = 'ComfyHub' THEN 'ComfyHub' \
+                       ELSE submitted_by END, nsfw = CASE WHEN ?3 THEN 1 ELSE nsfw END \
+                     WHERE run_key = ?1",
+                    params![run_key, submitted_by, nsfw],
                 )?;
             }
             return Ok(RunClaim {
                 claimed: false,
                 existing_prompt_id: prompt_id,
                 existing_status: Some(status),
+                nsfw,
             });
         }
         // ⚠ `submitted_by` 只许**升级**成 'ComfyHub'，不许被轮询改回 'ComfyUI'：
         // 应用提交的那一跑可能先被轮询抢到（4 秒一轮），之后再被 `comfy_submit` 认领 ——
         // 那时若按调用方传的值覆盖，这条运行就会从"应用内提交"掉进"ComfyUI 里跑的"。
+        // `nsfw` 同理，只许 0 → 1。
         tx.execute(
             &format!(
                 "UPDATE capture_runs SET status = 'running', error = NULL, \
                    submitted_by = CASE WHEN ?2 = 'ComfyHub' THEN 'ComfyHub' ELSE submitted_by END, \
+                   nsfw = CASE WHEN ?3 THEN 1 ELSE nsfw END, \
                    created_at = {NOW_SQL} \
                  WHERE run_key = ?1"
             ),
-            params![run_key, submitted_by],
+            params![run_key, submitted_by, nsfw],
         )?;
         Ok(RunClaim {
             claimed: true,
             existing_prompt_id: None,
             existing_status: None,
+            nsfw,
         })
     })
 }
@@ -176,6 +197,43 @@ pub fn finish_run(
         )?;
         Ok(())
     })
+}
+
+/// 把**已经入库**的这一跑产物补标为 NSFW（只做 0 → 1，并补 `NSFW` 标签）。
+///
+/// 用在"已经捕获过了"这一档：轮询（4 秒一轮）先收下了这一跑，`comfy_submit(nsfw=true)`
+/// 回来时产物已经在库里、`media_assets.nsfw` 还是 0。这里只补标记，不重复入库。
+///
+/// 返回这次真正补到的产物 id（已经标过的不算）。
+pub fn mark_run_media_nsfw(state: &AppState, run_key: &str) -> Result<Vec<i64>, ApiError> {
+    let run_key = run_key.trim().to_string();
+    state.write(|tx| promote_run_media_nsfw(tx, &run_key))
+}
+
+fn promote_run_media_nsfw(
+    tx: &rusqlite::Connection,
+    run_key: &str,
+) -> Result<Vec<i64>, crate::library::repo::WriteError> {
+    let ids: Vec<i64> = {
+        let mut stmt =
+            tx.prepare("SELECT id FROM media_assets WHERE source_ref = ?1 AND nsfw = 0")?;
+        let rows = stmt.query_map([run_key], |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    if ids.is_empty() {
+        return Ok(ids);
+    }
+    // 与自动标签同一个分类词：标记与标签必须同源，否则会出现"标签写着 NSFW、预览图不糊"。
+    let tag = [crate::library::auto_tag::AutoTag {
+        name: "NSFW".to_string(),
+        category: "内容",
+    }];
+    for media_id in &ids {
+        tx.execute("UPDATE media_assets SET nsfw = 1 WHERE id = ?1", [media_id])?;
+        crate::library::repo::append_media_auto_tags(tx, *media_id, &tag)?;
+    }
+    crate::library::repo::refresh_use_counts(tx)?;
+    Ok(ids)
 }
 
 // ---------------------------------------------------------------------------
@@ -719,6 +777,101 @@ pub fn backfill_runtime_prompts(conn: &rusqlite::Connection) -> rusqlite::Result
 }
 
 // ---------------------------------------------------------------------------
+//  老产物的 NSFW 标记回填（2026-12-06）
+// ---------------------------------------------------------------------------
+
+/// `app_settings` 里"NSFW 标记回填跑到哪一版"的键（与 `capture.loras.backfill` 同一个模式）。
+pub const NSFW_BACKFILL_KEY: &str = "capture.nsfw.backfill";
+
+/// 当前回填规则版本。以后改 [`crate::library::nsfw`] 的判据就 +1，会把存量再扫一遍。
+pub const NSFW_BACKFILL_VERSION: i64 = 1;
+
+fn nsfw_backfill_marker(conn: &rusqlite::Connection) -> rusqlite::Result<Option<i64>> {
+    use rusqlite::OptionalExtension;
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT v FROM app_settings WHERE k = ?1",
+            [NSFW_BACKFILL_KEY],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(raw.and_then(|text| text.trim().parse::<i64>().ok()))
+}
+
+/// 需要跑吗（没有标记或标记低于当前版本）。
+pub fn nsfw_backfill_needed(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
+    Ok(nsfw_backfill_marker(conn)?.unwrap_or(0) < NSFW_BACKFILL_VERSION)
+}
+
+/// 记下这一版跑过了。
+pub fn mark_nsfw_backfill_done(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO app_settings (k, v) VALUES (?1, ?2)
+         ON CONFLICT(k) DO UPDATE SET v = excluded.v, \
+            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')",
+        params![NSFW_BACKFILL_KEY, NSFW_BACKFILL_VERSION.to_string()],
+    )?;
+    Ok(())
+}
+
+/// 启动时跑的那一趟，返回补标了几张产物。
+pub fn run_nsfw_backfill(
+    conn: &rusqlite::Connection,
+) -> Result<usize, crate::library::repo::WriteError> {
+    let updated = backfill_nsfw_media(conn)?;
+    mark_nsfw_backfill_done(conn)?;
+    Ok(updated)
+}
+
+/// 把"提示词本身写着成人内容、但产物没被标记"的老数据补上 NSFW。
+///
+/// 现场（2026-12-06 真库）：提示词里明确写着 `nsfw` / `explicit anatomy` / `uncensored`
+/// 的 6 张图，`media_assets.nsfw` 全是 0，`NSFW` 标签的使用次数也是 0 —— 因为标记只认
+/// AI 声明与手动标记，自动标签又只在"已标记"时才打 `NSFW`（循环依赖）。
+///
+/// 纪律与 LoRA 回填一致：**只做 0 → 1**，不改已经标记过的、不碰没有提示词的孤儿产物、
+/// 整个扫描在一个写事务里（调用方 `state.write` 提供）。同一版本只跑一次。
+pub fn backfill_nsfw_media(
+    conn: &rusqlite::Connection,
+) -> Result<usize, crate::library::repo::WriteError> {
+    let rows: Vec<(i64, String)> = {
+        let mut stmt = conn.prepare(
+            "SELECT m.id, p.positive_prompt
+               FROM media_assets m
+               JOIN prompts p ON p.id = m.prompt_id
+              WHERE m.nsfw = 0
+                AND TRIM(COALESCE(p.positive_prompt, '')) <> ''
+              ORDER BY m.id",
+        )?;
+        let found = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        found
+    };
+
+    let tag = [crate::library::auto_tag::AutoTag {
+        name: "NSFW".to_string(),
+        category: "内容",
+    }];
+    let mut updated = 0usize;
+    for (media_id, positive) in rows {
+        if !crate::library::nsfw::looks_nsfw(&positive) {
+            continue;
+        }
+        conn.execute(
+            "UPDATE media_assets SET nsfw = 1 WHERE id = ?1",
+            params![media_id],
+        )?;
+        crate::library::repo::append_media_auto_tags(conn, media_id, &tag)?;
+        updated += 1;
+    }
+    if updated > 0 {
+        crate::library::repo::refresh_use_counts(conn)?;
+    }
+    Ok(updated)
+}
+
+// ---------------------------------------------------------------------------
 //  一次运行 → 入库
 // ---------------------------------------------------------------------------
 
@@ -745,7 +898,10 @@ pub struct IngestRequest {
     pub prompt: Option<Value>,
     pub workflow: Option<Value>,
     pub outputs: Vec<IngestOutput>,
-    /// 成人内容标记（`comfy_submit(nsfw=true)` 走这里；轮询没有这个信息 → false）
+    /// 调用方声明的成人内容标记（`comfy_submit(nsfw=true)` / 导入接口的 `extra.nsfw`）。
+    ///
+    /// 入库时**还会叠加提示词推断**（[`crate::library::nsfw::looks_nsfw`]）：轮询这条路
+    /// 拿不到任何声明，用户自己在 ComfyUI 里跑的 NSFW 图只能靠正文认出来。
     pub nsfw: bool,
     pub title: Option<String>,
     pub notes: Option<String>,
@@ -931,7 +1087,14 @@ async fn ingest_inner(
     }
     // 自动标签：从**这次真正解析出来的**提示词 / 底模 / LoRA / 类型推断。
     // 与「给存量补标签」共用同一个纯函数，两条路的标签集合不会分叉。
-    let auto_tags = crate::library::auto_tag::infer(&parsed, req.nsfw);
+    //
+    // NSFW 标记有两个来源，**缺一不可**：
+    //  ① 调用方声明（`comfy_submit(nsfw=true)` / 导入接口的 `extra.nsfw`）；
+    //  ② 提示词本身就是成人内容（`library::nsfw`）—— 用户自己在 ComfyUI 里跑的那批
+    //     没有任何声明，只有这条能认出来。两条都走同一个 `nsfw`，标签与标记才同源。
+    let inferred_nsfw = crate::library::nsfw::looks_nsfw(&parsed.positive);
+    let nsfw = req.nsfw || inferred_nsfw;
+    let auto_tags = crate::library::auto_tag::infer(&parsed, nsfw);
 
     // 只收真正的输出：文件名非空 + type 空或 output（大小写不敏感），并按三元组去重
     let mut files: Vec<&IngestOutput> = Vec::new();
@@ -1042,7 +1205,7 @@ async fn ingest_inner(
             &tags,
             &auto_tags,
             is_temp,
-            req.nsfw,
+            nsfw,
         ) {
             Imported::Created { media_id, .. } => {
                 imported += 1;
@@ -1315,7 +1478,15 @@ pub async fn poll_once(state: &AppState, config: &CaptureConfig) -> Value {
         } else {
             "ComfyUI"
         };
-        let claim = match begin_run(state, run_key, "ComfyUI", submitted_by, Some(entry), false) {
+        let claim = match begin_run(
+            state,
+            run_key,
+            "ComfyUI",
+            submitted_by,
+            Some(entry),
+            false,
+            false,
+        ) {
             Ok(claim) => claim,
             Err(_) => continue,
         };
@@ -1323,12 +1494,15 @@ pub async fn poll_once(state: &AppState, config: &CaptureConfig) -> Value {
             continue;
         }
         checked += 1;
-        let request = build_ingest_request(
+        let mut request = build_ingest_request(
             run_key,
             entry,
             config,
             status_str.as_deref() == Some("error"),
         );
+        // `comfy_submit(nsfw=true)` 可能已经先把这一跑记成成人内容（见 `RunClaim::nsfw`）：
+        // 轮询先到的时候必须把标记带进入库，否则产物会被收成 `nsfw=0`。
+        request.nsfw = claim.nsfw;
         let outcome = ingest_claimed(state, &request, config).await;
         if outcome.imported > 0 {
             new_runs += 1;

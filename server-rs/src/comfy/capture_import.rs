@@ -63,6 +63,7 @@ pub async fn ingest_json(state: &AppState, body: &Value) -> Result<Value, ApiErr
         "ComfyUI",
         Some(&raw),
         false,
+        false,
     )?;
     if !claim.claimed {
         return Ok(json!({
@@ -381,8 +382,16 @@ async fn import_one(
     let mut created_prompt = false;
     // 从 PNG 内嵌的 API 图推断自动标签；没有工作流就没有可推断的依据。
     let mut auto_tags: Vec<crate::library::auto_tag::AutoTag> = Vec::new();
+    // 内嵌图只解析一次：链接工作流与"这条是不是成人内容"用的是同一份解析结果。
+    let parsed_graph = graph
+        .as_ref()
+        .map(|value| crate::workflow::graph_parse::parse(value.as_object()));
+    let nsfw = parsed_graph
+        .as_ref()
+        .map(|parsed| crate::library::nsfw::looks_nsfw(&parsed.positive))
+        .unwrap_or(false);
     if link_workflow {
-        if let Some(graph) = graph.as_ref() {
+        if let Some(parsed) = parsed_graph.as_ref() {
             // `force = true`：上面已经确认过文件不在库里，历史运行记录不该拦住重新导入
             let claim = crate::comfy::capture_ingest::begin_run(
                 state,
@@ -391,19 +400,19 @@ async fn import_one(
                 "ComfyUI",
                 None,
                 true,
+                nsfw,
             )?;
             if !claim.claimed {
                 return Ok(Outcome::Duplicate);
             }
-            let parsed = crate::workflow::graph_parse::parse(graph.as_object());
-            auto_tags = crate::library::auto_tag::infer(&parsed, false);
-            let title = make_import_title(&parsed, name);
+            auto_tags = crate::library::auto_tag::infer(parsed, nsfw);
+            let title = make_import_title(parsed, name);
             let tags_owned = tags.to_vec();
             let workflow_ref = workflow.clone();
             let prompt = state.write(|tx| {
                 crate::comfy::capture_ingest::create_captured_prompt(
                     tx,
-                    &parsed,
+                    parsed,
                     &title,
                     "ComfyUI-Import",
                     Some(&run_key),
@@ -443,7 +452,7 @@ async fn import_one(
         tags,
         &auto_tags,
         false,
-        false,
+        nsfw,
     );
     match imported {
         crate::comfy::capture_ingest::Imported::Created { .. } => Ok(Outcome::Imported {

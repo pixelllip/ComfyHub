@@ -99,7 +99,8 @@ App 文案本来就是中文，但文本框选择菜单、返回按钮 tooltip �
 - `SwipePageView` 是"目标页码 + `builder(page)`"：拖动时当前页和相邻页**同时在树里**平移（拖到一半就是左右各半页），松手过阈值才提交页码；**邻居页的数据要先备好**，否则 `builder` 返回 `null`，它会保持旧页并请求 `onPageNeeded`；
 - 后端分页列表（画廊 / 预设）的相邻页缓存由 `LibraryStore` 负责：`mediaPageData` / `promptPageData` 取缓存，`ensureMediaPage` / `ensurePromptPage` 预取；改筛选 / 排序 / 删除后必须让缓存失效（`_invalidate*Pages`）；
 - 大图查看器在 **1:1 时**把横向拖动交给 `SwipePageController`（`ZoomableImageView` 用 `Listener` 读原始指针，绕开 `InteractiveViewer` 的手势竞技场）；放大之后横向拖动只平移画面，不翻页；
-- **桌面画廊关掉滑动翻页**（`SwipePageView.swipeEnabled: !_mouseFirst`）：格子本身可以直接拖去组成集合，横向拖动会被格子先抢走。桌面用 `PageBar` 的显式「上一页 / 下一页」（≥520 宽带文字，360 宽仍是图标），手机长按才拖格子，滑动翻页保持开启；
+- **桌面画廊关掉滑动翻页**（`SwipePageView.swipeEnabled: !_mouseFirst`）：格子本身可以直接拖去组成集合，横向拖动会被格子先抢走。桌面用 `PageBar` 的显式「上一页 / 下一页」：它是一条**紧凑的浮动胶囊**，只放上一页 / 当前页数 / 下一页，不铺满整行；页数 ≤ 1 时不占高度。画廊的「上传产物」在 AppBar，「导出产物」在搜索栏下方，两者都不占网格与翻页条。手机长按才拖格子，滑动翻页保持开启；
+- **自动每页数量按实际网格区域算**：`GalleryPage` 用 `LayoutBuilder` 量出标题栏 / 筛选栏 / 翻页条之后的网格区域，交给 `galleryGridMetricsFor` 算列数与完整行数（选能放下最多格子的列数，格宽夹在 170~230，半排不算），列 × 行同时作为每页请求条数。不要再用"窗口高度减固定值"，也不要为右下角的悬浮按钮预留格位；
 - 详情页的同批产物必须在 `_load` 时把 `listMedia(collectionId: …)` 返回的**完整 `MediaAsset`** 收进 `_siblingMedia`，否则拖动开始时凑不出相邻那一页；
 - 回归：`test/swipe_pager_test.dart`（拖到一半两页都在 / 数据没到不换页）、`test/gallery_paging_test.dart`（相邻页缓存）、`test/media_detail_narrow_test.dart`（看图器拖动翻页 / 动画中两个查看器、结束后只剩一个）。
 
@@ -127,7 +128,7 @@ App 文案本来就是中文，但文本框选择菜单、返回按钮 tooltip �
 
 - 角色只在 `lib/core/theme.dart` 的 `AppSurfaces` 里定义，页面不要再各写 `surfaceContainerX`：
   - `navigation` —— 一级导航（`HomeShell` 侧边栏 / 手机底部导航）；
-  - `band` —— 工具条（搜索、页签、筛选条的整条；贴底的操作带 / 翻页条也走它）；
+  - `band` —— 工具条（搜索、页签、筛选条的整条；贴底的多选操作带也走它；翻页条不是它，见下）；
   - `sidebar` —— 与正文并排的二级面板（会话列表、设置分类栏、集合详情）；
   - `content` —— 正文底；
   - `raised` —— 浮在页面上的面：卡片、对话框、菜单、底部面板、搜索条、横幅；
@@ -137,7 +138,8 @@ App 文案本来就是中文，但文本框选择菜单、返回按钮 tooltip �
 - 页面上画"浮起来的一块"用 `AppSurfaces.raisedBox(theme, borderRadius: …)`，一次把颜色和该有的描边给全；`BoxDecoration(color: …)` 手写十有八九会漏描边。
 - **桌面设置**（`SettingsDesktopShell`）：左侧 264 宽的分类栏只有大项主标题（图标 + 一行字，没有副标题），用 `sidebar` 档；右侧正文 `content` 档。分类项高 44，比右侧 56 的 AppBar 矮一档；左栏顶部的「设置」直接复用 `appBarTheme.titleTextStyle`，与右侧页标题同字号。点分类只换右边；**设置搜索页也 push 进当前分类的右侧 Navigator**，不盖住分类栏，搜索结果同样只替换右边。次级页由右侧自己的 `Navigator` 承接。右侧正文按**自己这一格的宽度**排版（`MediaQuery` 改成 pane 宽度），窗口 900 宽时正文按窄版排，不硬撑宽版。
 - **NSFW 与产物缓存归「偏好」**：概览只回答"库里有什么"（库统计、导出），内容策略不在概览里摊开。
-- **画廊 / 预设 / 标签**的搜索 + 筛选条是 `band` 档；列表与网格回到 `content` 档；卡片 / 集合面板用 `raised`。`PageBar` 本来就是 `band`，不要再改。
+- **画廊 / 预设 / 标签**的搜索 + 筛选条是 `band` 档；列表与网格回到 `content` 档；卡片 / 集合面板用 `raised`。`PageBar` 是**一条浮起的紧凑胶囊**（`raised` 档 + 大圆角），只占它自己的宽度，不再是一条铺满的 `band` 工具带；不要再改回整条底色。
+- 画廊的主操作分工：**上传产物在 AppBar**（加内容进来，属于全局动作），**导出产物在搜索栏下方**（把内容带出去，和筛选 / 排序同一区）。两者都不进网格、不进翻页条。
 - 回归：`test/theme_surfaces_test.dart`（角色 ↔ 步数、凹槽比面板更远、描边按对比度算、菜单 / 底部面板 / 输入框都走同一角色）、`test/ai_home_test.dart`（AI 工作台输入框在 `fill` 底盘上有可见边框）、`test/settings_layout_test.dart`（分类栏与正文两档底色、900 宽逐项不溢出）、`test/settings_desktop_shell_test.dart`（次级页留在右侧、切分类保留各自路由栈）。
 
 ## 11. 多窗口（2026-11-29 建立）

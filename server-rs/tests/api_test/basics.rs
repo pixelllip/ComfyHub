@@ -392,7 +392,10 @@ async fn prompt_object_has_every_key_dart_reads() {
     assert_eq!(body["loras"][0]["weight"], 0.8);
     assert_eq!(body["extraParams"], serde_json::json!({}), "NULL 当空对象");
     assert_eq!(body["tags"][0]["name"], "赛博朋克");
-    assert_eq!(body["mediaCount"], 1);
+    // 单条详情**刻意不现算** mediaCount（2026-11-29：同款产物数要整批扫正文，
+    // 单条 40–50ms；详情页马上会拉 `/api/presets/{id}/media` 拿完整列表）。
+    // 列表接口仍给准确数字，键本身必须永远在。
+    assert_eq!(body["mediaCount"], 0, "单条详情不现算，见 get_prompt_dto");
 
     // prompt 11 几乎全空：键集合缩到最小 —— 这条专门盯"NULL 字段不许冒出来"
     let (status, bare) = get_json(app(), "/api/prompts/11").await;

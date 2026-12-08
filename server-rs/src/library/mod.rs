@@ -5,6 +5,7 @@
 pub mod auto_tag;
 pub mod cards;
 pub mod character_cards;
+pub mod nsfw;
 pub mod prompt_workflow;
 pub mod repo;
 pub mod style_cards;

@@ -1,6 +1,11 @@
 #include <flutter/dart_project.h>
 #include <flutter/flutter_view_controller.h>
+#include <propkey.h>
+#include <propvarutil.h>
+#include <shlobj.h>
+#include <shobjidl.h>
 #include <windows.h>
+#include <wrl/client.h>
 
 #include <string>
 
@@ -8,6 +13,10 @@
 #include "utils.h"
 
 namespace {
+
+/// 应用名。必须与 Dart 侧 `SystemNotifications._appName`、`Runner.rc` 的 ProductName
+/// 保持一致：通知的 AUMID 与开始菜单快捷方式都用它命名（`local_notifier` 的约定）。
+constexpr wchar_t kAppName[] = L"ComfyHub";
 
 // 这个文件能不能建出来并写进去（用完即删）。
 bool FileWritable(const std::wstring& path) {
@@ -87,6 +96,131 @@ void EnsureWritableTempDir() {
   ::SetEnvironmentVariableW(L"TEMP", tmp_dir.c_str());
 }
 
+/// 把通知 / 任务栏图标依赖的 AUMID 快捷方式修回**当前这个 exe**。
+///
+/// 任务栏按 AUMID 找应用图标。`local_notifier`（WinToast）把 AUMID 登记在
+/// `%APPDATA%\Microsoft\Windows\Start Menu\Programs\ComfyHub.lnk`，但它只校验
+/// 快捷方式里的 AUMID、**不校验它指向哪个 exe**：在 `build\...\Debug` 里跑过一次之后，
+/// 这份快捷方式就固定指着那个 Debug exe。Debug 产物被 `flutter clean` 清掉以后，
+/// Windows 仍按 AUMID 把运行中的窗口归到这份"目标已不存在"的快捷方式上 ——
+/// 任务栏画成空白页图标（2026-12-06 用户报的「发行版图标丢失」）。
+/// ⚠ 这一路**只影响任务栏**：exe 自己的图标资源、窗口类图标、标题栏都是好的，
+/// 所以修完 `app_icon.ico` 只看标题栏会以为已经好了。
+///
+/// 在建窗之前修：任务栏按钮一出现拿到的就是正确图标。失败按 best-effort 处理
+/// （通知本身是顺带提醒，不能拦住启动），只打一行调试输出。
+void RepairAppShortcut() {
+  wchar_t appdata[MAX_PATH] = {0};
+  if (::GetEnvironmentVariableW(L"APPDATA", appdata, MAX_PATH) == 0) {
+    return;
+  }
+
+  wchar_t exe[MAX_PATH] = {0};
+  const DWORD exe_length = ::GetModuleFileNameW(nullptr, exe, MAX_PATH);
+  if (exe_length == 0 || exe_length >= MAX_PATH) {
+    return;
+  }
+
+  std::wstring link_path(appdata);
+  link_path += L"\\Microsoft\\Windows\\Start Menu\\Programs\\";
+  link_path += kAppName;
+  link_path += L".lnk";
+
+  // 1) 先只读地看一眼现有快捷方式：目标 / 图标 / AUMID 三样都对就什么都不做。
+  //    读和写用两份独立对象 —— `IPersistFile::Load(..., STGM_READ)` 之后同一个对象
+  //    再 `Save` 不可靠（本次实测：Load 过的那份 Save 静默失败，快捷方式原地不动）。
+  bool current = false;
+  {
+    Microsoft::WRL::ComPtr<IShellLinkW> existing;
+    Microsoft::WRL::ComPtr<IPersistFile> existing_persist;
+    if (SUCCEEDED(::CoCreateInstance(CLSID_ShellLink, nullptr,
+                                     CLSCTX_INPROC_SERVER,
+                                     IID_PPV_ARGS(&existing))) &&
+        SUCCEEDED(existing.As(&existing_persist)) &&
+        SUCCEEDED(existing_persist->Load(link_path.c_str(), STGM_READ))) {
+      wchar_t target[MAX_PATH] = {0};
+      wchar_t icon_path[MAX_PATH] = {0};
+      int icon_index = 0;
+      WIN32_FIND_DATAW find_data{};
+      const bool target_ok =
+          SUCCEEDED(existing->GetPath(target, MAX_PATH, &find_data,
+                                      SLGP_RAWPATH)) &&
+          ::_wcsicmp(target, exe) == 0;
+      const bool icon_ok =
+          SUCCEEDED(existing->GetIconLocation(icon_path, MAX_PATH,
+                                              &icon_index)) &&
+          ::_wcsicmp(icon_path, exe) == 0 && icon_index == 0;
+
+      bool aumid_ok = false;
+      Microsoft::WRL::ComPtr<IPropertyStore> store;
+      PROPVARIANT app_id;
+      ::PropVariantInit(&app_id);
+      if (SUCCEEDED(existing.As(&store)) &&
+          SUCCEEDED(store->GetValue(PKEY_AppUserModel_ID, &app_id))) {
+        wchar_t aumid[MAX_PATH] = {0};
+        aumid_ok = SUCCEEDED(::PropVariantToString(app_id, aumid, MAX_PATH)) &&
+                   ::wcscmp(aumid, kAppName) == 0;
+      }
+      ::PropVariantClear(&app_id);
+      current = target_ok && icon_ok && aumid_ok;
+    }
+  }
+  if (current) {
+    return;
+  }
+
+  // 2) 写一份新的：目标 = 当前 exe，工作目录 = 它所在目录，图标 = exe 自己（索引 0），
+  //    AUMID 保持 `local_notifier` 用的那个值。
+  Microsoft::WRL::ComPtr<IShellLinkW> link;
+  if (FAILED(::CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(&link)))) {
+    return;
+  }
+  Microsoft::WRL::ComPtr<IPersistFile> persist;
+  if (FAILED(link.As(&persist))) {
+    return;
+  }
+
+  const std::wstring exe_path(exe);
+  const size_t slash = exe_path.find_last_of(L"\\/");
+  const std::wstring working_dir =
+      slash == std::wstring::npos ? std::wstring() : exe_path.substr(0, slash);
+
+  bool ok = SUCCEEDED(link->SetPath(exe)) &&
+            SUCCEEDED(link->SetArguments(L"")) &&
+            SUCCEEDED(link->SetWorkingDirectory(working_dir.c_str())) &&
+            SUCCEEDED(link->SetIconLocation(exe, 0));
+  if (ok) {
+    Microsoft::WRL::ComPtr<IPropertyStore> store;
+    PROPVARIANT app_id;
+    ::PropVariantInit(&app_id);
+    ok = SUCCEEDED(link.As(&store)) &&
+         SUCCEEDED(::InitPropVariantFromString(kAppName, &app_id)) &&
+         SUCCEEDED(store->SetValue(PKEY_AppUserModel_ID, app_id)) &&
+         SUCCEEDED(store->Commit());
+    ::PropVariantClear(&app_id);
+  }
+  if (ok) {
+    ok = SUCCEEDED(persist->Save(link_path.c_str(), TRUE));
+    if (ok) {
+      // 让资源管理器重读这个目录里的条目（SHCNE_UPDATEITEM 要 PIDL，
+      // 这里给的是路径，改用按目录刷新的安全形式）。
+      const size_t folder_slash = link_path.find_last_of(L"\\/");
+      const std::wstring programs_dir =
+          folder_slash == std::wstring::npos ? std::wstring()
+                                             : link_path.substr(0, folder_slash);
+      if (!programs_dir.empty()) {
+        ::SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW | SHCNF_FLUSH,
+                         programs_dir.c_str(), nullptr);
+      }
+    }
+  }
+  if (!ok) {
+    ::OutputDebugStringW(
+        L"[comfyhub] 通知快捷方式修复失败：任务栏图标可能仍是空白页\n");
+  }
+}
+
 }  // namespace
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
@@ -104,6 +238,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // Initialize COM, so that it is available for use in the library and/or
   // plugins.
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+
+  // 必须比建窗早：任务栏按钮一出现就会按 AUMID 去读这份快捷方式（见函数注释）。
+  RepairAppShortcut();
 
   flutter::DartProject project(L"data");
 

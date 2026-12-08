@@ -60,6 +60,10 @@ fn write_png(path: &std::path::Path, variant: u8, texts: &[(&str, &str)]) {
 
 /// 一份**最小的 API 格式节点图**（`graph_parse` 能解析出提示词 / seed / 宽度）。
 fn api_graph() -> String {
+    api_graph_with("imported cat, masterpiece")
+}
+
+fn api_graph_with(positive: &str) -> String {
     json!({
         "3": {
             "class_type": "KSampler",
@@ -69,7 +73,7 @@ fn api_graph() -> String {
             "class_type": "CheckpointLoaderSimple",
             "inputs": { "ckpt_name": "krea2.safetensors" }
         },
-        "6": { "class_type": "CLIPTextEncode", "inputs": { "text": "imported cat, masterpiece", "clip": ["4", 1] } },
+        "6": { "class_type": "CLIPTextEncode", "inputs": { "text": positive, "clip": ["4", 1] } },
         "9": { "class_type": "SaveImage", "inputs": { "filename_prefix": "imported_probe", "images": ["3", 0] } }
     })
     .to_string()
@@ -213,6 +217,67 @@ async fn 不递归_与_自己的_storage_都不许被导入() {
         json!(0),
         "自己的 storage 一个都不许导：{body}"
     );
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn 导入目录_按提示词把成人内容标出来_并打上_nsfw_标签() {
+    let dir = temp_dir("nsfw");
+    let source = dir.join("in");
+    std::fs::create_dir_all(&source).unwrap();
+    // 用户自己在 ComfyUI 里跑的那种：没有 `extra.nsfw`，只有提示词本身写着 nsfw
+    write_png(
+        &source.join("explicit.png"),
+        7,
+        &[(
+            "prompt",
+            &api_graph_with("1girl, nsfw, nipples, uncensored"),
+        )],
+    );
+    // 正常题材：不许跟着糊
+    write_png(
+        &source.join("normal.png"),
+        8,
+        &[("prompt", &api_graph_with("1girl, swimsuit, beach"))],
+    );
+
+    let state = state(&dir);
+    let (status, body) = post_json(
+        &state,
+        "/api/capture/import",
+        json!({ "dir": source.display().to_string() }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["imported"], json!(2), "{body}");
+
+    let rows: Vec<(String, i64, i64)> = state
+        .with(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT m.original_name, m.nsfw, \
+                   (SELECT COUNT(*) FROM media_tags mt JOIN tags t ON t.id = mt.tag_id \
+                     WHERE mt.media_id = m.id AND t.name = 'NSFW') \
+                 FROM media_assets m ORDER BY m.id",
+            )?;
+            let found = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(found)
+        })
+        .unwrap();
+    let explicit = rows
+        .iter()
+        .find(|(name, _, _)| name == "explicit.png")
+        .expect("成人内容那张要入库");
+    let normal = rows
+        .iter()
+        .find(|(name, _, _)| name == "normal.png")
+        .expect("正常那张也要入库");
+    assert_eq!(explicit.1, 1, "提示词写着 nsfw 的产物必须补标记：{rows:?}");
+    assert_eq!(explicit.2, 1, "标记与 NSFW 标签必须同源：{rows:?}");
+    assert_eq!(normal.1, 0, "正常题材不许被糊住：{rows:?}");
+    assert_eq!(normal.2, 0, "{rows:?}");
 
     let _ = std::fs::remove_dir_all(dir);
 }

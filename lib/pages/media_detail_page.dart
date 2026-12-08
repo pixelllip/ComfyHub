@@ -760,9 +760,25 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
                     case 'nsfw':
                       // 手动标记 / 取消标记：AI 未声明的内容
                       // （自己导入的、或老数据）由手动决定 —— 打码只作用于标记过的条目。
+                      // 先把 store 取出来：后面有 await，再碰 `context` 就是跨异步间隙用 BuildContext。
+                      final nsfwStore = context.read<NsfwStore?>();
                       await store.api.updateMedia(m.id, nsfw: !m.nsfw);
                       await _load();
                       if (mounted) store.refreshAll();
+                      // 标记成功 ≠ 一定会打码：模糊是第二个开关。详情页本身不打码，
+                      // 回列表看到的才是结论，这里必须把条件说清楚。
+                      final blurOn = nsfwStore?.blurEnabled ?? false;
+                      messenger.showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            m.nsfw
+                                ? '已取消 NSFW 标记'
+                                : (blurOn
+                                      ? '已标记为 NSFW，回到列表后预览图会打码'
+                                      : '已标记为 NSFW；「NSFW 内容模糊显示」没开，预览图不会打码'),
+                          ),
+                        ),
+                      );
                       break;
                     case 'delete':
                       final ok = await confirmDialog(

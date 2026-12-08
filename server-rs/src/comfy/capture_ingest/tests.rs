@@ -520,3 +520,119 @@ fn prompt_backfill_marker_tracks_the_version() {
     .unwrap();
     assert!(prompt_backfill_needed(&conn).unwrap(), "旧版本标记必须再跑");
 }
+
+// ---------------------------------------------------------------------------
+//  NSFW 标记（2026-12-06）
+// ---------------------------------------------------------------------------
+
+fn prompt_with(conn: &rusqlite::Connection, positive: &str) -> i64 {
+    conn.execute(
+        "INSERT INTO prompts (title, kind, positive_prompt, source) \
+         VALUES ('t', 'IMAGE', ?1, 'ComfyUI')",
+        [positive],
+    )
+    .unwrap();
+    conn.last_insert_rowid()
+}
+
+fn media_of(conn: &rusqlite::Connection, prompt_id: i64, nsfw: bool, source_ref: &str) -> i64 {
+    conn.execute(
+        "INSERT INTO media_assets \
+           (prompt_id, kind, title, original_name, stored_name, source, source_ref, nsfw) \
+         VALUES (?1,'IMAGE','t','a.png','a.png','ComfyUI',?2,?3)",
+        params![prompt_id, source_ref, nsfw as i64],
+    )
+    .unwrap();
+    conn.last_insert_rowid()
+}
+
+fn nsfw_of(conn: &rusqlite::Connection, media_id: i64) -> bool {
+    conn.query_row(
+        "SELECT nsfw FROM media_assets WHERE id = ?1",
+        [media_id],
+        |row| row.get::<_, i64>(0),
+    )
+    .unwrap()
+        != 0
+}
+
+fn has_nsfw_tag(conn: &rusqlite::Connection, media_id: i64) -> bool {
+    conn.query_row(
+        "SELECT COUNT(*) FROM media_tags mt JOIN tags t ON t.id = mt.tag_id \
+          WHERE mt.media_id = ?1 AND t.name = 'NSFW'",
+        [media_id],
+        |row| row.get::<_, i64>(0),
+    )
+    .unwrap()
+        > 0
+}
+
+/// 回填只认**提示词里明确写着成人内容**的那些；正常题材一张都不许动。
+#[test]
+fn nsfw_backfill_marks_only_explicit_prompts_and_adds_the_tag() {
+    let conn = memory_db();
+
+    let explicit = prompt_with(&conn, "1girl, nsfw, nipples, uncensored");
+    let marked = media_of(&conn, explicit, false, "run:explicit");
+
+    let normal = prompt_with(&conn, "1girl, swimsuit, beach, bare shoulders");
+    let untouched = media_of(&conn, normal, false, "run:normal");
+
+    // 已经标记过的：不回退、也不重复计数
+    let already = media_of(&conn, explicit, true, "run:already");
+
+    // 孤儿产物（没有提示词）不参与回填
+    conn.execute(
+        "INSERT INTO media_assets (kind, title, original_name, stored_name, nsfw) \
+         VALUES ('IMAGE','orphan','o.png','o.png',0)",
+        [],
+    )
+    .unwrap();
+    let orphan: i64 = conn.last_insert_rowid();
+
+    assert_eq!(backfill_nsfw_media(&conn).unwrap(), 1, "只补明确那一张");
+    assert!(nsfw_of(&conn, marked), "提示词写着 nsfw 的产物要补标记");
+    assert!(has_nsfw_tag(&conn, marked), "标记与标签必须同源");
+    assert!(!nsfw_of(&conn, untouched), "正常题材不许被糊住");
+    assert!(!has_nsfw_tag(&conn, untouched));
+    assert!(nsfw_of(&conn, already), "已经标记过的不动");
+    assert!(!nsfw_of(&conn, orphan), "孤儿产物没有正文可判");
+
+    // 幂等：同一个版本内再扫一遍不会重复补
+    assert_eq!(backfill_nsfw_media(&conn).unwrap(), 0);
+}
+
+#[test]
+fn nsfw_backfill_marker_tracks_the_version() {
+    let conn = memory_db();
+    assert!(nsfw_backfill_needed(&conn).unwrap(), "没有标记时必须跑");
+    mark_nsfw_backfill_done(&conn).unwrap();
+    assert!(!nsfw_backfill_needed(&conn).unwrap(), "同一版本不再重复扫");
+    conn.execute(
+        "UPDATE app_settings SET v = '0' WHERE k = ?1",
+        [NSFW_BACKFILL_KEY],
+    )
+    .unwrap();
+    assert!(nsfw_backfill_needed(&conn).unwrap(), "旧版本标记必须再跑");
+}
+
+/// 轮询先把产物收成 `nsfw=0`，`comfy_submit(nsfw=true)` 回来时只补标记、不重复入库。
+#[test]
+fn mark_run_media_nsfw_promotes_already_captured_media() {
+    let conn = memory_db();
+    let prompt = prompt_with(&conn, "normal looking prompt");
+    let first = media_of(&conn, prompt, false, "run:race");
+    let second = media_of(&conn, prompt, false, "run:race");
+    let other = media_of(&conn, prompt, false, "run:other");
+
+    let promoted = promote_run_media_nsfw(&conn, "run:race").unwrap();
+    assert_eq!(promoted, vec![first, second], "只补这一跑的产物");
+    assert!(nsfw_of(&conn, first) && nsfw_of(&conn, second));
+    assert!(has_nsfw_tag(&conn, first) && has_nsfw_tag(&conn, second));
+    assert!(!nsfw_of(&conn, other), "别的运行不许跟着标记");
+
+    // 第二遍没有可补的
+    assert!(promote_run_media_nsfw(&conn, "run:race")
+        .unwrap()
+        .is_empty());
+}

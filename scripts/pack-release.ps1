@@ -419,7 +419,47 @@ foreach ($f in $requiredFiles) {
     }
 }
 
-
+# 发行版图标：exe 内嵌的图标必须与源文件 windows\runner\resources\app_icon.ico 一致。
+#
+# 这个资源只有在 Runner.rc 重新编译、exe 重新链接时才会更新：图标换了但增量构建
+# 没有重新链接时，exe 会留着上一份图标 —— 用户看到的就是"发行版的图标丢了"
+# （2026-12-06 用户报）。这里按 32px 帧逐像素比一次；不一致算打包失败。
+# `-SkipApp` 时 exe 本来就不属于本次装配，不参与判定。
+if (-not $SkipApp) {
+    $iconSource = Join-Path $ProjectRoot 'windows\runner\resources\app_icon.ico'
+    $exeForIcon = Join-Path $OutDir 'ComfyHub.exe'
+    if ((Test-Path -LiteralPath $iconSource) -and (Test-Path -LiteralPath $exeForIcon)) {
+        try {
+            Add-Type -AssemblyName System.Drawing
+            $expectedIcon = [System.Drawing.Icon]::new($iconSource, 32, 32)
+            $actualIcon = [System.Drawing.Icon]::ExtractAssociatedIcon($exeForIcon)
+            $expectedBmp = $expectedIcon.ToBitmap()
+            $actualBmp = $actualIcon.ToBitmap()
+            $sameIcon = ($expectedBmp.Width -eq $actualBmp.Width) -and
+                        ($expectedBmp.Height -eq $actualBmp.Height)
+            if ($sameIcon) {
+                for ($y = 0; $y -lt $expectedBmp.Height -and $sameIcon; $y++) {
+                    for ($x = 0; $x -lt $expectedBmp.Width; $x++) {
+                        if ($expectedBmp.GetPixel($x, $y).ToArgb() -ne $actualBmp.GetPixel($x, $y).ToArgb()) {
+                            $sameIcon = $false
+                            break
+                        }
+                    }
+                }
+            }
+            $expectedBmp.Dispose(); $actualBmp.Dispose()
+            $expectedIcon.Dispose(); $actualIcon.Dispose()
+            if ($sameIcon) {
+                Say ("  {0,-34} OK" -f 'ComfyHub.exe 的图标') 'Green'
+            } else {
+                Say ("  {0,-34} 不一致（exe 里不是 app_icon.ico；exe 没重新链接）" -f 'ComfyHub.exe 的图标') 'Red'
+                $missing += 'ComfyHub.exe 的图标（与 app_icon.ico 不一致）'
+            }
+        } catch {
+            Warn "图标自检跳过：$($_.Exception.Message)"
+        }
+    }
+}
 
 # 可写目录要预先建好，但里面不留东西（P2 起数据库是 .db\ 下的 SQLite 单文件）
 foreach ($d in @('.db', 'storage', '.run')) {

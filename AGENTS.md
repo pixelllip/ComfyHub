@@ -82,6 +82,7 @@
 | 环境、依赖、MCP 运行时 | [docs/environment.md](docs/environment.md) |
 | AI 工具接线纪律 | [docs/ai-tools-wiring.md](docs/ai-tools-wiring.md) |
 | AI 工具与 Skills 功能 | [docs/ai-tools-and-skills.md](docs/ai-tools-and-skills.md) |
+| 三层 Agent 模型（session / state / 长期记忆）现状与改造 | [docs/agent-three-layer-model.md](docs/agent-three-layer-model.md) |
 | 权限清点 | [docs/permission-audit.md](docs/permission-audit.md) |
 | 工作流配方 / 蓝图设计 | [docs/workflow-recipe-design.md](docs/workflow-recipe-design.md) · [docs/workflow-blueprint-design.md](docs/workflow-blueprint-design.md) |
 | 配对与跨设备同步 | [docs/pairing-design.md](docs/pairing-design.md) · [docs/cross-device-sync-design.md](docs/cross-device-sync-design.md) |

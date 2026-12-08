@@ -208,6 +208,13 @@ const NEW_COLUMNS: &[(&str, &str, &str)] = &[
         "recipe_id",
         "ALTER TABLE capture_runs ADD COLUMN recipe_id INTEGER NULL",
     ),
+    // 这一跑是不是成人内容（2026-12-06）：`comfy_submit(nsfw=true)` 写 1。
+    // 带默认值 0 → 老库里的行全是"未标记"；轮询先抢到同一跑时靠这一列把标记带进入库。
+    (
+        "capture_runs",
+        "nsfw",
+        "ALTER TABLE capture_runs ADD COLUMN nsfw INTEGER NOT NULL DEFAULT 0",
+    ),
     // 配方的**已验证绑定**（2026-11-09，T2）：元素形如
     // `{"model":"…","role":"diffusion_models","overrideKey":"55.unet_name","runKey":"…","at":"…"}`。
     // 带默认值 `'[]'` → 符合加列规矩；老库补上之后一条验证记录都没有（这是对的：
