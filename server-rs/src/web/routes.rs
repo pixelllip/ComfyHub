@@ -1048,7 +1048,9 @@ async fn ai_conversation_messages(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<Vec<crate::ai::conversations::AiMessageDto>>, ApiError> {
-    Ok(Json(crate::ai::conversations::list_messages(&state, &id)?))
+    Ok(Json(crate::ai::conversations::list_messages_for_ui(
+        &state, &id,
+    )?))
 }
 
 /// `GET /api/ai/messages/{id}/body-parts` —— 一条消息的**完整**有序块。

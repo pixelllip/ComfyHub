@@ -7,6 +7,7 @@
 #[allow(clippy::module_inception)]
 pub mod ai;
 pub mod ai_settings;
+pub mod context;
 pub mod conversations;
 pub mod entry_backfill;
 pub mod events;

@@ -354,11 +354,16 @@ fn tool_call_name(part: &AiMessagePartDto) -> String {
     }
 }
 
-/// `GET /api/ai/conversations/{id}/messages`。
+/// `GET /api/ai/conversations/{id}/messages` —— **只给界面用**。
+///
+/// 较早的助手消息会被 [`truncate_older_bodies`] 换成"位置占位"（省一次几 MB 的响应与
+/// 界面卡顿）。⚠ **模型装配不许走这一条**：占位会清空工具结果、砍掉工具参数与正文，
+/// 模型会因此"忘了自己上一轮查到了什么"，而且**不报任何错**（2026-12-08 修，
+/// 见 `docs/agent-three-layer-model.md` §2.3）。拼历史用 [`list_messages_for_run`]。
 ///
 /// ⚠ 先确认会话存在（Kotlin 的 `AiConversationRepo.get(id) ?: throw`）：
 /// 对着一个不存在的会话回 `[]` 会让界面显示"这条会话是空的"，而不是"它没了"。
-pub fn list_messages(
+pub fn list_messages_for_ui(
     state: &AppState,
     conversation_id: &str,
 ) -> Result<Vec<AiMessageDto>, ApiError> {
@@ -367,8 +372,19 @@ pub fn list_messages(
     Ok(messages)
 }
 
-/// [`list_messages`] 的**不精简**版本（执行器拼历史、写侧读回都要完整正文）。
-fn list_messages_full(
+/// 执行器拼历史用的入口：**完整正文，一个字节都不精简**。
+///
+/// 与 [`list_messages_for_ui`] 是两个入口，刻意不共用一个 `bool` 参数 ——
+/// 名字必须让调用点自己说清"这次是给谁看的"。
+pub fn list_messages_for_run(
+    state: &AppState,
+    conversation_id: &str,
+) -> Result<Vec<AiMessageDto>, ApiError> {
+    list_messages_full(state, conversation_id)
+}
+
+/// [`list_messages_for_ui`] 的**不精简**实现（执行器拼历史、写侧读回都要完整正文）。
+pub(crate) fn list_messages_full(
     state: &AppState,
     conversation_id: &str,
 ) -> Result<Vec<AiMessageDto>, ApiError> {

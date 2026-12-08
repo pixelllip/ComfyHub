@@ -364,7 +364,7 @@ async fn no_approval_means_zero_requests_and_a_rejected_reply() {
 
     // ★ **失败也要回一条**（手机上那条"已排队"永远停在排队中是最坏的表现）
     let message =
-        &comfyhub_server_rs::ai::conversations::list_messages(&fixture.state, "c1").unwrap()[0];
+        &comfyhub_server_rs::ai::conversations::list_messages_for_ui(&fixture.state, "c1").unwrap()[0];
     assert_eq!(message.role, "assistant");
     assert!(message.text.contains("没有提交"), "{}", message.text);
     let result_part = message
@@ -440,7 +440,7 @@ async fn approval_then_the_existing_submit_chain_ingests_and_reports_media_ids()
 
     // ③ 回执：一条助手消息 + 一个 tool_result 块（带 mediaIds）
     let messages =
-        comfyhub_server_rs::ai::conversations::list_messages(&fixture.state, "c1").unwrap();
+        comfyhub_server_rs::ai::conversations::list_messages_for_ui(&fixture.state, "c1").unwrap();
     assert_eq!(messages.len(), 1, "回执只许有一条");
     let message = &messages[0];
     assert_eq!(message.role, "assistant");
@@ -465,7 +465,7 @@ async fn approval_then_the_existing_submit_chain_ingests_and_reports_media_ids()
         "已送达的不用再管"
     );
     assert_eq!(
-        comfyhub_server_rs::ai::conversations::list_messages(&fixture.state, "c1")
+        comfyhub_server_rs::ai::conversations::list_messages_for_ui(&fixture.state, "c1")
             .unwrap()
             .len(),
         1
@@ -560,7 +560,7 @@ async fn family_only_submission_picks_a_workflow_and_writes_the_prompt() {
     assert_eq!(source_kind.as_deref(), Some("recent"), "来源档要落账");
 
     let message =
-        &comfyhub_server_rs::ai::conversations::list_messages(&fixture.state, "c1").unwrap()[0];
+        &comfyhub_server_rs::ai::conversations::list_messages_for_ui(&fixture.state, "c1").unwrap()[0];
     assert!(
         message.text.contains("最近一次成功"),
         "回执要说清这次用了哪一档：{}",
@@ -616,7 +616,7 @@ async fn the_same_queue_id_pushed_twice_submits_once() {
         "**只许提交一次**（重复提交 = 白烧一轮显卡）"
     );
     let messages =
-        comfyhub_server_rs::ai::conversations::list_messages(&fixture.state, "c1").unwrap();
+        comfyhub_server_rs::ai::conversations::list_messages_for_ui(&fixture.state, "c1").unwrap();
     assert_eq!(messages.len(), 1, "回执也只许有一条");
 
     gateway.abort();
@@ -677,7 +677,7 @@ async fn a_payload_missing_fields_is_rejected_permanently() {
     assert_eq!(rows, 0);
     assert!(submitted.lock().unwrap().is_empty());
     assert!(
-        comfyhub_server_rs::ai::conversations::list_messages(&fixture.state, "c1")
+        comfyhub_server_rs::ai::conversations::list_messages_for_ui(&fixture.state, "c1")
             .unwrap()
             .is_empty()
     );
@@ -811,7 +811,7 @@ async fn a_missing_conversation_keeps_the_queue_and_delivers_later() {
         "会话到了就该补发"
     );
     let messages =
-        comfyhub_server_rs::ai::conversations::list_messages(&fixture.state, "late").unwrap();
+        comfyhub_server_rs::ai::conversations::list_messages_for_ui(&fixture.state, "late").unwrap();
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].role, "assistant");
     let payload = messages[0]

@@ -292,7 +292,9 @@ pub const VERSION: &str = "nsfw-v3";
 ///   但那个图床对不带 Cloudflare 挑战的请求回 403，界面上只剩一个灰方块 + 放大镜，
 ///   用户还以为是附件坏了。现在明确：外链一律不给，`imageUrl` 只留给用户自己贴的、
 ///   界面上已经显示得出来的直链；拿不准就不给图。规则变了 → bump。
-pub const PROMPT_VERSION: &str = "v89";
+/// - **Rust v90**（2026-12-08）：上下文超出模型 `context_window` 时，系统提示新增
+///   「上下文窗口」一段（如实报"只带了最近 N 条 / 更早的 M 条没发送"）。规则变了 → bump。
+pub const PROMPT_VERSION: &str = "v90";
 
 /// 第一问时按轮追加的起标题指令（`SystemPrompt.TITLE_INSTRUCTION`）。
 pub const TITLE_INSTRUCTION: &str = r#"【本次附加任务：为这个对话起标题】

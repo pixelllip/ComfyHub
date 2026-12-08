@@ -176,7 +176,7 @@ fn 打开会话只给最后几条的完整正文_其余只留位置() {
     let rounds = BODY_TAIL_MESSAGES + 3; // 保证至少有 3 条"较早的"助手消息
     seed_long_conversation(&state, rounds);
 
-    let messages = list_messages(&state, "c1").unwrap();
+    let messages = list_messages_for_ui(&state, "c1").unwrap();
     assert_eq!(messages.len(), rounds * 2, "条数不变（界面靠它排列表）");
 
     // 前置条件必须先钉住：这一项一旦不成立，下面全是"差了几条"的误报。
@@ -271,7 +271,7 @@ fn 展开全文取回的是完整有序块() {
         .unwrap();
     seed_long_conversation(&state, BODY_TAIL_MESSAGES + 1);
 
-    let truncated = list_messages(&state, "c1").unwrap();
+    let truncated = list_messages_for_ui(&state, "c1").unwrap();
     let oldest_assistant = truncated.iter().find(|m| m.role == "assistant").unwrap();
     assert!(oldest_assistant.parts_total.is_some(), "前提：它确实被精简了");
 
@@ -287,6 +287,63 @@ fn 展开全文取回的是完整有序块() {
     );
     assert!(full[1].json_payload.as_ref().is_some_and(|v| v.get("arguments").is_some()));
     assert_eq!(full[3].text.as_deref(), Some("终稿正文 0"));
+}
+
+/// **执行器入口 `list_messages_for_run`**：与界面入口分开，一条都不精简。
+///
+/// 2026-12-08 的回归：执行器曾经调用界面入口，超过 6 条消息后旧工具结果被清空、
+/// 工具参数只剩名字 —— 模型开始重复调用同一个工具，而且没有任何报错
+/// （见 `docs/agent-three-layer-model.md` §2.3）。
+#[test]
+fn 执行器读历史拿到的是完整正文而不是界面占位() {
+    let state = body_test_state();
+    state
+        .with(|conn| {
+            conn.execute("INSERT INTO ai_conversations (id, title) VALUES ('c1', 't')", [])?;
+            Ok(())
+        })
+        .unwrap();
+    seed_long_conversation(&state, BODY_TAIL_MESSAGES + 3);
+
+    let full = list_messages_for_run(&state, "c1").unwrap();
+    let ui = list_messages_for_ui(&state, "c1").unwrap();
+    assert_eq!(full.len(), ui.len(), "两个入口的条数一致，只有块的精简不同");
+
+    let oldest_full = full.iter().find(|m| m.role == "assistant").unwrap();
+    let oldest_ui = ui.iter().find(|m| m.role == "assistant").unwrap();
+    assert_eq!(oldest_full.id, oldest_ui.id, "比的是同一条消息");
+    assert!(
+        oldest_ui.parts_total.is_some(),
+        "前提：界面入口确实把这条精简了"
+    );
+    assert!(
+        oldest_full.parts_total.is_none(),
+        "执行器入口不许标精简（标了就是又走了界面那条路）"
+    );
+
+    let result = oldest_full
+        .parts
+        .iter()
+        .find(|p| p.r#type == "tool_result")
+        .expect("夹具里这条消息带工具结果");
+    assert!(
+        result
+            .text
+            .as_deref()
+            .is_some_and(|t| t.chars().count() > BODY_PART_KEEP_CHARS),
+        "旧工具结果的原文必须完整给执行器（界面那份是空的）"
+    );
+    let call = oldest_full
+        .parts
+        .iter()
+        .find(|p| p.r#type == "tool_call")
+        .expect("夹具里这条消息带工具调用");
+    assert!(
+        call.json_payload
+            .as_ref()
+            .is_some_and(|v| v.get("arguments").is_some()),
+        "工具参数也必须完整（界面那份只剩名字）"
+    );
 }
 
 /// 不存在的消息要说"它没了"，而不是回一个空数组（界面会以为"这条是空的"）。

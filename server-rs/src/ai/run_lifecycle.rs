@@ -132,6 +132,8 @@ pub struct ModelRow {
     pub thinking_efforts: std::collections::BTreeMap<String, String>,
     pub thinking_format: Option<String>,
     pub max_output_tokens: Option<i64>,
+    /// `ai_models.context_window`（上下文预算用它；没声明就**不裁剪**历史）。
+    pub context_window: Option<i64>,
     /// `ai_models.input_modalities`（附件那一层要判"这个模型吃不吃图"）
     pub input_modalities: Vec<String>,
     /// Provider 级的额外请求头与查询参数（每一次上游请求都要带）。
@@ -205,6 +207,7 @@ pub fn provider(state: &AppState, id: &str) -> Result<ModelRow, ApiError> {
         thinking_efforts: Default::default(),
         thinking_format: None,
         max_output_tokens: None,
+        context_window: None,
         input_modalities: Vec::new(),
         // 额外请求参数属于 Provider（模型那一层不覆盖它）
         extras,
@@ -224,6 +227,7 @@ pub fn model(state: &AppState, provider_id: &str, model_id: &str) -> Result<Mode
                 crate::ai::ai::thinking_efforts_of(row)?,
                 row.get::<_, Option<String>>("thinking_format")?,
                 row.get::<_, Option<i64>>("max_output_tokens")?,
+                row.get::<_, Option<i64>>("context_window")?,
                 row.get::<_, Option<i64>>("enabled")?.unwrap_or(0) != 0,
                 crate::ai::ai::model_input_modalities_of(row)?,
             ))
@@ -233,7 +237,9 @@ pub fn model(state: &AppState, provider_id: &str, model_id: &str) -> Result<Mode
             None => Ok(None),
         }
     })?;
-    let Some((tools, reasoning, efforts, format, max_out, enabled, modalities)) = found else {
+    let Some((tools, reasoning, efforts, format, max_out, context_window, enabled, modalities)) =
+        found
+    else {
         return Err(ApiError::ai(
             "UNKNOWN_MODEL",
             format!("模型不在目录中: {model_id}"),
@@ -248,6 +254,7 @@ pub fn model(state: &AppState, provider_id: &str, model_id: &str) -> Result<Mode
     row.thinking_efforts = efforts;
     row.thinking_format = format.filter(|s| !s.trim().is_empty());
     row.max_output_tokens = max_out;
+    row.context_window = context_window;
     row.input_modalities = modalities;
     Ok(row)
 }

@@ -935,7 +935,7 @@ async fn tool_round_limit_wraps_up_instead_of_failing_the_run() {
     assert!(text.contains("工具轮数上限 1"), "要如实说明：{text}");
     assert!(text.contains("这次要调用的工具没有执行"), "{text}");
     // 那句话要**同时**落进有序块（前端在 parts 非空时只渲染 parts）
-    let messages = comfyhub_server_rs::ai::conversations::list_messages(&state, "conv-0").unwrap();
+    let messages = comfyhub_server_rs::ai::conversations::list_messages_for_ui(&state, "conv-0").unwrap();
     let parts = &messages
         .iter()
         .find(|m| m.id == assistant_id)
@@ -1198,7 +1198,7 @@ async fn ask_user_question_waits_then_continues_the_same_run() {
     assert_eq!(stored["total"], 2);
 
     // ④ 答案喂回了模型（正文是 Kotlin 那两句的逐字形状），而且落进了有序块
-    let messages = comfyhub_server_rs::ai::conversations::list_messages(&state, "conv-0").unwrap();
+    let messages = comfyhub_server_rs::ai::conversations::list_messages_for_ui(&state, "conv-0").unwrap();
     let assistant = messages.iter().find(|m| m.id == assistant_id).unwrap();
     assert_eq!(assistant.text, "收口了");
     let result_part = assistant
@@ -1290,7 +1290,7 @@ async fn ask_follow_up_ends_the_run_and_keeps_questions_pending() {
     assert_eq!(run["status"], "completed", "{run}");
 
     // 脚本第 2 轮会回"收口了"：结尾提问若没有结束这一轮，这段话就会被写进正文。
-    let messages = comfyhub_server_rs::ai::conversations::list_messages(&state, "conv-0").unwrap();
+    let messages = comfyhub_server_rs::ai::conversations::list_messages_for_ui(&state, "conv-0").unwrap();
     let assistant = messages.iter().find(|m| m.id == assistant_id).unwrap();
     assert!(
         !assistant.text.contains("收口了"),
@@ -1368,7 +1368,7 @@ async fn skipped_questions_are_reported_as_unanswered() {
     let run = wait_for_run(&state, &run_id).await;
     assert_eq!(run["status"], "completed", "{run}");
 
-    let messages = comfyhub_server_rs::ai::conversations::list_messages(&state, "conv-0").unwrap();
+    let messages = comfyhub_server_rs::ai::conversations::list_messages_for_ui(&state, "conv-0").unwrap();
     let assistant = messages.iter().find(|m| m.id == assistant_id).unwrap();
     let text = assistant
         .parts
@@ -2324,4 +2324,150 @@ async fn run_mentions_persist_card_snapshots_and_load_skills_server_side() {
         before_count,
         "被拒的请求不许留下半条消息"
     );
+}
+
+/// 2026-12-08 的回归：执行器必须把**完整历史**发给上游。
+///
+/// 现场：执行器调用了给界面用的 `list_messages`，它会把第 7 条消息之前的块换成占位
+/// （工具结果正文清空、工具参数只剩名字）。一条 9 条消息的会话里，模型于是"忘了"
+/// 自己上一轮查过什么 —— 而且不报任何错。这里用录制请求的假网关钉住。
+#[tokio::test]
+async fn executor_sends_full_history_including_old_tool_results() {
+    let (base_url, gateway, seen) = fake_gateway_recording().await;
+    let state = state();
+    seed_provider_and_model(&state);
+    point_at_gateway(&state, &base_url);
+
+    let marker = "OLD_TOOL_RESULT_MARKER_7f3a";
+    let long_result = marker.repeat(160);
+    let call_payload = serde_json::json!({
+        "name": "read_file",
+        "arguments": "{\"path\":\"C:/oldfile/workflow.json\"}"
+    })
+    .to_string();
+    let result_payload = serde_json::json!({ "name": "read_file", "ok": true }).to_string();
+    state
+        .with(|conn| {
+            conn.execute(
+                "INSERT INTO ai_messages (id, conversation_id, seq, role, status, text, created_at, updated_at)
+                 VALUES ('msg-old', 'conv-0', 2, 'assistant', 'complete', '旧回复正文',
+                         '2026-09-23T03:01:00.000Z', '2026-09-23T03:01:00.000Z')",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO ai_message_parts (message_id, ordinal, type, tool_call_id, json_payload, created_at)
+                 VALUES ('msg-old', 0, 'tool_call', 'call_old', ?1, '2026-09-23T03:01:00.000Z')",
+                rusqlite::params![call_payload],
+            )?;
+            conn.execute(
+                "INSERT INTO ai_message_parts (message_id, ordinal, type, tool_call_id, text, json_payload, created_at)
+                 VALUES ('msg-old', 1, 'tool_result', 'call_old', ?1, ?2, '2026-09-23T03:01:00.000Z')",
+                rusqlite::params![long_result, result_payload],
+            )?;
+            for seq in 3..=9i64 {
+                let role = if seq % 2 == 0 { "assistant" } else { "user" };
+                conn.execute(
+                    "INSERT INTO ai_messages (id, conversation_id, seq, role, status, text, created_at, updated_at)
+                     VALUES (?1, 'conv-0', ?2, ?3, 'complete', ?4,
+                             '2026-09-23T03:02:00.000Z', '2026-09-23T03:02:00.000Z')",
+                    rusqlite::params![format!("msg-{seq}"), seq, role, format!("第 {seq} 条")],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    let (status, body) = send_json(
+        router_for(state.clone()),
+        "POST",
+        "/api/ai/conversations/conv-0/runs",
+        serde_json::json!({ "text": "继续", "providerId": "goat", "modelId": "m1" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let run_id = body["runId"].as_str().unwrap().to_string();
+    let run = wait_for_run(&state, &run_id).await;
+    assert_eq!(run["status"], "completed", "{run}");
+
+    let seen = seen.lock().unwrap();
+    let first = seen.first().expect("假网关至少收到一轮请求");
+    assert!(
+        first.contains(marker),
+        "第 2 条消息里的工具结果必须原样发给上游（被界面占位清空就是回到了 2026-12-08 的 bug）"
+    );
+    assert!(
+        first.contains("oldfile"),
+        "旧工具调用的参数也不能只剩名字（界面占位会把它换成 {{name, truncated}}）"
+    );
+    gateway.abort();
+}
+
+/// 上下文预算（S1b，2026-12-08）：模型声明了 `context_window` 且历史超预算时，
+/// **按整条消息丢最旧的**，并在系统提示里如实报省略条数 —— 不许静默。
+#[tokio::test]
+async fn executor_trims_the_oldest_history_and_says_so() {
+    let (base_url, gateway, seen) = fake_gateway_recording().await;
+    let state = state();
+    seed_provider_and_model(&state);
+    point_at_gateway(&state, &base_url);
+
+    // 一个比系统提示还小的窗口：预算会饱和成 0，只能留下当前这一轮的提问。
+    state
+        .write(|tx| {
+            tx.execute(
+                "UPDATE ai_models SET context_window = 1000 WHERE model_id = 'm1'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let marker = "OLD_CONTEXT_MARKER_c41d";
+    state
+        .write(|tx| {
+            for seq in 2..=9i64 {
+                let role = if seq % 2 == 0 { "assistant" } else { "user" };
+                tx.execute(
+                    "INSERT INTO ai_messages (id, conversation_id, seq, role, status, text, created_at, updated_at)
+                     VALUES (?1, 'conv-0', ?2, ?3, 'complete', ?4,
+                             '2026-09-23T03:02:00.000Z', '2026-09-23T03:02:00.000Z')",
+                    rusqlite::params![
+                        format!("msg-trim-{seq}"),
+                        seq,
+                        role,
+                        format!("{marker} 旧消息 {seq}")
+                    ],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    let (status, body) = send_json(
+        router_for(state.clone()),
+        "POST",
+        "/api/ai/conversations/conv-0/runs",
+        serde_json::json!({ "text": "这一轮的提问", "providerId": "goat", "modelId": "m1" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let run_id = body["runId"].as_str().unwrap().to_string();
+    let run = wait_for_run(&state, &run_id).await;
+    assert_eq!(run["status"], "completed", "{run}");
+
+    let seen = seen.lock().unwrap();
+    let first = seen.first().expect("假网关至少收到一轮请求");
+    assert!(
+        !first.contains(marker),
+        "超出预算的旧消息不该再发给上游（裁剪要真的生效）"
+    );
+    assert!(
+        first.contains("这一轮的提问"),
+        "当前这一轮的提问必须留下"
+    );
+    assert!(
+        first.contains("上下文窗口") && first.contains("没有发送"),
+        "省略了内容就必须在系统提示里说清楚（不许静默）"
+    );
+    gateway.abort();
 }

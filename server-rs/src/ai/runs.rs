@@ -227,6 +227,17 @@ pub fn finish(
         )?;
         Ok(())
     })?;
+    // 事件只用于断线续传与审计，**每个 Run 留尾部 `EVENT_KEEP` 条**（红线 R5）。
+    //
+    // 2026-12-08 之前这里没有调用点：真库 `ai_run_events` 长到 61 万行 / 45 MB payload，
+    // 而 `prune_events` 一直是死代码。裁剪放在**落终态之后**、按 best-effort 处理 ——
+    // 它失败不该把一个已经写完的 Run 改回失败；但失败必须留痕（否则又会静默长回来）。
+    if let Err(error) = prune_events(state, id, EVENT_KEEP) {
+        eprintln!(
+            "[ai] Run {id} 的事件裁剪失败（不影响终态，下次收尾会再试）：{}",
+            error.human()
+        );
+    }
     Ok(())
 }
 

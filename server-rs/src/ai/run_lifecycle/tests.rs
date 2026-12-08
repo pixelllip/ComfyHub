@@ -39,6 +39,7 @@ fn model_with(reasoning: bool, efforts: &[(&str, &str)]) -> ModelRow {
             .collect(),
         thinking_format: None,
         max_output_tokens: None,
+        context_window: None,
         input_modalities: Vec::new(),
         extras: Default::default(),
     }

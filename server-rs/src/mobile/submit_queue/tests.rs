@@ -453,7 +453,7 @@ async fn 回执消息是助手消息加一个工具结果块() {
         .unwrap();
     assert_eq!(deliver_pending(&state), 1);
 
-    let messages = crate::ai::conversations::list_messages(&state, "c1").unwrap();
+    let messages = crate::ai::conversations::list_messages_for_ui(&state, "c1").unwrap();
     assert_eq!(messages.len(), 1);
     let message = &messages[0];
     assert_eq!(message.role, "assistant");

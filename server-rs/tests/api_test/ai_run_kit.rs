@@ -70,7 +70,8 @@ async fn run_kit_ships_every_rule_the_phone_needs() {
     //   第 11 条与记忆段的等级说明逐字下发 → bump。
     // v89（2026-12-05）：第 25 条新增 ⑦ 选项配图只认 `attachmentId`（外链图床实测 403，
     //   界面上就是破图），规则逐字下发 → bump。
-    assert_eq!(body["promptVersion"], "v89");
+    // v90（2026-12-08）：上下文超出 `context_window` 时系统提示新增「上下文窗口」一段。
+    assert_eq!(body["promptVersion"], "v90");
     assert_eq!(body["nsfwEnabled"], false, "夹具里没开 NSFW");
     assert_eq!(body["inlineBudget"]["perImageBytes"], 8388608, "单图 8MB");
     assert_eq!(body["inlineBudget"]["totalBytes"], 20971520, "合计 20MB");

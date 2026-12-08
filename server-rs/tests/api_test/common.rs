@@ -606,24 +606,41 @@ fn content_length_of(head: &[u8]) -> Option<usize> {
 /// * `upstream=break-then-ok`：**第 1 次**吐两段就掐断，第 2 次（执行器自动"接着写"）
 ///   正常收尾 —— 测"上游掐断连接之后，这一轮能不能自己接上"。
 pub(crate) async fn fake_gateway() -> (String, tokio::task::JoinHandle<()>) {
+    let (base_url, handle, _seen) = fake_gateway_recording().await;
+    (base_url, handle)
+}
+
+/// 与 [`fake_gateway`] 同一个假网关，额外把**每一轮收到的请求原文**记下来。
+///
+/// 用途只有一类：断言"执行器到底把什么发给了上游"（例如完整历史 vs 界面占位）。
+/// 别的用例继续用 [`fake_gateway`]，避免把请求体留在内存里。
+pub(crate) async fn fake_gateway_recording() -> (
+    String,
+    tokio::task::JoinHandle<()>,
+    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::AsyncWriteExt;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let seen: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+    let recorder = seen.clone();
     let handle = tokio::spawn(async move {
         loop {
             let Ok((mut socket, _)) = listener.accept().await else {
                 break;
             };
             let hits = hits.clone();
+            let recorder = recorder.clone();
             tokio::spawn(async move {
                 // 读干净（含 body）再回 —— 不读就 close 会回 RST，客户端把它读成
                 // "连不上上游"。理由与代价见 [`read_request`]。
                 let raw = read_request(&mut socket).await;
                 let request_line = request_line_of(&raw);
-                let request_text = String::from_utf8_lossy(&raw);
+                let request_text = String::from_utf8_lossy(&raw).to_string();
+                recorder.lock().unwrap().push(request_text.clone());
                 let reply_429 = |mut socket: tokio::net::TcpStream| async move {
                     // ⚠ 这里**不再读请求**：调用点已经用 `read_request` 把 body 收干净了
                     // （不读就 close 会回 RST，客户端报的是"连不上上游"）。
@@ -708,7 +725,7 @@ pub(crate) async fn fake_gateway() -> (String, tokio::task::JoinHandle<()>) {
             });
         }
     });
-    (format!("http://{addr}/v1"), handle)
+    (format!("http://{addr}/v1"), handle, seen)
 }
 
 /// 把夹具 provider 的 Base URL 指到假网关。
@@ -1107,7 +1124,8 @@ pub(crate) fn assistant_text(
     state: &comfyhub_server_rs::web::routes::AppState,
     assistant_id: &str,
 ) -> String {
-    let messages = comfyhub_server_rs::ai::conversations::list_messages(state, "conv-0").unwrap();
+    let messages =
+        comfyhub_server_rs::ai::conversations::list_messages_for_ui(state, "conv-0").unwrap();
     messages
         .iter()
         .find(|m| m.id == assistant_id)

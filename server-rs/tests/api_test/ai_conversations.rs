@@ -892,6 +892,66 @@ async fn run_events_replay_after_seq_and_prune_keeps_the_tail() {
     );
 }
 
+/// 收尾落终态时必须**接上保留窗口**（2026-12-08）。
+///
+/// `prune_events` 曾经一行调用点都没有：真库 `ai_run_events` 长到 61 万行、
+/// 数据库文件 244 MB。判据：`finish` 之后只剩尾部 `EVENT_KEEP` 条，且删的是最老的。
+#[tokio::test]
+async fn finishing_a_run_prunes_the_event_log_to_the_retention_window() {
+    use comfyhub_server_rs::ai::runs;
+    let state = state();
+    seed_provider_and_model(&state);
+    let run = runs::create(
+        &state,
+        runs::NewRun {
+            conversation_id: "conv-0".into(),
+            provider_id: "goat".into(),
+            model_id: "m1".into(),
+            provider_snapshot: serde_json::json!({}),
+            model_snapshot: serde_json::json!({}),
+            prompt_version: "v13".into(),
+            user_message_id: None,
+            assistant_message_id: "assistant-prune".into(),
+            retry_of_run_id: None,
+            reasoning_effort: None,
+            skill_snapshot: None,
+        },
+    )
+    .unwrap();
+
+    let total = runs::EVENT_KEEP + 5;
+    state
+        .write(|tx| {
+            for seq in 1..=total {
+                tx.execute(
+                    "INSERT INTO ai_run_events (run_id, seq, event_type, payload_json)
+                     VALUES (?1, ?2, 'text.delta', '{}')",
+                    rusqlite::params![run.id, seq],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        runs::events(&state, &run.id, 0).unwrap().len() as i64,
+        total,
+        "前提：收尾之前事件确实超窗"
+    );
+
+    runs::finish(&state, &run.id, "completed", None, None, None).unwrap();
+    let kept = runs::events(&state, &run.id, 0).unwrap();
+    assert_eq!(
+        kept.len() as i64,
+        runs::EVENT_KEEP,
+        "落终态要顺手把最老的裁掉（保留窗口 = 红线 R5）"
+    );
+    assert_eq!(
+        kept.first().unwrap().seq,
+        6,
+        "删的必须是最老的 5 条，尾部（重连要拿的那一段）一条不动"
+    );
+}
+
 /// 启动恢复：还在 `running` 的 Run 收成 failed、pending 审批按拒绝收尾。
 ///
 /// 两者是**同一次重启**的两半：内存里的 run 与闸门一起消失，
@@ -1038,7 +1098,7 @@ async fn startup_recovery_restores_the_partial_reply_from_events() {
         1
     );
 
-    let messages = conversations::list_messages(&state, "conv-0").unwrap();
+    let messages = conversations::list_messages_for_ui(&state, "conv-0").unwrap();
     let message = messages
         .iter()
         .find(|m| m.id == assistant_id)
@@ -1113,7 +1173,7 @@ async fn startup_repair_fixes_messages_left_streaming_by_an_older_build() {
         "Run 收尾了、消息还在 streaming 的，每一条都要修"
     );
 
-    let messages = conversations::list_messages(&state, "conv-0").unwrap();
+    let messages = conversations::list_messages_for_ui(&state, "conv-0").unwrap();
     let message = messages
         .iter()
         .find(|m| m.id == assistant_id)
@@ -1163,7 +1223,7 @@ async fn failed_reply_carries_its_run_error_on_the_message() {
     )
     .unwrap();
 
-    let messages = conversations::list_messages(&state, "conv-0").unwrap();
+    let messages = conversations::list_messages_for_ui(&state, "conv-0").unwrap();
     let message = messages
         .iter()
         .find(|m| m.id == assistant_id)
@@ -1199,7 +1259,7 @@ async fn failed_reply_carries_its_run_error_on_the_message() {
 
     // 后来重试成功 → 消息不再是 failed，这条原因也不该再跟着它
     runs::update_message(&state, &assistant_id, "这次答完了", "complete", None, None).unwrap();
-    let messages = conversations::list_messages(&state, "conv-0").unwrap();
+    let messages = conversations::list_messages_for_ui(&state, "conv-0").unwrap();
     let message = messages
         .iter()
         .find(|m| m.id == assistant_id)

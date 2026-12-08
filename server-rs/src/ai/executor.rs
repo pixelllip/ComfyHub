@@ -366,7 +366,10 @@ async fn run_once(
         .unwrap_or_else(|| "off".to_string());
 
     // ---- 上下文（在发请求之前一次取齐）--------------------------------------
-    let history = crate::ai::conversations::list_messages(state, &conversation_id)?;
+    // ⚠ 必须用 `list_messages_for_run`（完整正文）。`list_messages_for_ui` 会把较早的
+    //   助手消息换成"位置占位"（工具结果清空、参数只剩名字），模型据此会重复劳动 ——
+    //   2026-12-08 之前的现场，见 `docs/agent-three-layer-model.md` §2.3。
+    let history = crate::ai::conversations::list_messages_for_run(state, &conversation_id)?;
     let nsfw = crate::ai::run_kit::nsfw_enabled(state)?;
     let policy = crate::tools::policy::ToolPolicy::load(state)?;
     let storage = state
@@ -397,7 +400,7 @@ async fn run_once(
     // ⚠ 必须在系统提示之前算出来：提示里那句"本次请求附带图片附件"只有**确实内联了**才说有
     // （否则模型会以为自己看到了图 —— 那正是 AIH-030 要防的"看起来发出去了、其实没有"）。
     let attachment_plan = attachment_plan_of(state, &history, model, &provider.api);
-    let has_inlined_attachments = !attachment_plan.inline.is_empty();
+    let mut has_inlined_attachments = !attachment_plan.inline.is_empty();
 
     // 工作流参考图（2026-10-25「载入工作流时自动带图」）：`comfy_load_workflow` 的结果里
     // 带 `referenceImages`（`LoadImage` 的真实路径 + 原始分辨率），模型能收图时由
@@ -410,39 +413,88 @@ async fn run_once(
     let mut reference_budget = crate::ai::reference_attach::Budget::default();
     let mut attached_reference_paths: HashSet<String> = HashSet::new();
 
-    let mut system_prompt = crate::ai::system_prompt::render(
-        &provider.display_name,
-        &provider.api,
-        &model.id,
-        // ⚠ **在这里渲染一次、整个 Run 复用**：进工具循环之前就算好，
-        // 于是同一 Run 的每一轮前缀逐字节相同（前缀缓存的命中率就是这么来的）。
-        // 日期只到"天"，所以同一天的后续 Run 也还是同一份 —— 见 `system_prompt` 文件头。
-        &crate::ai::run_kit::local_date(state)?,
-        &tool_refs,
-        &skills,
-        &policy,
-        &memory,
-        has_inlined_attachments,
-        // 与附件计划**分开**：模型能不能收图，与这一轮有没有图是两件事。
-        model.input_modalities.iter().any(|m| m == "image"),
-        nsfw,
-    );
-
     // 消息中用 `/名字` 显式选中的技能：正文在**这一轮**的系统提示里预加载。
     // 追加在最后而不是插在前面 —— 前面几段是跨 Run 稳定的前缀，动它们会打断前缀缓存。
     let explicit_skills = explicit_skills_of(&history, run.user_message_id.as_deref());
-    if !explicit_skills.is_empty() {
-        system_prompt.push_str("\n\n## 本次用户显式调用的技能（已加载，直接按它执行）\n");
-        for (name, version, body) in &explicit_skills {
-            let ver = version
-                .as_deref()
-                .map(|v| format!(" version=\"{v}\""))
-                .unwrap_or_default();
-            system_prompt.push_str(&format!(
-                "用户这条消息手动选择了技能「{name}」。完整规则如下：\n<skill_content name=\"{name}\"{ver}>\n{body}\n</skill_content>\n"
-            ));
+
+    // 系统提示的渲染。做成可重入的闭包，是为了下面"上下文预算把带附件的消息裁掉之后，
+    // 那一行『本次请求附带图片附件』要跟着改成『无』"（否则模型会以为它看到了没发出去的图）。
+    let local_date = crate::ai::run_kit::local_date(state)?;
+    let render_system = |has_inlined: bool| -> String {
+        let mut prompt = crate::ai::system_prompt::render(
+            &provider.display_name,
+            &provider.api,
+            &model.id,
+            // ⚠ **在这里渲染一次、整个 Run 复用**：进工具循环之前就算好，
+            // 于是同一 Run 的每一轮前缀逐字节相同（前缀缓存的命中率就是这么来的）。
+            // 日期只到"天"，所以同一天的后续 Run 也还是同一份 —— 见 `system_prompt` 文件头。
+            &local_date,
+            &tool_refs,
+            &skills,
+            &policy,
+            &memory,
+            has_inlined,
+            // 与附件计划**分开**：模型能不能收图，与这一轮有没有图是两件事。
+            model.input_modalities.iter().any(|m| m == "image"),
+            nsfw,
+        );
+        if !explicit_skills.is_empty() {
+            prompt.push_str("\n\n## 本次用户显式调用的技能（已加载，直接按它执行）\n");
+            for (name, version, body) in &explicit_skills {
+                let ver = version
+                    .as_deref()
+                    .map(|v| format!(" version=\"{v}\""))
+                    .unwrap_or_default();
+                prompt.push_str(&format!(
+                    "用户这条消息手动选择了技能「{name}」。完整规则如下：\n<skill_content name=\"{name}\"{ver}>\n{body}\n</skill_content>\n"
+                ));
+            }
+        }
+        prompt
+    };
+    let mut system_prompt = render_system(has_inlined_attachments);
+
+    // ---- 上下文预算（S1b，2026-12-08）--------------------------------------
+    //
+    // 只按模型**声明的** `context_window` 收紧；没声明就保持"全量历史"（改造前的行为）。
+    // 超预算时按整条消息丢最旧的，省略的条数会写进系统提示 —— 不许静默
+    // （见 `crate::ai::context` 模块头）。
+    let plan_for = |prompt: &str| {
+        crate::ai::context::budget_tokens(model.context_window, prompt, model.max_output_tokens)
+            .map(|budget| crate::ai::context::plan(&history, budget))
+    };
+    let mut context_plan = plan_for(&system_prompt);
+    if let Some(plan) = context_plan {
+        if plan.is_trimmed() {
+            let kept_has_inline = history[plan.keep_from..].iter().any(|message| {
+                message.parts.iter().any(|part| {
+                    part.attachment_id
+                        .as_deref()
+                        .is_some_and(|id| attachment_plan.inline.contains_key(id))
+                })
+            });
+            if kept_has_inline != has_inlined_attachments {
+                has_inlined_attachments = kept_has_inline;
+                system_prompt = render_system(has_inlined_attachments);
+                context_plan = plan_for(&system_prompt);
+            }
         }
     }
+    let history_from = if let Some(plan) = context_plan {
+        if plan.is_trimmed() {
+            system_prompt.push_str(&crate::ai::context::omission_note(history.len(), &plan));
+            eprintln!(
+                "[ai] 上下文预算：会话 {conversation_id} 共 {} 条消息，本次发送 {} 条（估算 {} tokens，context_window={:?}）",
+                history.len(),
+                history.len() - plan.omitted_messages,
+                plan.estimated_tokens,
+                model.context_window,
+            );
+        }
+        plan.keep_from
+    } else {
+        0
+    };
 
     let mut turns = vec![ChatTurn {
         role: "system".into(),
@@ -489,7 +541,11 @@ async fn run_once(
         budget: &mut reference_budget,
         already: &mut attached_reference_paths,
     };
-    for message in history.iter().filter(|m| m.id != assistant_id) {
+    for message in history
+        .iter()
+        .skip(history_from)
+        .filter(|m| m.id != assistant_id)
+    {
         if message.role == "system_note" {
             continue;
         }
