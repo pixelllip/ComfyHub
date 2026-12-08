@@ -257,6 +257,71 @@ class RememberTool : MobileTool {
 }
 
 /**
+ * `recall_memory`：查**电脑上**的长期记忆全文（S3b，2026-12-08）。
+ *
+ * 手机上系统提示由桌面 run-kit 下发，只带最新一截；更早的条目以前在手机上完全不可达
+ * （桌面有 `recall_memory`，手机没有）。真源仍只有桌面一份：这里走只读检索端点
+ * `GET /api/ai/memory/search`，不读也不写本机的第二份。桌面不在线时如实失败。
+ */
+class RecallMemoryTool : MobileTool {
+    override val name = "recall_memory"
+
+    override suspend fun invoke(args: JsonObject, ctx: ToolContext): ToolOutcome {
+        val base = ctx.desktopBaseUrl.trim().trimEnd('/')
+        if (base.isEmpty() || ctx.authToken.isNullOrBlank()) {
+            return ToolOutcome.failure(
+                "MEMORY_OFFLINE",
+                "长期记忆保存在电脑上；这台手机现在没连上电脑（没有配对地址或令牌），" +
+                    "这次查不了。连上电脑后再查。",
+            )
+        }
+        val query = args.str("query")?.trim()?.takeIf { it.isNotEmpty() }
+        val limit = (args.int("limit") ?: 10).coerceIn(1, 30)
+        val params = buildList {
+            query?.let { add("query=" + java.net.URLEncoder.encode(it, "UTF-8")) }
+            if (query == null) {
+                add("offset=" + (args.int("offset") ?: 0).coerceAtLeast(0))
+            }
+            add("limit=$limit")
+        }.joinToString("&")
+        val headers = buildMap {
+            ctx.authToken?.takeIf { it.isNotBlank() }?.let { put("X-ComfyHub-Token", it) }
+        }
+        val reply = runCatching {
+            ctx.transport.get("$base/api/ai/memory/search?$params", headers)
+        }.getOrElse { e ->
+            return ToolOutcome.failure(
+                "MEMORY_OFFLINE",
+                "查不了：连不上电脑上的长期记忆（${e.message ?: "网络不可达"}）。这次没有查到。",
+            )
+        }
+        if (!reply.ok) {
+            // 桌面错误信封：`error` 是稳定码，`detail` 是人话。两个都原样带回去。
+            val envelope = runCatching {
+                Json.parseToJsonElement(reply.body).jsonObject
+            }.getOrNull()
+            val code = envelope?.get("error")?.jsonPrimitive?.contentOrNull
+                ?.takeIf { it.isNotBlank() } ?: "MEMORY_READ_FAILED"
+            val detail = envelope?.get("detail")?.jsonPrimitive?.contentOrNull
+                ?: reply.body.take(300)
+            return ToolOutcome.failure(
+                code,
+                "电脑拒绝了这次查询（HTTP ${reply.status}）：$detail",
+            )
+        }
+        val content = runCatching {
+            Json.parseToJsonElement(reply.body).jsonObject["content"]
+                ?.jsonPrimitive?.contentOrNull
+        }.getOrNull()
+            ?: return ToolOutcome.failure(
+                "MEMORY_READ_FAILED",
+                "电脑回来的结果里没有正文，这次没有查到。",
+            )
+        return ToolOutcome.success(content)
+    }
+}
+
+/**
  * `save_character_card`：把一段角色正文写到**桌面**的角色卡库。
  *
  * 为什么手机要这一件：手机输入区有「从设定图生成角色卡」——流程会在本地 Run 里
@@ -1307,6 +1372,8 @@ class WebFetchTool : MobileTool {
 object BuiltinTools {
     fun all(): List<MobileTool> = listOf(
         RememberTool(),
+        // 长期记忆的读侧：系统提示只带最新一截，更早的要能查（真源在桌面）
+        RecallMemoryTool(),
         ListSkillsTool(),
         LoadSkillTool(),
         AskUserQuestionTool(),

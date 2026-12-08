@@ -34,7 +34,7 @@
 //! 3. **`reset_assistant_for_retry` 必须清块**：只清 `text` 的话，上一次失败前落的
 //!    思考段 / 工具卡会混进新一轮回复里（R6 的"绝不重复内容"）。
 
-use rusqlite::Row;
+use rusqlite::{OptionalExtension, Row};
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -238,7 +238,97 @@ pub fn finish(
             error.human()
         );
     }
+    // 收尾沉淀（S3c）：成功的一跑如果真的产出了东西，把**可复核指针**写进会话状态。
+    if status == "completed" {
+        sediment_artifacts(state, id);
+    }
     Ok(())
+}
+
+/// 收尾沉淀（S3c，2026-12-08）：把这一跑真的产出的**可复核指针**（mediaId / promptId）
+/// 写进会话状态的 `最近产出` 事实 —— 下一轮模型能看见，也能据此 `remember`（带 evidence）。
+///
+/// 为什么不直接写长期记忆：2026-11-28 的教训是"自动写"很容易把臆想写成实测
+/// （真库 79 条里 44% 被用户删改）。这里只沉淀**由工具结果证明存在**的 id，
+/// 且只覆盖同一个键（不增长条数）；要不要晋升成长期记忆仍由模型 / 用户决定。
+/// 失败是 best-effort：不影响 Run 终态，但必须留痕。
+fn sediment_artifacts(state: &AppState, run_id: &str) {
+    let conversation_id = state
+        .with(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT conversation_id FROM ai_runs WHERE id = ?1",
+                    rusqlite::params![run_id],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?)
+        })
+        .ok()
+        .flatten();
+    let Some(conversation_id) = conversation_id else {
+        return;
+    };
+
+    let payloads: Vec<String> = state
+        .with(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT result_json FROM ai_tool_calls
+                  WHERE run_id = ?1 AND status = 'ok' AND result_json IS NOT NULL
+                  ORDER BY completed_at, id",
+            )?;
+            let rows = stmt
+                .query_map(rusqlite::params![run_id], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+        .unwrap_or_default();
+
+    let mut pointer: Option<String> = None;
+    for raw in payloads {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        let prompt_id = value.get("capturedPromptId").and_then(|v| v.as_i64());
+        let media_ids: Vec<i64> = value
+            .get("mediaIds")
+            .and_then(|v| v.as_array())
+            .map(|items| items.iter().filter_map(|v| v.as_i64()).collect())
+            .unwrap_or_default();
+        if media_ids.is_empty() && prompt_id.is_none() {
+            continue;
+        }
+        let mut text = String::new();
+        if let Some(first) = media_ids.first() {
+            text.push_str(&format!("#{first}"));
+        }
+        if let Some(prompt_id) = prompt_id {
+            if !text.is_empty() {
+                text.push_str("，");
+            }
+            text.push_str(&format!("promptId {prompt_id}"));
+        }
+        pointer = Some(text);
+    }
+    let Some(pointer) = pointer else {
+        return;
+    };
+
+    let ai_dir = state
+        .media_dir()
+        .parent()
+        .unwrap_or(state.media_dir())
+        .join("ai");
+    let dir = crate::ai::session_state::dir(&ai_dir);
+    let (mut snapshot, warning) = crate::ai::session_state::read(&dir, &conversation_id);
+    if let Some(warning) = warning {
+        eprintln!("[ai] {warning}");
+    }
+    let update = serde_json::json!({ "facts": { "最近产出": pointer } });
+    if let Err(failure) = crate::ai::session_state::apply_update(&mut snapshot, &update)
+        .and_then(|()| crate::ai::session_state::save(&dir, &conversation_id, &snapshot))
+    {
+        eprintln!("[ai] 收尾沉淀失败（不影响 Run 终态）：{}", failure.message);
+    }
 }
 
 /// 启动恢复：把库里还挂在 `running` 的 Run 全标成 `failed`（否则界面永远转圈）。

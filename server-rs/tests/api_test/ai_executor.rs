@@ -2521,6 +2521,62 @@ async fn session_state_endpoint_rejects_a_missing_conversation() {
         .contains("会话不存在"));
 }
 
+/// S3a（2026-12-08）：长期记忆超过注入上限时，按**这次提问**从被省略的旧条目里
+/// 挑相关的附在提问之后；它不能进系统提示（那会把跨 Run 的前缀缓存作废）。
+#[tokio::test]
+async fn related_memory_is_attached_to_the_question_not_the_system_prompt() {
+    let (base_url, gateway, seen) = fake_gateway_recording().await;
+    let state = state();
+    seed_provider_and_model(&state);
+    point_at_gateway(&state, &base_url);
+
+    let ai_dir = state.media_dir().parent().unwrap().join("ai");
+    std::fs::create_dir_all(&ai_dir).unwrap();
+    let filler = "填".repeat(600);
+    let mut lines = vec![format!(
+        "- [2026-09-01] [实测] 画风校准的结论 KOALA_MARKER {filler}"
+    )];
+    for index in 0..16 {
+        lines.push(format!(
+            "- [2026-09-{:02}] [推测] 普通条目 {index} {filler}",
+            index + 2
+        ));
+    }
+    std::fs::write(ai_dir.join("memory.md"), lines.join("\n") + "\n").unwrap();
+
+    let (status, body) = send_json(
+        router_for(state.clone()),
+        "POST",
+        "/api/ai/conversations/conv-0/runs",
+        serde_json::json!({
+            "text": "接着按 KOALA_MARKER 的结论做",
+            "providerId": "goat",
+            "modelId": "m1"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let run_id = body["runId"].as_str().unwrap().to_string();
+    let run = wait_for_run(&state, &run_id).await;
+    assert_eq!(run["status"], "completed", "{run}");
+
+    let seen = seen.lock().unwrap();
+    let first = seen.first().expect("假网关至少收到一轮请求");
+    assert!(
+        first.contains("系统补充：下面是更早的长期记忆"),
+        "被省略的旧条目要按问题挑出来附在提问之后"
+    );
+    assert!(
+        first.contains("#1 [2026-09-01] [实测] 画风校准的结论"),
+        "带行号与原始等级，模型才能判断证据强弱"
+    );
+    assert!(
+        first.contains("需要更多旧条目时用 recall_memory 查"),
+        "要告诉模型还有更多、去哪查"
+    );
+    gateway.abort();
+}
+
 /// 上下文预算（S1b，2026-12-08）：模型声明了 `context_window` 且历史超预算时，
 /// **按整条消息丢最旧的**，并在系统提示里如实报省略条数 —— 不许静默。
 #[tokio::test]

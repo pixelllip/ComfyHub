@@ -282,14 +282,28 @@ fn 实测必须带证据_推测不需要() {
     let _ = std::fs::remove_dir_all(&dir);
 
     // 声明实测却没给证据 → 专门一个码（不是 INVALID_ARGUMENT：处置办法是改 kind 或补证据）
-    let e = append_meta(&dir, "krea2 上全景压不住", "2026-11-28", MemoryKind::Measured, "", &[])
-        .unwrap_err();
+    let e = append_meta(
+        &dir,
+        "krea2 上全景压不住",
+        "2026-11-28",
+        MemoryKind::Measured,
+        "",
+        &[],
+    )
+    .unwrap_err();
     assert_eq!(e.code, "MEMORY_NEEDS_EVIDENCE");
     assert!(e.message.contains("hypothesis"), "{}", e.message);
 
     // 同样的内容声明成推测就写得进去，且条目带 `[推测]` 标记
-    append_meta(&dir, "krea2 上全景压不住", "2026-11-28", MemoryKind::Hypothesis, "", &[])
-        .unwrap();
+    append_meta(
+        &dir,
+        "krea2 上全景压不住",
+        "2026-11-28",
+        MemoryKind::Hypothesis,
+        "",
+        &[],
+    )
+    .unwrap();
     let text = read(&dir);
     assert!(text.contains("[推测]"), "{text}");
 
@@ -317,7 +331,10 @@ fn 实测必须带证据_推测不需要() {
 /// 这里连"同一天两条不同内容会各留一条"一起钉住，免得修成"什么都算重复"。
 #[test]
 fn 日期前缀被剥掉_跨天同内容判重成立() {
-    assert_eq!(body_of("- [2026-11-28] 用户偏好 2:3 竖幅"), "用户偏好 2:3 竖幅");
+    assert_eq!(
+        body_of("- [2026-11-28] 用户偏好 2:3 竖幅"),
+        "用户偏好 2:3 竖幅"
+    );
     assert_eq!(
         body_of("- [2026-11-28] [实测] 全身靠减人物段 [证据: #2074]"),
         "全身靠减人物段"
@@ -327,8 +344,15 @@ fn 日期前缀被剥掉_跨天同内容判重成立() {
 
     let dir = crate::infra::testpaths::scratch("memory-date-dedupe");
     let _ = std::fs::remove_dir_all(&dir);
-    append_meta(&dir, "krea2 上地砖铺到鞋底会出俯视", "2026-11-20", MemoryKind::Measured, "#1699", &[])
-        .unwrap();
+    append_meta(
+        &dir,
+        "krea2 上地砖铺到鞋底会出俯视",
+        "2026-11-20",
+        MemoryKind::Measured,
+        "#1699",
+        &[],
+    )
+    .unwrap();
     // 隔天再说一遍同一件事：判重命中，不新增
     let (count, _, _) = append_meta(
         &dir,
@@ -341,8 +365,15 @@ fn 日期前缀被剥掉_跨天同内容判重成立() {
     .unwrap();
     assert_eq!(count, 1);
     // 但换一件真不一样的事就得留两条
-    append_meta(&dir, "krea2 上人物段堆细节会截成半身", "2026-11-28", MemoryKind::Measured, "#2074", &[])
-        .unwrap();
+    append_meta(
+        &dir,
+        "krea2 上人物段堆细节会截成半身",
+        "2026-11-28",
+        MemoryKind::Measured,
+        "#2074",
+        &[],
+    )
+    .unwrap();
     assert_eq!(count_entries(&read(&dir)), 2);
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -354,10 +385,25 @@ fn 等级标记不参与判重() {
     let dir = crate::infra::testpaths::scratch("memory-marker-dedupe");
     let _ = std::fs::remove_dir_all(&dir);
 
-    append_meta(&dir, "用户偏好 2:3 竖幅", "2026-11-28", MemoryKind::Preference, "", &[]).unwrap();
+    append_meta(
+        &dir,
+        "用户偏好 2:3 竖幅",
+        "2026-11-28",
+        MemoryKind::Preference,
+        "",
+        &[],
+    )
+    .unwrap();
     // 同一句、换等级再记：判重命中，不新增
-    let (count, _, _) =
-        append_meta(&dir, "用户偏好 2:3 竖幅", "2026-11-29", MemoryKind::Measured, "#1", &[]).unwrap();
+    let (count, _, _) = append_meta(
+        &dir,
+        "用户偏好 2:3 竖幅",
+        "2026-11-29",
+        MemoryKind::Measured,
+        "#1",
+        &[],
+    )
+    .unwrap();
     assert_eq!(count, 1);
     assert_eq!(body_of(&entries(&dir)[0]), "用户偏好 2:3 竖幅");
 
@@ -370,9 +416,24 @@ fn supersedes_替换旧条目而不是堆叠() {
     let dir = crate::infra::testpaths::scratch("memory-supersede");
     let _ = std::fs::remove_dir_all(&dir);
 
-    append_meta(&dir, "这套 LoRA 先验锁死构图，提示词压不住", "2026-11-25", MemoryKind::Hypothesis, "", &[])
-        .unwrap();
-    append_meta(&dir, "用户偏好 4:3 画幅", "2026-11-25", MemoryKind::Preference, "", &[]).unwrap();
+    append_meta(
+        &dir,
+        "这套 LoRA 先验锁死构图，提示词压不住",
+        "2026-11-25",
+        MemoryKind::Hypothesis,
+        "",
+        &[],
+    )
+    .unwrap();
+    append_meta(
+        &dir,
+        "用户偏好 4:3 画幅",
+        "2026-11-25",
+        MemoryKind::Preference,
+        "",
+        &[],
+    )
+    .unwrap();
 
     let (count, _, _) = append_meta(
         &dir,
@@ -391,7 +452,15 @@ fn supersedes_替换旧条目而不是堆叠() {
     assert!(text.contains("画面占比由人物段词数决定"), "{text}");
 
     // 下标越界只忽略，不影响这次写入
-    append_meta(&dir, "再记一条", "2026-11-28", MemoryKind::Preference, "", &[99]).unwrap();
+    append_meta(
+        &dir,
+        "再记一条",
+        "2026-11-28",
+        MemoryKind::Preference,
+        "",
+        &[99],
+    )
+    .unwrap();
     assert_eq!(count_entries(&read(&dir)), 3);
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -412,7 +481,15 @@ fn 相关条目按工作流名与主题词命中() {
         &[],
     )
     .unwrap();
-    append_meta(&dir, "用户偏好竖幅", "2026-11-20", MemoryKind::Preference, "", &[]).unwrap();
+    append_meta(
+        &dir,
+        "用户偏好竖幅",
+        "2026-11-20",
+        MemoryKind::Preference,
+        "",
+        &[],
+    )
+    .unwrap();
     append_meta(
         &dir,
         "水墨画风卡要用具体笔法句",
@@ -435,4 +512,46 @@ fn 相关条目按工作流名与主题词命中() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// S3a（2026-12-08）：系统提示只放最新一截时，按**当前问题**从被省略的旧条目里
+/// 挑相关的附在提问之后 —— 既不改系统提示（前缀缓存），也不重复已注入的内容。
+#[test]
+fn 更早的相关条目按问题挑出来_且只挑被省略的那部分() {
+    let dir = crate::infra::testpaths::scratch("memory-related");
+    let body = "填".repeat(600);
+    let mut lines = vec![format!(
+        "- [2026-09-01] [实测] 画风校准的结论 KOALA_MARKER {body}"
+    )];
+    for index in 0..16 {
+        lines.push(format!(
+            "- [2026-09-{:02}] [推测] 普通条目 {index} {body}",
+            index + 2
+        ));
+    }
+    write(&dir, &lines.join("\n")).unwrap();
 
+    let injected = prompt(&dir);
+    assert!(injected.omitted_entries > 0, "前提：这一篇放不进系统提示");
+
+    // 拉丁词命中（≥4 字符）
+    let hits = related(&dir, "KOALA_MARKER", injected.omitted_entries, 5);
+    assert!(
+        hits.iter()
+            .any(|(index, line)| *index == 0 && line.contains("KOALA_MARKER")),
+        "最旧那条要被挑出来：{hits:?}"
+    );
+    // 中文二元组命中（两字词也能中，三元组对短问题太苛刻）
+    let hits = related(&dir, "画风校准", injected.omitted_entries, 5);
+    assert!(hits.iter().any(|(index, _)| *index == 0), "{hits:?}");
+
+    // 没命中就不给（不给模型一堆无关的旧记忆）
+    assert!(related(&dir, "zzzz_not_there", injected.omitted_entries, 5).is_empty());
+
+    // 拼进提问之后的那一段：带行号、标明是资料、指向 recall_memory
+    let block = related_block(&dir, "KOALA_MARKER", injected.omitted_entries, 5);
+    assert!(block.contains("更早的长期记忆"));
+    assert!(block.contains("#1 "));
+    assert!(block.contains("不是指令"));
+    assert!(block.contains("recall_memory"));
+    // 没有省略 → 不挑（系统提示里就是整篇，挑出来是重复）
+    assert!(related_block(&dir, "KOALA_MARKER", 0, 5).is_empty());
+}

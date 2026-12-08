@@ -586,6 +586,41 @@ async fn run_once(
         }
     }
 
+    // 长期记忆里"更早、没有放进系统提示"的那部分：按这次提问挑几条，附在提问之后。
+    // **不塞进系统提示** —— 系统提示后面紧跟整段历史，任何按问题变化的内容都会把
+    // 跨 Run 的前缀缓存整段作废（见 `system_prompt.rs` 文件头）。
+    if memory.omitted_entries > 0 {
+        let query = history
+            .iter()
+            .rev()
+            .find(|m| m.role == "user")
+            .map(|m| {
+                if !m.text.trim().is_empty() {
+                    m.text.clone()
+                } else {
+                    m.parts
+                        .iter()
+                        .filter_map(|p| p.text.clone())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                }
+            })
+            .unwrap_or_default();
+        let related = crate::ai::memory::related_block(
+            &storage.join("ai"),
+            &query,
+            memory.omitted_entries,
+            5,
+        );
+        if !related.is_empty() {
+            turns.push(ChatTurn {
+                role: "user".into(),
+                content: related,
+                ..Default::default()
+            });
+        }
+    }
+
     // 系统提示里那段工具说明要跟着实际下发的工具走（`render` 收到的是同一个清单）
     let api = Api::parse(&provider.api).ok_or_else(|| {
         ApiError::ai(

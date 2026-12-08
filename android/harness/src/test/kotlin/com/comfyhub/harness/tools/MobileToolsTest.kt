@@ -83,6 +83,7 @@ class MobileToolsTest {
                 listOf(
                     """{"name":"web_fetch","description":"取网页","inputSchema":{"type":"object"},"scope":"BOTH"}""",
                     """{"name":"remember","description":"记一条","inputSchema":{"type":"object"},"scope":"BOTH"}""",
+                    """{"name":"recall_memory","description":"查记忆","inputSchema":{"type":"object"},"scope":"BOTH"}""",
                     """{"name":"save_character_card","description":"存角色卡","inputSchema":{"type":"object"},"scope":"MOBILE"}""",
                     """{"name":"comfy_queue_submit","description":"排队","inputSchema":{"type":"object"},"scope":"MOBILE"}""",
                     // ★ 2026-09-27 起这两件都**有实现**了 → 声明清单里必须出现它们
@@ -131,7 +132,7 @@ class MobileToolsTest {
         val declared = registry.declaredTo(kit).map { it.name }.toSet()
         assertTrue(
             "实现了的要在清单里",
-            declared.containsAll(listOf("web_fetch", "remember", "comfy_queue_submit")),
+            declared.containsAll(listOf("web_fetch", "remember", "recall_memory", "comfy_queue_submit")),
         )
         assertTrue(
             "2026-09-27 补齐的两支也要在清单里（ToolScope 契约 §2 的 MOBILE 七个已经全部有实现）",
@@ -437,6 +438,41 @@ class MobileToolsTest {
         assertFalse(out.ok)
         assertEquals("MEMORY_OFFLINE", out.errorCode)
         assertEquals(0, ctx.memoryWrites)
+    }
+
+    // --- 长期记忆的读侧（S3b，2026-12-08）----------------------------------
+
+    @Test
+    fun `recall_memory 查桌面只读检索端点：带关键词与配对令牌`() = runBlocking {
+        val url = "http://desk/api/ai/memory/search?query=%E7%94%BB%E9%A3%8E&limit=5"
+        val transport = FakeTransport(
+            mutableMapOf(
+                url to HttpReply(
+                    200,
+                    """{"totalEntries":9,"matched":2,"returned":1,"hasMore":true,""" +
+                        """"entries":[{"index":3,"text":"画风"}],""" +
+                        """"content":"长期记忆共 9 条，匹配「画风」的有 2 条"}""",
+                ),
+            ),
+        )
+        val ctx = context(transport, desktopBaseUrl = "http://desk/", authToken = "token-1")
+        val out = RecallMemoryTool().invoke(
+            buildJsonObject {
+                put("query", "画风")
+                put("limit", 5)
+            },
+            ctx,
+        )
+        assertTrue(out.content, out.ok)
+        assertTrue("正文由桌面拼好、手机直接回给模型：${out.content}", out.content.contains("匹配「画风」"))
+    }
+
+    @Test
+    fun `recall_memory 桌面不在线时如实失败，不读本机第二份`() = runBlocking {
+        val ctx = context()
+        val out = RecallMemoryTool().invoke(buildJsonObject { put("query", "画风") }, ctx)
+        assertFalse(out.ok)
+        assertEquals("MEMORY_OFFLINE", out.errorCode)
     }
 
     @Test

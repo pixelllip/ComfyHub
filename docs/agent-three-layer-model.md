@@ -233,14 +233,19 @@ Skills 是文件、角色卡/画风卡/提示词库是 SQLite 表、工具结果
 
 ### S3 Memory：从"最新一截"改成"相关 + 最新"，并补沉淀
 
-- **S3a 检索**：注入时按"当前用户消息 + 会话状态任务"对条目打分
-  （拉丁词 / 汉字二元组 + 等级权重 + 新旧），取相关 top-K + 最新若干 + 全部 `[偏好]`，
-  总额仍受 `PROMPT_CHARS` 约束；省略时如实报数并保留 `recall_memory` 入口。
-- **S3b 手机可达**：新增只读检索端点，手机 `recall_memory` 走桌面；
-  桌面离线时如实报 `MEMORY_OFFLINE`（与 `remember` 同口径）。
-- **S3c 沉淀**：Run 正常收尾时，把"本 Run 的结构化事实"候选写进会话状态
-  （product id / promptId / 角色卡 / 参数），由模型或用户显式晋升为长期记忆；
-  自动写长期记忆只允许 `[推测]` 或带证据的 `[实测]`，且每 Run 有上限。
+- **S3a 检索（已落地）**：系统提示里"最新一截"保持不动（前缀缓存友好）；**只有在
+  提示词放不下（`omitted_entries > 0`）时**，按当前用户消息从被省略的旧条目里挑
+  相关的（拉丁词 ×3 + 中文二元组，阈值 2），拼成一段附在**这一轮的提问之后** ——
+  不放进系统提示，避免把跨 Run 的前缀缓存整段作废；正文里带 `#N`、等级与证据，
+  并告诉模型"还有更多，用 `recall_memory` 查"。
+- **S3b 手机可达（已落地）**：新增只读端点 `GET /api/ai/memory/search`（与桌面
+  `recall_memory` 共用 `memory::search` 的语义与措辞）；手机 harness 新增
+  `RecallMemoryTool`（走该端点，桌面离线如实失败 `MEMORY_OFFLINE`，不读本机第二份）。
+- **S3c 沉淀（已落地，口径收窄）**：成功的一跑如果有工具结果带着
+  `mediaIds` / `capturedPromptId`，收尾时把"最近产出"写进**会话状态**的事实
+  （可复核指针，覆盖同一个键，不增长条数）。**不自动写长期记忆** —— 2026-11-28 的
+  教训（真库 44% 被删改）说明自动写很容易把臆想写成实测；要不要晋升成长期记忆
+  仍由模型 / 用户带着证据决定。
 
 ### S4 验收
 
@@ -278,3 +283,16 @@ Skills 是文件、角色卡/画风卡/提示词库是 SQLite 表、工具结果
     各刷新一次。
   - 用例：`session_state` 10 条单测 + 2 条集成（工具→注入→只读端点、会话不存在报错）+
     1 条 system_prompt 单测 + 1 条 Flutter 用例。
+- **2026-12-08 S3**：长期记忆三件。
+  - S3a：`memory::related` / `related_block` —— 只在提示词放不下时，从被省略的旧条目里
+    按当前提问挑相关的（拉丁词 ×3 + 中文二元组，阈值 2），附在**提问之后**；
+    系统提示保持稳定（前缀缓存）。`PROMPT_VERSION` 不变（规则没动系统提示）。
+  - S3b：`memory::search` 收敛成**一份实现**（桌面 `recall_memory` 工具、手机端点共用）；
+    新增 `GET /api/ai/memory/search`（只读）；手机 harness 新增 `RecallMemoryTool`
+    （`BuiltinTools` + run-kit 手机清单 `mobile_tools.rs`），桌面离线 `MEMORY_OFFLINE`；
+    `PROMPT_VERSION` v91 → v92（手机工具列表变了）。
+  - S3c：`runs::finish` 在成功收尾时把工具结果里的 `mediaIds` / `capturedPromptId`
+    沉淀成会话状态的「最近产出」事实（只覆盖一个键，不写长期记忆）。
+  - 用例：memory 相关度单测 + 1 条集成（相关记忆确实附在提问后）、
+    memory 检索端点 1 条、收尾沉淀 1 条、Kotlin `MobileToolsTest` 2 条；
+    `:harness:testDebugUnitTest` 通过。

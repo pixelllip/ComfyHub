@@ -72,7 +72,8 @@ async fn run_kit_ships_every_rule_the_phone_needs() {
     //   界面上就是破图），规则逐字下发 → bump。
     // v90（2026-12-08）：上下文超出 `context_window` 时系统提示新增「上下文窗口」一段。
     // v91（2026-12-08）：新增「会话状态」一段（手机 kit 里为空）。
-    assert_eq!(body["promptVersion"], "v91");
+    // v92（2026-12-08）：手机工具清单新增 recall_memory。
+    assert_eq!(body["promptVersion"], "v92");
     assert_eq!(body["nsfwEnabled"], false, "夹具里没开 NSFW");
     assert_eq!(body["inlineBudget"]["perImageBytes"], 8388608, "单图 8MB");
     assert_eq!(body["inlineBudget"]["totalBytes"], 20971520, "合计 20MB");
@@ -82,7 +83,7 @@ async fn run_kit_ships_every_rule_the_phone_needs() {
         "kitVersion 形如 <日期>.<当日序号>：{kit}"
     );
 
-    // tools[]：**只有手机可执行的那 9 个**（8 个 BOTH + 手机专属的 `comfy_queue_submit`），每项五个键
+    // tools[]：**只有手机可执行的那 10 个**（9 个 BOTH + 手机专属的 `comfy_queue_submit`），每项五个键
     let tools = body["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(
@@ -93,6 +94,8 @@ async fn run_kit_ships_every_rule_the_phone_needs() {
             "comfy_queue_submit",
             "list_skills",
             "load_skill",
+            // 2026-12-08（S3b）：手机也能按需查桌面长期记忆的旧条目
+            "recall_memory",
             "remember",
             // 手机本地 Run 也能建卡（2026-11-15 补齐）
             "save_character_card",
@@ -1448,4 +1451,67 @@ async fn skill_tools_register_then_delete() {
     assert_eq!(builtin.code, "SKILL_NOT_FOUND");
 
     std::fs::remove_dir_all(state.project_root()).ok();
+}
+
+/// S3b（2026-12-08）：手机 `recall_memory` 的只读检索端点 —— 与桌面工具共用
+/// `memory::search` 的语义与措辞，`content` 可被手机直接回给模型。
+#[tokio::test]
+async fn memory_search_endpoint_is_read_only_and_shares_the_tool_semantics() {
+    let state = state();
+    let dir = memory_dir(&state);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("memory.md"),
+        "- [2026-12-01] [偏好] alpha KREA 的结论\n- [2026-12-02] [推测] beta KREA 的猜测\n- [2026-12-03] [实测] gamma 无关\n",
+    )
+    .unwrap();
+
+    // 关键词：全部命中、新的在前、行号与界面一致（1 起）
+    let (status, body) = get_json(
+        router_for(state.clone()),
+        "/api/ai/memory/search?query=KREA&limit=10",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["totalEntries"], 3);
+    assert_eq!(body["matched"], 2);
+    assert_eq!(body["entries"][0]["index"], 2, "beta 更新，排第一");
+    assert_eq!(body["entries"][1]["index"], 1);
+    assert!(
+        body["content"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("匹配「KREA」"),
+        "正文与桌面工具同一套措辞：{}",
+        body["content"]
+    );
+
+    // 没有关键词：从最新往回翻，offset 生效
+    let (status, body) = get_json(
+        router_for(state.clone()),
+        "/api/ai/memory/search?offset=1&limit=1",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["offset"], 1);
+    assert_eq!(body["entries"][0]["index"], 2);
+    assert_eq!(body["hasMore"], true);
+
+    // 只读：没有 POST / PUT（路由层拿不到就是 405 / 404，不会写文件）
+    let before = std::fs::read_to_string(dir.join("memory.md")).unwrap();
+    let (status, _) = send_json(
+        router_for(state.clone()),
+        "PUT",
+        "/api/ai/memory/search",
+        serde_json::json!({"content": "x"}),
+    )
+    .await;
+    assert!(
+        status == StatusCode::METHOD_NOT_ALLOWED || status == StatusCode::NOT_FOUND,
+        "搜索端点不许写：{status}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("memory.md")).unwrap(),
+        before
+    );
 }

@@ -38,7 +38,7 @@
 
 ---
 
-## 2. MOBILE 可执行的工具（正好这 9 个，唯一真源 = `ToolRegistry` 里的 `scope =`）
+## 2. MOBILE 可执行的工具（正好这 10 个，唯一真源 = `ToolRegistry` 里的 `scope =`）
 
 | 工具 | 为什么手机能做 |
 | --- | --- |
@@ -48,6 +48,7 @@
 | `list_skills` | skill 目录真源在本地磁盘，两端各有一份 |
 | `load_skill` | 同上（正文从本地读） |
 | `remember` | 长期记忆的**真源在桌面** `memory.md`；手机经 `POST /api/ai/memory/entries` 写它，桌面离线时如实失败（`MEMORY_OFFLINE`）。⚠ 2026-11-28 起桌面那条路要求**证据等级**（`kind` / `evidence` / `supersedes`，实测必须带证据）；手机这条走的是"手动添加"语义（`append_user`：不加日期与等级标记），**还没接等级**——手机记下的条目在桌面看来是"无标记的历史条目"，界面里照样能改能删 |
+| `recall_memory` | **读侧**（2026-12-08 补上手机这一端）：真源同样只在桌面；手机走只读检索端点 `GET /api/ai/memory/search`，返回桌面拼好的正文（与桌面工具共用 `memory::search` 的语义与措辞）。桌面不在线如实失败 `MEMORY_OFFLINE`，不读本机第二份 |
 | `ask_user_question` | 走**本端**事件流（`user.question` / `.answered`），不需要桌面在场 |
 | **`comfy_queue_submit`** | **只有手机有**（`scope = MOBILE`）：它只把"提交意图"排进本机 `_outbox`，**不是提交**（R11）。真正提交由桌面在它自己的审批通过后执行 —— 所以它**不进桌面的 `implemented()`**，但**必须在 run-kit 的手机清单里**：`declaredTo = kit ∩ 本地实现`，不在 kit 里的话手机 harness 实现了也**不会被宣称**，模型永远看不到它（2026-09-27 实测踩到过） |
 | **`save_character_card`** | 手机本地 Run 的「从设定图建卡」用它落卡：正文由本地模型写，写入经桌面 `POST /api/ai/character-cards`（卡片真源在桌面）；桌面离线返回 `CARD_OFFLINE`，同名返回 `CARD_EXISTS` 不覆盖。桌面自己的 `save_character_card` 仍是 `DESKTOP` 那个合并版本 |
@@ -71,7 +72,6 @@
 | 文件 | `read_file` `write_file` `list_dir` | 写白名单只认**桌面**的 `<项目根>\comfyui`；手机有自己的沙箱 |
 | Skills 写 | `register_skill` `delete_skill` | 投放口在桌面的 `<storage>\ai\skills` |
 | 找模型 | `find_model` | 要读本机模型目录 + 三站定向查，属于桌面能力 |
-| 记忆读侧 | `recall_memory` | 2026-11-14 新增：系统提示只注入最新一截，更早的条目要在桌面端按需查。手机 harness **还没实现这条**（手机那份 run-kit 里没有它）。⚠ 2026-11-15 修正：手机上的 `remember` **写桌面那份 `memory.md`**（不再写本机第二份），所以它与系统提示、界面是同一份真源；桌面不在线时 `remember` 如实失败（`MEMORY_OFFLINE`），不假装记住 |
 
 > ⚠ **手机发起的 Run 若被路由到桌面执行**（桌面在线时），工具全都可达 ——
 > 那是**策略问题**，不是可达性问题。**2026-09-27 用户拍板，见 §3.1。**

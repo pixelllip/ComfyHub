@@ -91,6 +91,9 @@ class HarnessDatabase private constructor(val session: SqlSession) : AutoCloseab
                 "submitted_by" to "TEXT NOT NULL DEFAULT 'ComfyUI'",
                 "source_kind" to "TEXT NOT NULL DEFAULT 'ComfyUI'",
                 "recipe_id" to "INTEGER NULL",
+                // 桌面 schema v16 加的 NSFW 标记（2026-12-08 对齐）：同步整行覆盖，
+                // 少了这一列会让整批镜像行被拒绝（不报错，只是永远同步不下来）。
+                "nsfw" to "INTEGER NOT NULL DEFAULT 0",
             ),
         )
 

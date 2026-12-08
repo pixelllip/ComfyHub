@@ -427,6 +427,9 @@ pub fn router(state: AppState) -> Router {
             "/api/ai/memory/entries",
             axum::routing::post(add_memory_entry),
         )
+        // 只读检索（S3b，2026-12-08）：手机上的 `recall_memory` 走这条 ——
+        // 记忆真源在桌面，手机不持有第二份。语义与桌面工具**共用** `memory::search`。
+        .route("/api/ai/memory/search", get(ai_memory_search))
         // 单条 / 批量删除用 POST 而不是带 body 的 DELETE：Ktor 对 DELETE 带请求体的处理
         // 在各客户端上并不一致（Kotlin 侧即如此注释）—— 形状照抄，不要"一并改成 `DELETE`"。
         .route(
@@ -2035,6 +2038,36 @@ struct MemoryEntryRequest {
 struct MemoryDeleteRequest {
     #[serde(default)]
     indices: Vec<i64>,
+}
+
+/// `GET /api/ai/memory/search` 的查询参数（都可选）。
+#[derive(Debug, Deserialize, Default)]
+struct MemorySearchQuery {
+    /// 关键词（多个词用空格分开，要求全部命中）。
+    query: Option<String>,
+    /// 从最新往回跳过多少条（只在没给 query 时用）。
+    offset: Option<i64>,
+    /// 这次最多回几条（1~30）。
+    limit: Option<i64>,
+}
+
+/// `GET /api/ai/memory/search` —— **只读检索**长期记忆（手机 `recall_memory` 的数据源）。
+///
+/// 返回结构化负载（与桌面工具 `recall_memory` 的 `payload` 同形）+ 一份 `content`
+/// 正文（同一套措辞，手机工具直接回给模型，不在 Kotlin 里再拼一遍）。
+async fn ai_memory_search(
+    State(state): State<AppState>,
+    Query(params): Query<MemorySearchQuery>,
+) -> Json<serde_json::Value> {
+    let result = crate::ai::memory::search(
+        &memory_dir(&state),
+        params.query.as_deref(),
+        params.offset.unwrap_or(0),
+        params.limit.unwrap_or(10),
+    );
+    let mut body = result.payload();
+    body["content"] = serde_json::Value::String(result.render());
+    Json(body)
 }
 
 /// `GET /api/ai/memory` —— 整篇（一行一条）+ 条数上限 + 文件路径。

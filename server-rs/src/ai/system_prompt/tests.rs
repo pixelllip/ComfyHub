@@ -192,7 +192,7 @@ fn 对用户称呼库里的东西用名字不用入库编号() {
 #[test]
 fn 工具清单按名字拼一行且描述截断到三百字() {
     let text = render_with(&policy("{}"), false, "");
-    assert!(text.contains("- 可调用的工具（参数结构见接口定义）：ask_user_question、civitai_search、comfy_queue_submit、list_skills、load_skill、remember、save_character_card、web_fetch、web_search\n"));
+    assert!(text.contains("- 可调用的工具（参数结构见接口定义）：ask_user_question、civitai_search、comfy_queue_submit、list_skills、load_skill、recall_memory、remember、save_character_card、web_fetch、web_search\n"));
     // 每个工具的标记都对
     assert!(text.contains("  · remember（会写数据）："));
     assert!(text.contains("  · list_skills（只读）："));
@@ -279,7 +279,10 @@ fn recall_memory_tool() -> ToolView<'static> {
 }
 
 /// 提示词里的记忆只是**最新一截**：省略过就必须告诉模型去哪查 ——
-/// 而且只在**这一端真的下发**了 `recall_memory` 时说（手机那份 kit 里没有它）。
+/// 而且只在**这一端真的下发**了 `recall_memory` 时说。
+///
+/// 2026-12-08 起手机 kit 也有这件（S3b：只读查桌面记忆），所以"没有这个工具"的
+/// 负例改成空清单，而不是拿手机清单当反例。
 #[test]
 fn 记忆被省略时告诉模型去查_且只在有那个工具时说() {
     let memory = memory::PromptMemory {
@@ -300,13 +303,30 @@ fn 记忆被省略时告诉模型去查_且只在有那个工具时说() {
     );
     assert!(desktop.contains("没看到不等于没有"));
 
-    // 手机那份 kit 里没有这个工具：不许让它去调一个不存在的工具
+    // 手机 kit 现在也有 recall_memory（S3b）：同样要告诉模型去哪查。
     let phone = render_memory_on(TODAY, &policy("{}"), false, &memory);
-    assert!(!phone.contains("recall_memory"));
+    assert!(phone.contains("recall_memory"), "手机也要能查更早的记忆");
 
-    // 没有省略时这半句根本不出现（正常提示词逐字节不变）
+    // 真的没有这个工具的那一端：不许让它去调一个不存在的工具
+    let without = render(
+        "Command Code Goat",
+        "openai-completions",
+        "demo-model",
+        TODAY,
+        &[],
+        &[],
+        &policy("{}"),
+        &memory,
+        "",
+        false,
+        true,
+        false,
+    );
+    assert!(!without.contains("recall_memory"));
+
+    // 没有省略时这半句根本不出现（`recall_memory` 本身在工具清单里，别拿工具名当判据）
     let full = render_with(&policy("{}"), false, "- 甲\n- 乙\n");
-    assert!(!full.contains("recall_memory"));
+    assert!(!full.contains("更早的 12 条用"));
 }
 
 trait NsfwNote {

@@ -249,6 +249,7 @@ object MobileSchema {
           submitted_by TEXT   NOT NULL DEFAULT 'ComfyUI',
           source_kind TEXT    NOT NULL DEFAULT 'ComfyUI',
           recipe_id   INTEGER NULL,
+          nsfw        INTEGER NOT NULL DEFAULT 0,
           prompt_id   INTEGER NULL REFERENCES prompts(id) ON DELETE SET NULL,
           status      TEXT    NOT NULL DEFAULT 'success',
           media_count INTEGER NOT NULL DEFAULT 0,

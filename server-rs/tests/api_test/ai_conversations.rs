@@ -1366,3 +1366,98 @@ async fn run_events_stream_replays_and_resumes() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["detail"], "Run 不存在: nope");
 }
+
+/// S3c（2026-12-08）：成功的一跑如果真产出了东西，收尾时把**可复核指针**沉淀进
+/// 会话状态（`最近产出`），下一轮模型能看见；失败 / 取消不沉淀。
+#[tokio::test]
+async fn finishing_a_run_sediments_artifact_pointers_into_the_session_state() {
+    use comfyhub_server_rs::ai::{runs, session_state};
+
+    let state = state();
+    seed_provider_and_model(&state);
+    let run = runs::create(
+        &state,
+        runs::NewRun {
+            conversation_id: "conv-0".into(),
+            provider_id: "goat".into(),
+            model_id: "m1".into(),
+            provider_snapshot: serde_json::json!({}),
+            model_snapshot: serde_json::json!({}),
+            prompt_version: "v13".into(),
+            user_message_id: None,
+            assistant_message_id: "assistant-sediment".into(),
+            retry_of_run_id: None,
+            reasoning_effort: None,
+            skill_snapshot: None,
+        },
+    )
+    .unwrap();
+    runs::record_tool_call(
+        &state,
+        &runs::ToolCallRecord {
+            id: "tc-1".into(),
+            run_id: run.id.clone(),
+            call_id: "call_1".into(),
+            name: "comfy_submit".into(),
+            arguments_json: "{}".into(),
+            approval: "not_required".into(),
+            status: "ok".into(),
+            result_json: Some(serde_json::json!({
+                "mediaIds": [7, 8],
+                "capturedPromptId": 42
+            })),
+            content: Some("提交完成".into()),
+            error: None,
+            elapsed_ms: 12,
+        },
+    )
+    .unwrap();
+    runs::finish(&state, &run.id, "completed", None, None, None).unwrap();
+
+    let dir = session_state::dir(&state.media_dir().parent().unwrap().join("ai"));
+    let (snapshot, warning) = session_state::read(&dir, "conv-0");
+    assert!(warning.is_none(), "{warning:?}");
+    let fact = snapshot
+        .facts
+        .iter()
+        .find(|fact| fact.key == "最近产出")
+        .expect("成功产出要沉淀成可复核指针");
+    assert_eq!(fact.value, "#7，promptId 42", "只记第一条产物指针");
+
+    // 失败 / 取消不沉淀（避免把"没跑成"写进状态）
+    let failed = runs::create(
+        &state,
+        runs::NewRun {
+            conversation_id: "conv-0".into(),
+            provider_id: "goat".into(),
+            model_id: "m1".into(),
+            provider_snapshot: serde_json::json!({}),
+            model_snapshot: serde_json::json!({}),
+            prompt_version: "v13".into(),
+            user_message_id: None,
+            assistant_message_id: "assistant-sediment-2".into(),
+            retry_of_run_id: None,
+            reasoning_effort: None,
+            skill_snapshot: None,
+        },
+    )
+    .unwrap();
+    runs::finish(
+        &state,
+        &failed.id,
+        "failed",
+        Some("UPSTREAM"),
+        Some("挂了"),
+        None,
+    )
+    .unwrap();
+    let (snapshot, _) = session_state::read(&dir, "conv-0");
+    assert_eq!(
+        snapshot
+            .facts
+            .iter()
+            .filter(|f| f.key == "最近产出")
+            .count(),
+        1
+    );
+}

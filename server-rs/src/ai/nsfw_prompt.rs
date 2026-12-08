@@ -296,7 +296,9 @@ pub const VERSION: &str = "nsfw-v3";
 ///   「上下文窗口」一段（如实报"只带了最近 N 条 / 更早的 M 条没发送"）。规则变了 → bump。
 /// - **Rust v91**（2026-12-08）：新增「会话状态」一段（当前任务 / 计划 / 事实 / 未决问题，
 ///   由 `session_state` 工具维护，跨轮次保留）。规则变了 → bump。
-pub const PROMPT_VERSION: &str = "v91";
+/// - **Rust v92**（2026-12-08）：手机工具清单新增 `recall_memory`（只读查桌面长期记忆），
+///   系统提示的工具列表跟着变 → bump。
+pub const PROMPT_VERSION: &str = "v92";
 
 /// 第一问时按轮追加的起标题指令（`SystemPrompt.TITLE_INSTRUCTION`）。
 pub const TITLE_INSTRUCTION: &str = r#"【本次附加任务：为这个对话起标题】
