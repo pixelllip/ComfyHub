@@ -99,7 +99,10 @@ pub(crate) fn category_of(name: &str) -> &'static str {
     match name {
         "ask_user_question" | "ask_follow_up" => "ask",
         "list_skills" | "load_skill" | "register_skill" | "delete_skill" => "skill",
-        "remember" | "recall_memory" => "memory",
+        // 会话状态（S2）：写的是应用自己的会话文件，与长期记忆同组 ——
+        // ⚠ 绝不能落到下面的 `_ => "comfy"`：那会让它每次写入都吃"不许把 ComfyUI
+        //   当轮询器"的那 9 次额度，表现是"说了两句话，出图提交就被预算拦住"。
+        "remember" | "recall_memory" | "session_state" => "memory",
         // 联网（Kotlin `ToolCategory.WEB`）：**`danbooru_lookup` 与 `find_model` 也在这里**
         // —— 两者的 Kotlin `ToolRegistry` 条目写的都是 `ToolCategory.WEB`，于是也吃
         // `MAX_WEB_QUERIES_PER_RUN` 那份预算、界面上也归在"联网"组里。

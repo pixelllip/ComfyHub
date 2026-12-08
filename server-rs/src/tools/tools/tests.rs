@@ -385,6 +385,10 @@ fn mutating_flags_come_from_the_generated_catalog() {
     assert!(is_implemented("web_search"));
     assert!(is_implemented("civitai_search"));
     assert!(is_implemented("remember"));
+    // 会话状态（S2）：写的是应用自己的会话文件，出厂 allow（与长记忆同档）。
+    assert!(is_implemented("session_state"));
+    assert_eq!(default_access("session_state"), "ALLOW");
+    assert!(is_mutating("session_state"));
 }
 
 /// 桌面文件工具五件（P4 第 40 步）：出厂档 / 写标记必须与 Kotlin 逐条一致

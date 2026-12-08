@@ -331,6 +331,21 @@ class AiApiClient {
     Map<String, dynamic>.from(await _send('DELETE', '/api/ai/memory') as Map),
   );
 
+  // --- 会话状态（S2） ----------------------------------------------------
+  //
+  // **只读**：写入只走模型的 `session_state` 工具（两条写路径一定会打架）。
+  // 后端把"这条会话不存在"回成 400 CONFIG_ERROR —— 界面照常把它显示成错误，
+  // 不能悄悄当成"还没有状态"。
+  Future<AiSessionState> sessionState(String conversationId) async =>
+      AiSessionState.fromJson(
+        Map<String, dynamic>.from(
+          await _get(
+                '/api/ai/conversations/${Uri.encodeComponent(conversationId)}/state',
+              )
+              as Map,
+        ),
+      );
+
   // --- 卡片库：角色卡 / 画风卡（2026-10-21）------------------------------
   //
   // 两种卡**同等地位**、字段同形：名称 / 一版自然语言正面提示词 /

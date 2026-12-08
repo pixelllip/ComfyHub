@@ -519,6 +519,16 @@ pub const DESKTOP_TOOLS: &[DesktopToolSpec] = &[
         mutating: false,
     },
     DesktopToolSpec {
+        name: "session_state",
+        description: r#"读写**这个会话的状态**：跨轮次保留的当前任务、计划、已确认的事实、未决问题。它不是长期记忆 —— 只在一个会话里成立的过程用这里，跨对话仍然成立的偏好 / 结论用 `remember`。
+`action="read"` 读当前状态；`action="update"` 只改你给的那几个字段，没给的保持原样（`plan` 与 `openQuestions` 是**整段替换**，`facts` 按 key 合并，删除旧事实用 `removeFacts`）。
+什么时候写：开工前把当前任务与计划写下来；每完成一步就把那一步的 `status` 改成 done；用户确认了会跨轮次用到的事实（选定底模 / 尺寸 / 画风约束）记进 facts；被卡住或等用户拍板的事记进 openQuestions。状态在**下一次回复**会被注入系统提示，所以写完不必再解释一遍。"#,
+        input_schema: r#"{"type":"object","properties":{"action":{"type":"string","enum":["read","update"],"description":"read = 读当前状态；update = 合并写入"},"task":{"type":"string","description":"可选（update）：当前任务一句话，≤300 字；空串 = 清空"},"plan":{"type":"array","items":{"type":"object","properties":{"step":{"type":"string","description":"这一步做什么"},"status":{"type":"string","enum":["pending","doing","done","blocked"],"description":"pending 待办 / doing 进行中 / done 已完成 / blocked 被卡住"}},"required":["step","status"],"additionalProperties":false},"description":"可选（update）：整段替换的计划，按执行顺序，最多 20 步"},"facts":{"type":"object","additionalProperties":{"type":"string"},"description":"可选（update）：键 → 值，按 key 合并；值写结论，≤500 字"},"removeFacts":{"type":"array","items":{"type":"string"},"description":"可选（update）：要删掉的事实 key"},"openQuestions":{"type":"array","items":{"type":"string"},"description":"可选（update）：整段替换的未决问题，最多 10 条"}},"required":["action"],"additionalProperties":false}"#,
+        scope: "DESKTOP",
+        access: "ALLOW",
+        mutating: true,
+    },
+    DesktopToolSpec {
         name: "update_prompt",
         description: r#"修改一条**已解锁**的常规预设。只传要改的字段，没传的保持原样（不会清空参数 / 标签 / 收藏）。
 ⚠ 用户的预设默认是**锁定只读**的：先 `search_prompts(id=…)` 看 `AI 编辑` 一栏。锁定时本工具会返回 `PRESET_LOCKED`，**不要绕路**（不要用 write_file 改库、也不要假装改好了）—— 请用户在「预设库 → 这条预设 → 允许 AI 编辑」解锁后再试；或者用 `save_prompt` 另存一条新预设。解锁之后才允许改。"#,

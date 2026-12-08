@@ -339,6 +339,18 @@ class _ContextPanelState extends State<_ContextPanel> {
             ),
           ),
         ),
+        // 会话状态（S2）：AI 跨轮次保留的当前任务 / 计划，只读。
+        // 手机上不画：状态文件在桌面，这条端点也只服务桌面会话。
+        if (!store.isLocal)
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
+            sliver: SliverToBoxAdapter(
+              child: _PanelCard(
+                key: const Key('ai-panel-card-session-state'),
+                children: [_SessionStatePanel(store: store)],
+              ),
+            ),
+          ),
         // 长期记忆（M6）：每次对话都会带上；AI 也能用 remember 追加一条
         SliverPadding(
           padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
@@ -692,6 +704,91 @@ class _SkillDropIn extends StatelessWidget {
             ),
           ],
         ),
+      ],
+    );
+  }
+}
+
+/// 右侧栏的「会话状态」：当前任务 + 计划进度（只读）。
+///
+/// 写入口只有模型的 `session_state` 工具 —— 界面不提供编辑，否则界面与模型
+/// 会各写一份、互相覆盖。手机上整张卡不出现（状态文件在桌面）。
+class _SessionStatePanel extends StatelessWidget {
+  final AiWorkspaceStore store;
+
+  const _SessionStatePanel({required this.store});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final state = store.sessionState;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Text('会话状态', style: theme.textTheme.labelLarge),
+            const SizedBox(width: 4),
+            Text(
+              state.isEmpty ? '空' : '计划 ${state.doneSteps}/${state.plan.length}',
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: theme.colorScheme.outline,
+              ),
+            ),
+            const Spacer(),
+            if (store.sessionStateBusy)
+              const SizedBox(
+                width: 12,
+                height: 12,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            else
+              IconButton(
+                tooltip: '刷新会话状态',
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                padding: EdgeInsets.zero,
+                onPressed: () => store.loadSessionState(),
+                icon: const Icon(Icons.refresh, size: 16),
+              ),
+          ],
+        ),
+        if (store.sessionStateError != null)
+          Text(
+            '会话状态不可用，${store.sessionStateError}',
+            style: theme.textTheme.bodySmall,
+          )
+        else if (state.isEmpty)
+          Text(
+            '还没开始记录。AI 开工后会把当前任务与计划写在这里，跨轮次保留。',
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: theme.colorScheme.outline,
+            ),
+          )
+        else ...[
+          if (state.task.trim().isNotEmpty)
+            Text(state.task.trim(), style: theme.textTheme.bodyMedium),
+          if (state.plan.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            for (final step in state.plan.take(6))
+              Padding(
+                padding: const EdgeInsets.only(bottom: 2),
+                child: Text(
+                  '· ${step.step}（${step.statusLabel}）',
+                  style: theme.textTheme.labelSmall,
+                ),
+              ),
+          ],
+          if (state.openQuestions.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              '还有 ${state.openQuestions.length} 个问题等你决定',
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: theme.colorScheme.outline,
+              ),
+            ),
+          ],
+        ],
       ],
     );
   }

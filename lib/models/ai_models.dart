@@ -3519,3 +3519,78 @@ class AiPendingAsk {
         const [],
   );
 }
+
+// ---------------------------------------------------------------------------
+//  会话状态（S2）：跨轮次保留的当前任务 / 计划 / 事实 / 未决问题
+// ---------------------------------------------------------------------------
+
+/// 计划里的一步（状态取 `pending` / `doing` / `done` / `blocked`）。
+class AiSessionPlanStep {
+  final String step;
+  final String status;
+
+  const AiSessionPlanStep({required this.step, this.status = 'pending'});
+
+  factory AiSessionPlanStep.fromJson(Map<String, dynamic> json) =>
+      AiSessionPlanStep(
+        step: (json['step'] ?? '').toString(),
+        status: (json['status'] ?? 'pending').toString(),
+      );
+
+  /// 界面上那一行状态字（与后端 `session_state::status_marker` 同一套口径）。
+  String get statusLabel => switch (status) {
+    'done' => '已完成',
+    'doing' => '进行中',
+    'blocked' => '被卡住',
+    _ => '待办',
+  };
+}
+
+/// 会话状态（只读；写只走模型的 `session_state` 工具）。
+class AiSessionState {
+  final String task;
+  final List<AiSessionPlanStep> plan;
+  final Map<String, String> facts;
+  final List<String> openQuestions;
+  final String updatedAt;
+  final int doneSteps;
+
+  const AiSessionState({
+    this.task = '',
+    this.plan = const [],
+    this.facts = const {},
+    this.openQuestions = const [],
+    this.updatedAt = '',
+    this.doneSteps = 0,
+  });
+
+  factory AiSessionState.fromJson(Map<String, dynamic> json) => AiSessionState(
+    task: (json['task'] ?? '').toString(),
+    plan:
+        (json['plan'] as List?)
+            ?.whereType<Map>()
+            .map((e) => AiSessionPlanStep.fromJson(Map<String, dynamic>.from(e)))
+            .toList() ??
+        const [],
+    facts: {
+      for (final fact in (json['facts'] as List? ?? const []))
+        if (fact is Map)
+          (fact['key'] ?? '').toString(): (fact['value'] ?? '').toString(),
+    },
+    openQuestions:
+        (json['openQuestions'] as List?)
+            ?.map((e) => e.toString())
+            .where((e) => e.trim().isNotEmpty)
+            .toList() ??
+        const [],
+    updatedAt: (json['updatedAt'] ?? '').toString(),
+    doneSteps: (json['doneSteps'] as num?)?.toInt() ?? 0,
+  );
+
+  /// 一条都没有：界面上说"还没开始记录"，而不是画一个空壳。
+  bool get isEmpty =>
+      task.trim().isEmpty &&
+      plan.isEmpty &&
+      facts.isEmpty &&
+      openQuestions.isEmpty;
+}

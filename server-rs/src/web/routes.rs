@@ -325,6 +325,12 @@ pub fn router(state: AppState) -> Router {
             "/api/ai/conversations/{id}/messages",
             get(ai_conversation_messages).post(append_message),
         )
+        // 会话状态（S2，2026-12-08）：**只读**给界面。写只走 `session_state` 工具，
+        // 避免界面与模型各写一份、互相覆盖。
+        .route(
+            "/api/ai/conversations/{id}/state",
+            get(ai_conversation_state),
+        )
         // 打开会话时 ToS 只给最后几条的完整正文（见 `conversations::BODY_TAIL_MESSAGES`）：
         // 更早的旧回复由这条按需取回。
         .route(
@@ -1051,6 +1057,33 @@ async fn ai_conversation_messages(
     Ok(Json(crate::ai::conversations::list_messages_for_ui(
         &state, &id,
     )?))
+}
+
+/// `GET /api/ai/conversations/{id}/state` —— 会话状态（**只读**，界面右侧栏用）。
+///
+/// 先确认会话存在（与消息端点同口径）：对着一个不存在的会话回"空状态"会让界面
+/// 把"这条会话没了"读成"它还没开始"，那是两句话。
+///
+/// 写入口只有模型的 `session_state` 工具 —— 这里**没有 PUT**：两条写路径一定会打架，
+/// 而模型是唯一知道"计划做到哪一步"的那一方。
+async fn ai_conversation_state(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    crate::ai::conversations::get(&state, &id)?;
+    let dir = crate::ai::session_state::dir(&memory_dir(&state));
+    let (snapshot, warning) = crate::ai::session_state::read(&dir, &id);
+    if let Some(warning) = warning {
+        eprintln!("[ai] {warning}");
+    }
+    Ok(Json(json!({
+        "task": snapshot.task,
+        "plan": snapshot.plan,
+        "facts": snapshot.facts,
+        "openQuestions": snapshot.open_questions,
+        "updatedAt": snapshot.updated_at,
+        "doneSteps": snapshot.done_steps(),
+    })))
 }
 
 /// `GET /api/ai/messages/{id}/body-parts` —— 一条消息的**完整**有序块。

@@ -105,6 +105,8 @@ fn 只列真搬过来了的那些() {
             "search_character_cards",
             "search_prompts",
             "search_style_cards",
+            // 会话状态（S2，2026-12-08）：跨轮次保留的任务 / 计划 / 事实 / 未决问题
+            "session_state",
             "update_prompt",
             // 看某张卡的示例图（2026-11-13）：只读；把缩图交给执行器的 reference_attach
             "view_card_examples",

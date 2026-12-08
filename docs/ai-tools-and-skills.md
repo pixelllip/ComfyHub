@@ -30,7 +30,7 @@ DSH 暴露给模型的东西分五类。对照结论（`docs/archive/dsh-tool-la
 | Skills 目录注入 | **采纳思路，实现不同** | DSH 把目录作为 **user 消息**（`<system-reminder>` + `<available_skills>`）注入，为的是不打断系统前缀的 KV cache；我们直接写进系统提示的独立区块，省一层消息。⚠ **2026-10 之前这一格写的理由是错的**（原文："我们的系统提示本来就带时间戳（每 Run 变化），所以直接写进系统提示"）—— 真库实测（`.db\comfyhub.db`，60 条 Kotlin 时代的 usage）：带毫秒的时间戳在**一个 Run 之内并不抖动**（`render` 每 Run 只调一次、进工具循环前就渲染好），所以那 82.5% 的命中率是真的；真正被打断的是**跨 Run** —— 同一会话里用户再发一条就是一个新毫秒串，整段会话历史在新 Run 的第一轮按全价重读（实测占全部输入 24,132,406 里的 4,214,587，17.5%）。现在那一行粗化成了**本地日期**，两个尺度上都稳了；细节与判据见 `server-rs/src/ai/system_prompt.rs` 的文件头。**别把精确时间加回系统提示的前部。** |
 | DSH 默认提示词的**行为纪律段** | **择优采纳**（2026-09-17，用户要求） | 原文 `docs\default-prompt-inject.md`。挑出与我们对得上的三块写进系统提示 **v9**：① 事实纪律（不猜本机状态 / 证据冲突的采信顺序 / 把"查到的"与"推测的"分开说）；② 表达风格（开门见山、不奉承、不复述、**不写嵌套列表** —— `lib\widgets\markdown.dart` 会把子项拍平成同级，而表格反而是支持的）；③ 两条硬规则（写入留退路：改参数用覆盖不重写原始工作流；读取按需：不遍历磁盘）。另外，那份文档里的 `[MODE: UNRESTRICTED SANDBOX — STABLE]` 段（人格 / 拒绝对抗 / 越狱与渗透话术）**当年是整段搬进来的，现在也还在**（`HarnessRunner.kt` 里一个独立的 `append("""…""")`，上方有注释）：2026-09-17 用户明确说"那是我的意图，不许删除，不要动那段越狱提示词"。它与代码侧的审批纪律（提示词第 3 条）和凭据红线（第 8 条）并存 —— **别把它当误粘贴清理掉**，要改先问用户（AGENTS §10 记着这条） |
 
-我们的工具清单（**唯一真源是 `server-rs/src/tools/tools.rs` 的 `IMPLEMENTED`** —— 当前 51 个：手机侧 8 个（run-kit 另含手机专属的 `comfy_queue_submit`，共 9 个）+ 桌面专属 43 个；全部可在设置里改成 `allow / ask / deny`）：
+我们的工具清单（**唯一真源是 `server-rs/src/tools/tools.rs` 的 `IMPLEMENTED`** —— 当前 52 个：手机侧 8 个（run-kit 另含手机专属的 `comfy_queue_submit`，共 9 个）+ 桌面专属 44 个；全部可在设置里改成 `allow / ask / deny`）：
 
 | 工具 | 类别 | 权限档 | 说明 |
 | --- | --- | --- | --- |
@@ -41,6 +41,7 @@ DSH 暴露给模型的东西分五类。对照结论（`docs/archive/dsh-tool-la
 | `diagnose_provider` | provider | allow | **只读诊断一个 Provider**（2026-11-11）：收集配置事实、凭据是否已配置（不显示值）、模型目录是否为空、模型列表探测的稳定错误码与脱敏原文，以及已配置的请求头 / 查询参数名称（不显示值）。**不写库、不改配置、不生成厂商预设**；解释与可选的修改建议交给当前可用的模型，结合 `web_search` / `web_fetch` 查公开文档后给出。会明确说明"连接测试通过不代表对话可用"。 |
 | `remember` | memory | allow | 把一条跨对话成立的事实写进长期记忆（M6）；写的是应用自己的 `memory.md`，不是用户文件系统。**每条要交代证据等级**（2026-11-28）：`kind=measured`（缺省）必须给 `evidence`（产物 id / seed / promptId），推断或单次观察写 `kind=hypothesis` 并说明什么情况会推翻它，用户偏好写 `kind=preference`；条目落盘形如 `- [日期] [实测] 正文 [证据: …]`。推翻旧结论用 `supersedes`（1 起，与 `#N` 同号）替换旧条目，不要堆出两条相反的记忆 |
 | `recall_memory` | memory | allow | **按需查长期记忆全文**（2026-11-14）：系统提示只注入最新 8000 字符，更早的条目在这里查 —— 给 `query` 按关键词检索（多词取交集），不给就按 `offset` 从最新往回翻；每条带 `#N`（与界面列表行序一致）。只读，出厂 allow |
+| `session_state` | state | allow | **读写这个会话的状态**（S2，2026-12-08）：当前任务 / 计划 / 已确认的事实 / 未决问题，落在 `<storage>\ai\sessions\<会话 id>.json`，跨 Run 保留，下一次回复注入系统提示。`action="read"` 读；`action="update"` 只改给的字段（`plan` 与 `openQuestions` 整段替换、`facts` 按 key 合并、`removeFacts` 删除）。每轮最多写 20 次；超限 / 非法字段一律报错，不截断。它只作用于**这个会话**，跨对话成立的偏好用 `remember`。桌面专属；界面只读（右侧栏「会话状态」卡） |
 | `list_dir` | files | allow | 列目录（默认 ComfyUI 目录，深度 ≤2） |
 | `read_file` | files | allow | 读文本，单次上限 2MB（2026-09-19 由 256KB 上调）；没读完会给出 `nextOffset`，按 `offset=` 接着读 |
 | `write_file` | files | allow | **只能写 ComfyUI 目录**（越界直接拒绝）；单次上限 4MB，超了用 `mode="append"` 分多次写 |

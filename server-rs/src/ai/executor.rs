@@ -383,6 +383,16 @@ async fn run_once(
         &crate::ai::skills::disabled_of(state),
     );
     let memory = crate::ai::memory::prompt(&storage.join("ai"));
+    // 会话状态（S2）：这个 Run 开始时读一次，整 Run 复用（与记忆同一口径）。
+    // `session_state` 工具写完之后**下一次回复**才会注入 —— 工具描述里写明了这一点。
+    let (state_snapshot, state_warning) = crate::ai::session_state::read(
+        &crate::ai::session_state::dir(&storage.join("ai")),
+        &conversation_id,
+    );
+    if let Some(warning) = state_warning {
+        eprintln!("[ai] {warning}");
+    }
+    let state_block = crate::ai::session_state::prompt(&state_snapshot);
 
     // 工具清单：**只下发这一批真的实现了的**（`declaredTo = 清单 ∩ 本地实现`），
     // 并且按权限策略把 `deny` 的剔掉 —— 系统提示里那段"可调用的工具"读的是**同一个**清单。
@@ -433,6 +443,7 @@ async fn run_once(
             &skills,
             &policy,
             &memory,
+            &state_block,
             has_inlined,
             // 与附件计划**分开**：模型能不能收图，与这一轮有没有图是两件事。
             model.input_modalities.iter().any(|m| m == "image"),

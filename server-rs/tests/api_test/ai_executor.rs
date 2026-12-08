@@ -678,8 +678,11 @@ async fn approval_gate_opens_before_the_user_can_click() {
     // 用 `remember`（只写本机那份长期记忆文件、**不出网**）：它出厂是 ALLOW，
     // 这里用**逐工具覆盖**把它变成 ASK。这样这一条测的纯粹是闸门 ——
     // 用 `civitai_search` 那种要出网的工具会让用例因为网络抖动而红。
-    let (base_url, gateway) =
-        fake_tool_gateway("remember", r#"{"content":"用户偏好 4:3 画幅","kind":"preference"}"#).await;
+    let (base_url, gateway) = fake_tool_gateway(
+        "remember",
+        r#"{"content":"用户偏好 4:3 画幅","kind":"preference"}"#,
+    )
+    .await;
     let state = state();
     seed_provider_and_model(&state);
     point_at_gateway(&state, &base_url);
@@ -805,8 +808,11 @@ async fn approval_gate_opens_before_the_user_can_click() {
 /// （一行，不重复）、Run 照样收口，而且模型收到的是"未执行"的如实说明（**不许假装跑过**）。
 #[tokio::test]
 async fn a_denied_call_is_recorded_and_never_runs() {
-    let (base_url, gateway) =
-        fake_tool_gateway("remember", r#"{"content":"用户偏好 4:3 画幅","kind":"preference"}"#).await;
+    let (base_url, gateway) = fake_tool_gateway(
+        "remember",
+        r#"{"content":"用户偏好 4:3 画幅","kind":"preference"}"#,
+    )
+    .await;
     let state = state();
     seed_provider_and_model(&state);
     point_at_gateway(&state, &base_url);
@@ -935,7 +941,8 @@ async fn tool_round_limit_wraps_up_instead_of_failing_the_run() {
     assert!(text.contains("工具轮数上限 1"), "要如实说明：{text}");
     assert!(text.contains("这次要调用的工具没有执行"), "{text}");
     // 那句话要**同时**落进有序块（前端在 parts 非空时只渲染 parts）
-    let messages = comfyhub_server_rs::ai::conversations::list_messages_for_ui(&state, "conv-0").unwrap();
+    let messages =
+        comfyhub_server_rs::ai::conversations::list_messages_for_ui(&state, "conv-0").unwrap();
     let parts = &messages
         .iter()
         .find(|m| m.id == assistant_id)
@@ -1198,7 +1205,8 @@ async fn ask_user_question_waits_then_continues_the_same_run() {
     assert_eq!(stored["total"], 2);
 
     // ④ 答案喂回了模型（正文是 Kotlin 那两句的逐字形状），而且落进了有序块
-    let messages = comfyhub_server_rs::ai::conversations::list_messages_for_ui(&state, "conv-0").unwrap();
+    let messages =
+        comfyhub_server_rs::ai::conversations::list_messages_for_ui(&state, "conv-0").unwrap();
     let assistant = messages.iter().find(|m| m.id == assistant_id).unwrap();
     assert_eq!(assistant.text, "收口了");
     let result_part = assistant
@@ -1290,7 +1298,8 @@ async fn ask_follow_up_ends_the_run_and_keeps_questions_pending() {
     assert_eq!(run["status"], "completed", "{run}");
 
     // 脚本第 2 轮会回"收口了"：结尾提问若没有结束这一轮，这段话就会被写进正文。
-    let messages = comfyhub_server_rs::ai::conversations::list_messages_for_ui(&state, "conv-0").unwrap();
+    let messages =
+        comfyhub_server_rs::ai::conversations::list_messages_for_ui(&state, "conv-0").unwrap();
     let assistant = messages.iter().find(|m| m.id == assistant_id).unwrap();
     assert!(
         !assistant.text.contains("收口了"),
@@ -1368,7 +1377,8 @@ async fn skipped_questions_are_reported_as_unanswered() {
     let run = wait_for_run(&state, &run_id).await;
     assert_eq!(run["status"], "completed", "{run}");
 
-    let messages = comfyhub_server_rs::ai::conversations::list_messages_for_ui(&state, "conv-0").unwrap();
+    let messages =
+        comfyhub_server_rs::ai::conversations::list_messages_for_ui(&state, "conv-0").unwrap();
     let assistant = messages.iter().find(|m| m.id == assistant_id).unwrap();
     let text = assistant
         .parts
@@ -2402,6 +2412,115 @@ async fn executor_sends_full_history_including_old_tool_results() {
     gateway.abort();
 }
 
+/// S2（2026-12-08）：会话状态能跨 Run 读回，并且下一次 Run 的系统提示里能看到它。
+#[tokio::test]
+async fn session_state_round_trips_and_is_injected_into_the_next_prompt() {
+    use comfyhub_server_rs::tools::policy::ToolPolicy;
+    use comfyhub_server_rs::tools::tools::{execute, ToolSession};
+
+    let (base_url, gateway, seen) = fake_gateway_recording().await;
+    let state = state();
+    seed_provider_and_model(&state);
+    point_at_gateway(&state, &base_url);
+    let policy = ToolPolicy::load(&state).unwrap();
+    let mut session = ToolSession::default();
+
+    let update = execute(
+        &state,
+        &policy,
+        "run-0",
+        "conv-0",
+        "session_state",
+        &serde_json::json!({
+            "action": "update",
+            "task": "把发色调成冷银",
+            "plan": [
+                {"step": "确认角色卡", "status": "done"},
+                {"step": "出图", "status": "doing"}
+            ],
+            "facts": {"底模": "krea2"},
+            "openQuestions": ["要不要 NSFW"]
+        }),
+        &mut session,
+    )
+    .await
+    .unwrap();
+    assert!(
+        update.content.contains("已更新会话状态"),
+        "{}",
+        update.content
+    );
+    assert_eq!(session.state_writes, 1, "写成功才计数");
+
+    let read = execute(
+        &state,
+        &policy,
+        "run-0",
+        "conv-0",
+        "session_state",
+        &serde_json::json!({ "action": "read" }),
+        &mut session,
+    )
+    .await
+    .unwrap();
+    assert!(
+        read.content.contains("当前任务：把发色调成冷银"),
+        "{}",
+        read.content
+    );
+
+    // 跑一次 Run：系统提示里必须带上刚写的状态。
+    let (status, body) = send_json(
+        router_for(state.clone()),
+        "POST",
+        "/api/ai/conversations/conv-0/runs",
+        serde_json::json!({ "text": "继续出图", "providerId": "goat", "modelId": "m1" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let run_id = body["runId"].as_str().unwrap().to_string();
+    let run = wait_for_run(&state, &run_id).await;
+    assert_eq!(run["status"], "completed", "{run}");
+
+    let seen = seen.lock().unwrap();
+    let first = seen.first().expect("假网关至少收到一轮请求");
+    assert!(first.contains("## 会话状态"), "系统提示里要有这一段");
+    assert!(first.contains("当前任务：把发色调成冷银"));
+    assert!(first.contains("[进行中] 出图"));
+    assert!(first.contains("- 底模：krea2"), "事实按 key→value 注入");
+
+    // 界面那条只读端点：形状与文件一致，且带 doneSteps。
+    let (code, json) = get_json(
+        router_for(state.clone()),
+        "/api/ai/conversations/conv-0/state",
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{json}");
+    assert_eq!(json["task"], "把发色调成冷银");
+    assert_eq!(json["doneSteps"], 1);
+    assert_eq!(json["openQuestions"][0], "要不要 NSFW");
+
+    gateway.abort();
+}
+
+/// S2：会话不存在时，"状态的只读端点"要如实报错，不能回一份空状态
+/// （那会让界面把"这条会话没了"读成"它还没开始"）。
+#[tokio::test]
+async fn session_state_endpoint_rejects_a_missing_conversation() {
+    let state = state();
+    let (code, body) = get_json(
+        router_for(state.clone()),
+        "/api/ai/conversations/no-such-conversation/state",
+    )
+    .await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "CONFIG_ERROR");
+    assert!(body["detail"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("会话不存在"));
+}
+
 /// 上下文预算（S1b，2026-12-08）：模型声明了 `context_window` 且历史超预算时，
 /// **按整条消息丢最旧的**，并在系统提示里如实报省略条数 —— 不许静默。
 #[tokio::test]
@@ -2461,10 +2580,7 @@ async fn executor_trims_the_oldest_history_and_says_so() {
         !first.contains(marker),
         "超出预算的旧消息不该再发给上游（裁剪要真的生效）"
     );
-    assert!(
-        first.contains("这一轮的提问"),
-        "当前这一轮的提问必须留下"
-    );
+    assert!(first.contains("这一轮的提问"), "当前这一轮的提问必须留下");
     assert!(
         first.contains("上下文窗口") && first.contains("没有发送"),
         "省略了内容就必须在系统提示里说清楚（不许静默）"

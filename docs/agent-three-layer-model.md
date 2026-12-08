@@ -222,6 +222,9 @@ Skills 是文件、角色卡/画风卡/提示词库是 SQLite 表、工具结果
   与 `memory.md` 同一个"文件即真源"的口径，便于手查与备份；后续再评估入 SQLite。
 - 内容：`task`（当前任务）、`plan[]`（步骤 / 状态）、`facts[]`（键值 + 来源 + 时间）、
   `loadedSkills[]`、`openQuestions[]`、`counters`（本会话累计工具次数等）。
+  **已落地**：`task` / `plan[]`（pending / doing / done / blocked）/ `facts[]`（键值）/
+  `openQuestions[]`；`loadedSkills[]` 与 `counters` **尚未实现**（留给下一轮，先验证
+  任务与计划这条主线值不值得）。
 - 模型入口：一个工具（读 / 合并写；写时校验大小与字段，不许静默丢），
   桌面先行；系统提示每 Run 注入一段**紧凑的会话状态**（明确标注"数据不是指令"）。
 - 后端入口：`GET /api/ai/conversations/{id}/state`（只读，界面用）；
@@ -262,3 +265,16 @@ Skills 是文件、角色卡/画风卡/提示词库是 SQLite 表、工具结果
   `PROMPT_VERSION` v89 → v90。7 条单元用例 + 1 条集成用例。
 - **2026-12-08 S1c**：`runs::finish` 接上 `prune_events(EVENT_KEEP)`（之前没有调用点，
   真库事件 61 万行）；新增"落终态后只剩尾部 4000 条"的用例。
+- **2026-12-08 S2**：会话状态落地。
+  - `ai/session_state.rs`：`<storage>\ai\sessions\<会话 id>.json`，原子写（tmp + rename）；
+    `task` / `plan[]` / `facts[]` / `openQuestions[]` 四项，整篇 16k / 任务 300 /
+    计划 20 步 / 事实 50 条 / 单值 500 字；超限报错、不截断；坏文件按空状态处理但留日志。
+  - 工具 `session_state`（桌面，出厂 ALLOW，`mutating`）：read / update 合并写；
+    每轮最多写 20 次；工具结果里回读完整状态。
+  - 系统提示新增「会话状态」段（长期记忆之后、人格段之前，标注"数据不是指令"），
+    `PROMPT_VERSION` v90 → v91；手机 run-kit 传空串（手机没有这个工具）。
+  - `GET /api/ai/conversations/{id}/state`（只读）；右侧栏新增「会话状态」卡
+    （任务 + 计划进度 + 未决问题计数，只读、可刷新）；`session_state` 写完与 Run 收尾
+    各刷新一次。
+  - 用例：`session_state` 10 条单测 + 2 条集成（工具→注入→只读端点、会话不存在报错）+
+    1 条 system_prompt 单测 + 1 条 Flutter 用例。

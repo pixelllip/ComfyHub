@@ -131,6 +131,12 @@ impl ToolOutcome {
 
 /// 工具结果回给模型前的截断上限（Kotlin `ToolRegistry.MAX_RESULT_CHARS`）。
 pub const MAX_RESULT_CHARS: usize = 32_000;
+
+/// 每轮最多写几次会话状态（`session_state` 的节流额度）。
+///
+/// 状态是给"当前任务 / 计划"用的，不是便签本；写太多次通常说明模型在原地打转。
+pub const MAX_STATE_WRITES_PER_RUN: i64 = 20;
+
 /// [`ToolOutcome::keep_whole`] 的工具仍然要遵守的保险丝（Kotlin `ToolResults.MAX_WHOLE_CHARS`）。
 ///
 /// 取 Skill 正文写入上限的同一档（256KB 字节 ≈ 6.5 万汉字，这里留足余量）：
@@ -247,6 +253,8 @@ pub struct ToolSession {
     loaded_skills: HashSet<String>,
     /// 本轮已新增几条长期记忆（`remember` 的节流额度）
     pub memory_writes: i64,
+    /// 本轮已写了几次会话状态（防模型把 `session_state` 当便签刷屏）
+    pub state_writes: i64,
     /// 本 Run 的工具调用计数（**只增不减**，硬天花板见 [`ABSOLUTE_CALL_CAP`]）
     pub calls: i64,
     /// **当前这一窗**（一次回复）的调用数 —— 回答提问时归零（Kotlin `resetBudget`）
@@ -650,7 +658,7 @@ pub fn implemented() -> Vec<ToolView<'static>> {
 /// + **配方三件**（`comfy_learn_workflow` / `comfy_list_recipes` / `comfy_bind_recipe`，
 ///   见 [`crate::workflow::workflow_recipe`]，P4 第 67 步；学与绑都与
 ///   `POST /api/ai/workflow-recipes*` 共用一份实现）。
-pub const IMPLEMENTED: [&str; 51] = [
+pub const IMPLEMENTED: [&str; 52] = [
     "ask_follow_up",
     "ask_user_question",
     "civitai_search",
@@ -697,6 +705,7 @@ pub const IMPLEMENTED: [&str; 51] = [
     "search_character_cards",
     "search_prompts",
     "search_style_cards",
+    "session_state",
     "update_prompt",
     "view_card_examples",
     "web_fetch",
@@ -802,6 +811,8 @@ pub async fn execute(
         "remember" => remember(state, arguments, session),
         // 长期记忆的**读侧**：提示词里只放最新一截，更早的按关键词 / 翻页在这里查
         "recall_memory" => recall_memory(state, arguments),
+        // 会话级状态（跨 Run）：当前任务 / 计划 / 事实 / 未决问题
+        "session_state" => session_state_tool(state, conversation_id, arguments, session),
         "ask_user_question" => {
             ask_user_question(state, run_id, conversation_id, arguments, session).await
         }
@@ -1652,6 +1663,79 @@ fn recall_memory(state: &AppState, arguments: &Value) -> Result<ToolOutcome, Too
             "entries": rows,
         }),
     ))
+}
+
+// ---------------------------------------------------------------------------
+//  会话状态（S2，2026-12-08）
+// ---------------------------------------------------------------------------
+
+/// `session_state`：读 / 合并写当前会话的状态（`<storage>\ai\sessions\<id>.json`）。
+///
+/// 真源是文件（与长期记忆同一个口径），这里只负责"校验 → 合并 → 原子落盘 → 回读"。
+/// 写失败**不静默**：超限、非法字段都原样回给模型 —— 截断等于丢掉它刚写下的计划。
+fn session_state_tool(
+    state: &AppState,
+    conversation_id: &str,
+    arguments: &Value,
+    session: &mut ToolSession,
+) -> Result<ToolOutcome, ToolFailure> {
+    let dir = crate::ai::session_state::dir(&memory_dir(state));
+    let action = arguments
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("read")
+        .trim()
+        .to_ascii_lowercase();
+    let (mut current, warning) = crate::ai::session_state::read(&dir, conversation_id);
+    if let Some(warning) = warning {
+        // 坏文件 / 读不了：不拦这次调用，但日志必须留痕（"状态突然变空"要能查）。
+        eprintln!("[ai] {warning}");
+    }
+    match action.as_str() {
+        "read" => Ok(ToolOutcome::new(
+            crate::ai::session_state::render_for_tool(&current),
+            json!({ "action": "read", "empty": current.is_empty() }),
+        )),
+        "update" => {
+            let has_field = ["task", "plan", "facts", "removeFacts", "openQuestions"]
+                .iter()
+                .any(|key| arguments.get(*key).is_some());
+            if !has_field {
+                return Err(ToolFailure::new(
+                    "INVALID_ARGUMENT",
+                    "update 至少要给一个字段（task / plan / facts / removeFacts / openQuestions）",
+                ));
+            }
+            if session.state_writes >= MAX_STATE_WRITES_PER_RUN {
+                return Err(ToolFailure::new(
+                    "STATE_RATE_LIMITED",
+                    format!(
+                        "本次回复已经写了 {} 次会话状态（每轮上限 {MAX_STATE_WRITES_PER_RUN} 次）。\
+                         把要改的合并成一次写，或者先停下来说明你在等什么。",
+                        session.state_writes
+                    ),
+                ));
+            }
+            crate::ai::session_state::apply_update(&mut current, arguments)
+                .map_err(|failure| ToolFailure::new(failure.code, failure.message))?;
+            crate::ai::session_state::save(&dir, conversation_id, &current)
+                .map_err(|failure| ToolFailure::new(failure.code, failure.message))?;
+            session.state_writes += 1;
+            let body = crate::ai::session_state::render_for_tool(&current);
+            Ok(ToolOutcome::new(
+                format!("已更新会话状态。下一次回复会把它注入系统提示。\n\n{body}"),
+                json!({
+                    "action": "update",
+                    "steps": current.plan.len(),
+                    "facts": current.facts.len(),
+                }),
+            ))
+        }
+        other => Err(ToolFailure::new(
+            "INVALID_ARGUMENT",
+            format!("action 只能是 read / update，收到：{other}"),
+        )),
+    }
 }
 
 // ---------------------------------------------------------------------------

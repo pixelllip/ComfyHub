@@ -73,6 +73,8 @@ MockClient _fakeBackend({
   List<Map<String, dynamic>> presets = const [],
   // 让 `POST /runs` 永远不返回：把界面钉在"正在生成中"（底行多一枚「停止」）
   bool hangRuns = false,
+  // 会话状态（S2）：右侧栏那张只读卡片的内容
+  Map<String, dynamic>? sessionState,
 }) {
   var runCount = 0;
   return MockClient((request) async {
@@ -184,6 +186,18 @@ MockClient _fakeBackend({
           ) +
           _sse(6, 'run.completed', '{"runId":"$startedRunId"}');
       return _sseResponse(sse);
+    } else if (path == '/api/ai/conversations/$conversationId/state') {
+      // 会话状态（S2）：只读卡片的数据源。默认"还没开始记录"。
+      body =
+          sessionState ??
+          {
+            'task': '',
+            'plan': <Object>[],
+            'facts': <Object>[],
+            'openQuestions': <Object>[],
+            'updatedAt': '',
+            'doneSteps': 0,
+          };
     } else if (path == '/api/ai/conversations/$conversationId/messages') {
       body = [
         {
@@ -298,6 +312,7 @@ Future<Widget> buildAiHomePage({
   List<Map<String, dynamic>>? styleCards,
   List<Map<String, dynamic>> presets = const [],
   bool hangRuns = false,
+  Map<String, dynamic>? sessionState,
 }) async {
   SharedPreferences.setMockInitialValues({});
   final settings = SettingsStore();
@@ -319,6 +334,7 @@ Future<Widget> buildAiHomePage({
         styleCards: styleCards,
         presets: presets,
         hangRuns: hangRuns,
+        sessionState: sessionState,
       ),
     ),
   );
@@ -472,6 +488,51 @@ void main() {
             as BoxDecoration;
     expect(skillsCard.color, modelCard.color, reason: 'Skills 那张卡的底色要跟别的卡一样');
     expect(skillsCard.borderRadius, modelCard.borderRadius);
+  });
+
+  /// 会话状态（S2）：右侧栏能看到当前任务与计划进度；它只有刷新，没有编辑 ——
+  /// 写入只走模型的 `session_state` 工具（两条写路径会互相覆盖）。
+  testWidgets('会话状态：右侧栏显示任务与计划进度（只读）', (tester) async {
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      await buildAiHomePage(
+        sessionState: {
+          'task': '把发色调成冷银',
+          'plan': [
+            {'step': '确认角色卡', 'status': 'done'},
+            {'step': '出图', 'status': 'doing'},
+          ],
+          'facts': [
+            {'key': '底模', 'value': 'krea2'},
+          ],
+          'openQuestions': ['要不要 NSFW'],
+          'doneSteps': 1,
+          'updatedAt': '2026-12-08T00:00:00Z',
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const Key('ai-panel-card-session-state')),
+      findsOneWidget,
+    );
+    expect(find.text('把发色调成冷银'), findsOneWidget);
+    expect(find.text('· 确认角色卡（已完成）'), findsOneWidget);
+    expect(find.text('· 出图（进行中）'), findsOneWidget);
+    expect(find.text('还有 1 个问题等你决定'), findsOneWidget);
+    // 只读：这张卡里没有编辑入口，只有刷新（写入口只在模型那一侧）。
+    expect(find.byTooltip('刷新会话状态'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('ai-panel-card-session-state')),
+        matching: find.byIcon(Icons.edit_note),
+      ),
+      findsNothing,
+    );
   });
 
   // 聊天主体与两侧边栏之间存在大片空白，空间利用率低；

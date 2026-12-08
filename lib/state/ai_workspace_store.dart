@@ -562,6 +562,12 @@ class AiWorkspaceStore extends ChangeNotifier {
   String? memoryError;
   bool memoryBusy = false;
 
+  // --- 会话状态（S2） ----------------------------------------------------
+  /// 跨轮次保留的当前任务 / 计划 / 事实 / 未决问题（只读，桌面）。
+  AiSessionState sessionState = const AiSessionState();
+  String? sessionStateError;
+  bool sessionStateBusy = false;
+
   // --- 工具清单（M4） ----------------------------------------------------
   /// 只用来在工具卡上显示分类图标；拿不到不影响聊天。
   List<AiToolInfo> tools = const [];
@@ -1026,6 +1032,36 @@ class AiWorkspaceStore extends ChangeNotifier {
     } finally {
       if (!silent) {
         memoryBusy = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// 会话状态（S2）：当前任务 / 计划 / 事实 / 未决问题。
+  ///
+  /// **桌面只读**：手机上没有这条端点（状态文件在桌面），所以手机端直接跳过 ——
+  /// 不去打一个注定失败的请求，也不在右侧栏画一张只能显示错误的卡。
+  /// [silent] 给"`session_state` 工具刚写完"那条路径用：不闪加载态，成功才刷新。
+  Future<void> loadSessionState({bool silent = false}) async {
+    final id = conversation?.id;
+    if (id == null || id.isEmpty || _isPhone) return;
+    if (!silent) {
+      sessionStateBusy = true;
+      notifyListeners();
+    }
+    try {
+      sessionState = await _api.sessionState(id);
+      sessionStateError = null;
+      notifyListeners();
+    } catch (e) {
+      // 静默路径不覆盖已有的错误说明（顺带对齐失败不该抹掉上一次的真错误）。
+      if (!silent) {
+        sessionStateError = '$e';
+        notifyListeners();
+      }
+    } finally {
+      if (!silent) {
+        sessionStateBusy = false;
         notifyListeners();
       }
     }
@@ -1847,6 +1883,8 @@ class AiWorkspaceStore extends ChangeNotifier {
     await reloadSkills();
     await reloadTools();
     await loadMemory();
+    // 会话状态（S2）与长期记忆同一档：拉不到只影响右侧栏那张卡，不影响聊天。
+    await loadSessionState(silent: true);
     await loadPermissionMode();
   }
 
@@ -2745,6 +2783,9 @@ class AiWorkspaceStore extends ChangeNotifier {
   // -----------------------------------------------------------------------
 
   Future<void> newConversation() async {
+    // 新会话还没有状态：别把上一条的任务 / 计划留在右侧栏。
+    sessionState = const AiSessionState();
+    sessionStateError = null;
     try {
       // 换新对话之前，把当前这条的附件存回它的草稿（切会话不丢东西）。
       await _stashAttachments();
@@ -2845,6 +2886,10 @@ class AiWorkspaceStore extends ChangeNotifier {
       _syncConversationStats();
       await _applyDraftAttachments(id);
       _pruneLiveState();
+      // 会话状态跟着会话走：先清掉上一条的，再拉这一条的（失败只记在自己的字段里）。
+      sessionState = const AiSessionState();
+      sessionStateError = null;
+      unawaited(loadSessionState(silent: true));
       notice = null;
     } catch (e) {
       error = '打开会话失败，$e';
@@ -3962,6 +4007,11 @@ class AiWorkspaceStore extends ChangeNotifier {
             if (event.toolName == 'remember') {
               unawaited(loadMemory(silent: true));
             }
+            // AI 用 `session_state` 改了当前任务 / 计划：右侧栏当场跟上
+            //（写的是会话文件，界面只有重拉一次才知道新计划）。
+            if (event.toolName == 'session_state') {
+              unawaited(loadSessionState(silent: true));
+            }
             _notifyNow();
           case 'tool.failed':
             final denied = (event.approval ?? '') == 'denied';
@@ -4071,6 +4121,11 @@ class AiWorkspaceStore extends ChangeNotifier {
       _activeRuns.remove(conversationId);
       // 与服务端对齐一次（seq、状态、usage 都以库为准）
       await _reloadMessages(conversationId);
+      // 会话状态可能刚被这一轮的 `session_state` 改过；只在"还停在这条会话"时刷新，
+      // 否则会把 A 的状态画到 B 的右侧栏上。
+      if (conversation?.id == conversationId) {
+        unawaited(loadSessionState(silent: true));
+      }
       // 会话列表是全工作台的：别的会话还在流式时也会走到这里，
       // 合并时不能把它们在本机乐观长出来的条数 / 时间戳冲回后端的旧值。
       _mergeConversationList(await _safeListConversations());
