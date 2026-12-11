@@ -60,13 +60,44 @@ fn summarize_splits_widgets_from_linked_inputs() {
              "model":["1",0],"seed":123,"steps":20}}}"#,
     )
     .unwrap();
-    let summary = summarize_nodes(&graph);
+    let summary = summarize_nodes(&graph, None);
     let node = &summary[0];
     assert_eq!(node["id"], "5");
     assert_eq!(node["classType"], "KSampler");
     assert_eq!(node["title"], "采样");
     assert_eq!(node["widgets"], json!(["seed", "steps"]));
     assert_eq!(node["linked"], json!(["model"]));
+    assert!(
+        node.get("doc").is_none(),
+        "拿不到 /object_info 时不许给 doc（不猜）"
+    );
+}
+
+/// 每个节点带一行「显示名 · 分类」（2026-12-11）：模型据此认出 `Krea2ControlApply` 这种类名，
+/// 省掉为了"这节点干什么"再发一次查询。
+#[test]
+fn summarize_attaches_one_line_doc_per_class() {
+    let graph: Map<String, Value> = serde_json::from_str(
+        r#"{"3":{"class_type":"KSampler","inputs":{}},
+            "6":{"class_type":"CLIPTextEncode","inputs":{}},
+            "7":{"class_type":"CLIPTextEncode","inputs":{}}}"#,
+    )
+    .unwrap();
+    let mut docs = std::collections::HashMap::new();
+    docs.insert("KSampler".to_string(), "model/sampling".to_string());
+    docs.insert(
+        "CLIPTextEncode".to_string(),
+        "CLIP文本编码 · conditioning".to_string(),
+    );
+    let summary = summarize_nodes(&graph, Some(&docs));
+    let by_id: std::collections::HashMap<&str, &Value> = summary
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|n| Some((n.get("id")?.as_str()?, n)))
+        .collect();
+    assert_eq!(by_id["3"]["doc"], "model/sampling");
+    assert_eq!(by_id["6"]["doc"], "CLIP文本编码 · conditioning");
 }
 
 #[test]

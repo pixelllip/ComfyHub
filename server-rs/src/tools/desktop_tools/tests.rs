@@ -56,6 +56,9 @@ fn 只列真搬过来了的那些() {
             // 配方三件（P4 第 67 步）：学 → 列 → 绑。绑的那件按 name 升序排在体检之前
             "comfy_bind_recipe",
             "comfy_check_inputs",
+            // 节点说明书（2026-12-11）：把 `/object_info` 里"人看得懂的那一半"按需给 ——
+            // 一次一类。与下面的 `comfy_search_nodes` 一对（先搜类名、再查定义）。
+            "comfy_describe_node",
             // 接线体检（2026-10-17）：看的是**接线本身**，界面格式也认 ——
             // 与 `comfy_audit_workflow`（只审 API 图、"跑起来会不会崩"）分工不同，两件都要在
             "comfy_diagnose_workflow",
@@ -75,6 +78,8 @@ fn 只列真搬过来了的那些() {
             "comfy_prune_workflow",
             // T1（2026-11-08）：按任务 / 模型族查"上次成功"，只读
             "comfy_recent_successes",
+            // 节点清单检索（2026-12-11）：按类名 / 显示名 / 分类找类，只给一行一类的清单
+            "comfy_search_nodes",
             // 起 / 停实例（「通过 CLI 启动 ComfyUI 总是失败」）：
             // 自己起就不用 comfy-cli 写项目外的那两个文件 —— 那条路必然 Errno 13。
             "comfy_start",
@@ -85,6 +90,9 @@ fn 只列真搬过来了的那些() {
             "comfy_use_media",
             // 看画廊产物（2026-10-29）：只读；把图交给执行器的 reference_attach 自动附给模型
             "comfy_view_outputs",
+            // 工作流作者的注释框全文（2026-12-11）：Note / MarkdownNote 只在界面格式里有，
+            // 转换时被丢掉 —— 这里按需从原文捞，清单则由 comfy_load_workflow / 配方给
+            "comfy_workflow_notes",
             "danbooru_lookup",
             "delete_skill",
             // Provider 诊断（2026-11-11）：只读，把事实交给当前可用的模型解释

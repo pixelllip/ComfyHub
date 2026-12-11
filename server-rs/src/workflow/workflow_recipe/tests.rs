@@ -1893,3 +1893,136 @@ fn 已验证记录按词根集合比模型名_不因写法不同而失效() {
         "同一个文件的另一种写法不该被当成没跑过"
     );
 }
+// -----------------------------------------------------------------------
+//  节点说明书 + 注释框（2026-12-11）
+//
+//  为什么钉这两条：`comfy_learn_workflow` 学的**不只是骨架**。学的时候把"每个类是干什么的"
+//  与"作者写的注释"一起存下来，之后 `comfy_list_recipes` / `comfy_get_recipe` 才不用再
+//  为同一件事发一轮 `/object_info`（那是兆字节级响应、每轮都要重读一遍上下文）。
+// -----------------------------------------------------------------------
+
+fn doc_info() -> Map<String, serde_json::Value> {
+    graph_of(
+        r#"{
+          "CheckpointLoaderSimple": {"input": {"required": {"ckpt_name": [["a.safetensors"], {}]}},
+                                     "display_name": "Load Checkpoint", "category": "model/loaders"},
+          "CLIPTextEncode": {"input": {"required": {"text": ["STRING", {}]}},
+                             "display_name": "CLIP 文本编码", "category": "conditioning"},
+          "KSampler": {"input": {"required": {"seed": ["INT", {"default": 0, "min": 0, "max": 100}]}},
+                       "category": "model/sampling"}
+        }"#,
+    )
+}
+
+/// 一份带注释框的界面格式原文（与真机上 `krea2SFWNSFW…v10` 的形状一致）。
+fn ui_with_notes() -> Map<String, Value> {
+    serde_json::from_str::<Value>(
+        r#"{"nodes":[
+             {"id":162,"type":"MarkdownNote","title":"Instructions","widgets_values":["Main Settings\nuse the bypasser switch"]},
+             {"id":157,"type":"Note","title":"Tip","widgets_values":["a seed of -1 = random"]}
+           ],"links":[]}"#,
+    )
+    .unwrap()
+    .as_object()
+    .unwrap()
+    .clone()
+}
+
+#[test]
+fn 学配方时把节点说明书与注释一起存下来() {
+    let g = t2i_graph("krea2_turbo_v11.safetensors");
+    let docs = build_docs(&g, Some(&ui_with_notes()), Some(&doc_info()));
+
+    let node_docs = docs["nodeDocs"].as_array().unwrap();
+    assert!(!node_docs.is_empty());
+    // display_name 与类名不同时才写（KSampler 这类同名的不占字）
+    let ckpt = node_docs
+        .iter()
+        .find(|d| d["classType"] == "CheckpointLoaderSimple")
+        .expect("图里的类都要有一行");
+    assert_eq!(ckpt["displayName"], "Load Checkpoint");
+    assert_eq!(ckpt["category"], "model/loaders");
+    let sampler = node_docs
+        .iter()
+        .find(|d| d["classType"] == "KSampler")
+        .unwrap();
+    assert!(
+        sampler.get("displayName").is_none(),
+        "显示名与类名相同时不许重复一遍"
+    );
+
+    let notes = docs["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 2, "两段注释都要在");
+    assert_eq!(notes[0]["title"], "Instructions");
+    assert!(notes[0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("use the bypasser switch"));
+    assert_eq!(docs["notesTruncated"], 0);
+}
+
+#[test]
+fn 配方正文带说明书与注释清单_但不塞全文() {
+    let g = t2i_graph("krea2_turbo_v11.safetensors");
+    let recipe = attach_docs(analyze(&g), &g, Some(&ui_with_notes()), Some(&doc_info()));
+    let text = recipe.render(Some("krea2 t2i"));
+
+    assert!(text.contains("Load Checkpoint · model/loaders"), "{text}");
+    assert!(text.contains("Instructions"), "注释标题要在清单里：{text}");
+    assert!(
+        !text.contains("use the bypasser switch"),
+        "注释**全文**不进配方正文（那是每一步都要付的上下文）：{text}"
+    );
+    assert!(
+        text.contains("comfy_workflow_notes"),
+        "要告诉模型全文去哪取：{text}"
+    );
+    assert!(
+        recipe.digest.contains("作者注释 2 段"),
+        "一页说明里要有注释这一段：{}",
+        recipe.digest
+    );
+}
+
+#[test]
+fn api_图没有注释框_说明书照样有() {
+    let g = t2i_graph("krea2_turbo_v11.safetensors");
+    // 从 API 图学（没有界面格式原文）—— 注释收成空清单，**不编**
+    let docs = build_docs(&g, None, Some(&doc_info()));
+    assert_eq!(docs["notes"].as_array().unwrap().len(), 0);
+    assert!(!docs["nodeDocs"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn 存进库再读回来_说明书和注释都还在() {
+    // 内存库的 DDL 由调用方灌（`open_memory` 只管 PRAGMA）—— 与 `infra::db` 文件头同一条口径。
+    let conn = crate::infra::db::open_memory().unwrap();
+    conn.execute_batch(crate::infra::db::schema_sql()).unwrap();
+    let g = t2i_graph("krea2_turbo_v11.safetensors");
+    let recipe = attach_docs(analyze(&g), &g, Some(&ui_with_notes()), Some(&doc_info()));
+    let w = write_of(
+        &recipe,
+        WriteOf {
+            name: "krea2 t2i",
+            source_kind: "file",
+            source_ref: Some("file:abc"),
+            source_path: Some("D:/wf/krea2.json"),
+            prompt_id: None,
+            complete: true,
+            gaps: &[],
+            extra_warnings: &[],
+            notes: None,
+        },
+    );
+    let (id, _) = save_row(&conn, &w).unwrap();
+    let back = get(&conn, id).unwrap().unwrap();
+    assert_eq!(back.docs["notes"].as_array().unwrap().len(), 2);
+    assert!(!back.docs["nodeDocs"].as_array().unwrap().is_empty());
+    // 从库里还原出来的正文与当场渲染的一致（两处走的是同一个函数）
+    let rendered = back.render_text();
+    assert!(
+        rendered.contains("Load Checkpoint · model/loaders"),
+        "{rendered}"
+    );
+    assert_eq!(back.to_recipe().digest, recipe.digest);
+}

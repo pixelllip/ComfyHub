@@ -336,7 +336,7 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/ai/messages/{id}/body-parts",
             get(ai_message_body_parts),
-        )        // Run 的生命周期（P4 第 28 步）：创建 202 → 事件流（SSE）→ 取消（AIH-020/021/022）
+        ) // Run 的生命周期（P4 第 28 步）：创建 202 → 事件流（SSE）→ 取消（AIH-020/021/022）
         .route(
             "/api/ai/conversations/{id}/runs",
             axum::routing::post(start_run),
@@ -462,6 +462,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/capture/workflows", get(capture_workflows))
         // 工作流原文（界面「选择现有工作流 → 看蓝图」按需拉）。**只读**，路径过读白名单。
         .route("/api/capture/workflow", get(capture_workflow_raw))
+        // 节点说明书（2026-12-11）：`?class=KSampler` 取一个类的定义（输入 / 候选 / 提示），
+        // 否则按 `?q=` / `?category=` 搜类名。**与 `comfy_describe_node` 同一份实现**，
+        // 读的是 `/object_info`（兆字节级、带进程内缓存 —— 界面要能秒开）。
+        .route("/api/workflow/nodes", get(workflow_nodes))
         // 捕获状态与实时进度（第 42 步）：真的去问一次 ComfyUI 的 /queue
         .route("/api/capture/status", get(capture_status))
         .route("/api/capture/jobs", get(capture_jobs))
@@ -730,6 +734,62 @@ async fn capture_workflows(
 #[derive(Debug, serde::Deserialize)]
 pub struct WorkflowRawQuery {
     pub path: String,
+}
+
+/// `GET /api/workflow/nodes?class=…&q=…&category=…&limit=…` 的查询参数。
+#[derive(Debug, Default, Deserialize)]
+pub struct WorkflowNodesQuery {
+    /// 精确类名：有它就把这一个类的定义摊开（输入 / 候选 / 默认值 / 提示）
+    pub class: Option<String>,
+    /// 关键词：没有 `class` 时按类名 / 显示名 / 分类搜
+    pub q: Option<String>,
+    /// 分类子串（`model/` 能一次列出整族加载器）
+    pub category: Option<String>,
+    pub limit: Option<usize>,
+}
+
+/// `GET /api/workflow/nodes` —— 节点说明书（**与 `comfy_describe_node` 同一个函数**）。
+///
+/// 为什么还要一条界面端点：ComfyUI 打开一份图时人是看着节点面板调参的，
+/// 而我们界面上（蓝图页 / 工作流详情）要能对某个节点说"这个参数是干什么的"。
+/// 判据只有一份（[`crate::workflow::node_catalog`]），界面与 AI 看到的不会是两套说法。
+///
+/// ⚠ ComfyUI 没在跑时回 `connected:false` + 一句人话，**不是** 500：
+/// "节点面板里什么都没有"与"后端炸了"要分得开。
+async fn workflow_nodes(
+    State(state): State<AppState>,
+    Query(query): Query<WorkflowNodesQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let class = query.class.unwrap_or_default();
+    let class = class.trim();
+    if class.is_empty()
+        && query
+            .q
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_none()
+        && query
+            .category
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_none()
+    {
+        return Err(ApiError::bad_request(
+            "给 class（要看哪个节点类）或 q / category（要找哪些节点类）之一",
+        ));
+    }
+    let limit = query.limit.unwrap_or(40);
+    Ok(Json(
+        crate::workflow::node_catalog::catalog_json(
+            &state,
+            class,
+            query.category.as_deref(),
+            limit,
+        )
+        .await?,
+    ))
 }
 
 /// `GET /api/capture/workflow?path=…` —— 读一份本机工作流原文（**只读**）。

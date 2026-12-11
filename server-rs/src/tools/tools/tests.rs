@@ -586,6 +586,9 @@ fn 节点契约查询不占_comfy_查询额度() {
     assert_eq!(category_of("nodes"), "comfy", "界面分组照旧归 comfy");
     assert!(!is_comfy_query("nodes"), "schema 查询不该吃那 9 次");
     assert!(!is_comfy_query("nodes_upstream"), "同一族都豁免");
+    // 2026-12-11：本机自己的两条节点说明书工具同样只问 schema，不许占那 9 次
+    assert!(!is_comfy_query("comfy_describe_node"));
+    assert!(!is_comfy_query("comfy_search_nodes"));
     // 真会碰实例状态的查询照旧要占
     assert!(is_comfy_query("comfy_get_status"));
     assert!(is_comfy_query("get_logs"), "日志不是 schema，仍算查询");
@@ -1108,55 +1111,55 @@ fn 写会话状态失败时回读当前状态并给合法示例() {
         .build()
         .unwrap();
     rt.block_on(async {
-    let dir = crate::infra::testpaths::scratch("state-write-failure");
-    std::fs::create_dir_all(dir.join("media")).unwrap();
-    let conn = crate::infra::db::open_memory().unwrap();
-    let state = AppState::new(conn, ":memory:", dir.join("media"));
+        let dir = crate::infra::testpaths::scratch("state-write-failure");
+        std::fs::create_dir_all(dir.join("media")).unwrap();
+        let conn = crate::infra::db::open_memory().unwrap();
+        let state = AppState::new(conn, ":memory:", dir.join("media"));
 
-    let state_dir = crate::ai::session_state::dir(&dir.join("ai"));
-    let mut snapshot = crate::ai::session_state::SessionState::default();
-    snapshot.task = "旧任务：整理风格".into();
-    snapshot.plan = vec![crate::ai::session_state::PlanStep {
-        step: "读出参考图".into(),
-        status: "done".into(),
-    }];
-    crate::ai::session_state::save(&state_dir, "c1", &snapshot).unwrap();
+        let state_dir = crate::ai::session_state::dir(&dir.join("ai"));
+        let mut snapshot = crate::ai::session_state::SessionState::default();
+        snapshot.task = "旧任务：整理风格".into();
+        snapshot.plan = vec![crate::ai::session_state::PlanStep {
+            step: "读出参考图".into(),
+            status: "done".into(),
+        }];
+        crate::ai::session_state::save(&state_dir, "c1", &snapshot).unwrap();
 
-    let failure = session_state_tool(
-        &state,
-        "c1",
-        &json!({
-            "action": "update",
-            "plan": [{"step": "写提示词", "status": "in_progress"}],
-        }),
-        &mut ToolSession::default(),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(failure.code, "INVALID_ARGUMENT");
-    assert!(
-        failure.message.contains("当前任务：旧任务：整理风格"),
-        "要回读磁盘上的当前状态：{}",
-        failure.message
-    );
-    assert!(
-        failure.message.contains("1. [已完成] 读出参考图"),
-        "回读要包含计划：{}",
-        failure.message
-    );
-    assert!(
-        failure.message.contains("合法写法示例")
-            && failure.message.contains("\"status\":\"doing\""),
-        "要给一条能直接照着改的合法示例：{}",
-        failure.message
-    );
+        let failure = session_state_tool(
+            &state,
+            "c1",
+            &json!({
+                "action": "update",
+                "plan": [{"step": "写提示词", "status": "in_progress"}],
+            }),
+            &mut ToolSession::default(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(failure.code, "INVALID_ARGUMENT");
+        assert!(
+            failure.message.contains("当前任务：旧任务：整理风格"),
+            "要回读磁盘上的当前状态：{}",
+            failure.message
+        );
+        assert!(
+            failure.message.contains("1. [已完成] 读出参考图"),
+            "回读要包含计划：{}",
+            failure.message
+        );
+        assert!(
+            failure.message.contains("合法写法示例")
+                && failure.message.contains("\"status\":\"doing\""),
+            "要给一条能直接照着改的合法示例：{}",
+            failure.message
+        );
 
-    // 失败的写入不许落盘（当前状态还是旧的那份）。
-    let (after, _) = crate::ai::session_state::read(&state_dir, "c1");
-    assert_eq!(after.plan.len(), 1);
-    assert_eq!(after.plan[0].status, "done");
+        // 失败的写入不许落盘（当前状态还是旧的那份）。
+        let (after, _) = crate::ai::session_state::read(&state_dir, "c1");
+        assert_eq!(after.plan.len(), 1);
+        assert_eq!(after.plan[0].status, "done");
 
-    std::fs::remove_dir_all(dir).ok();
+        std::fs::remove_dir_all(dir).ok();
     });
 }
 
@@ -1195,8 +1198,7 @@ fn 状态文件读不了时拒绝覆盖并如实报错() {
         .unwrap_err();
         assert_eq!(failure.code, "STATE_READ_FAILED", "{}", failure.message);
         assert!(
-            failure.message.contains("没有生效")
-                && failure.message.contains("一个字节都没动"),
+            failure.message.contains("没有生效") && failure.message.contains("一个字节都没动"),
             "要明说这次没有覆盖它：{}",
             failure.message
         );
@@ -1238,7 +1240,9 @@ fn 同会话并发写入不会互相覆盖() {
     let mut seed = crate::ai::session_state::SessionState::default();
     seed.task = "把发色调成冷银".into();
     crate::ai::session_state::save(&state_dir, "c1", &seed).unwrap();
-    let before = crate::ai::session_state::read(&state_dir, "c1").0.updated_at;
+    let before = crate::ai::session_state::read(&state_dir, "c1")
+        .0
+        .updated_at;
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
@@ -1250,21 +1254,16 @@ fn 同会话并发写入不会互相覆盖() {
         for _ in 0..16 {
             let dir = state_dir.clone();
             handles.push(tokio::spawn(async move {
-                crate::ai::session_state::mutate(
-                    &dir,
-                    "c1",
-                    false,
-                    |current| {
-                        crate::ai::session_state::bump_counter(current, "runs", 1);
-                        crate::ai::session_state::remember_loaded_skill(
-                            current,
-                            "anima-prompt",
-                            "3f5c04eb06a716a1",
-                            "2026-12-11T10:00:00Z",
-                        );
-                        Ok(())
-                    },
-                )
+                crate::ai::session_state::mutate(&dir, "c1", false, |current| {
+                    crate::ai::session_state::bump_counter(current, "runs", 1);
+                    crate::ai::session_state::remember_loaded_skill(
+                        current,
+                        "anima-prompt",
+                        "3f5c04eb06a716a1",
+                        "2026-12-11T10:00:00Z",
+                    );
+                    Ok(())
+                })
                 .await
             }));
         }
@@ -1284,7 +1283,11 @@ fn 同会话并发写入不会互相覆盖() {
     let (after, warning) = crate::ai::session_state::read(&state_dir, "c1");
     assert!(warning.is_none(), "{warning:?}");
     assert_eq!(after.task, "把发色调成冷银", "并发的计数写入不许吞掉任务");
-    assert_eq!(after.counters.get("runs"), Some(&16), "16 次 +1 一次都不能丢");
+    assert_eq!(
+        after.counters.get("runs"),
+        Some(&16),
+        "16 次 +1 一次都不能丢"
+    );
     assert_eq!(after.loaded_skills.len(), 1, "同名只会有一条");
     assert_eq!(after.open_questions, vec!["要不要 NSFW".to_string()]);
     assert!(
@@ -1492,11 +1495,8 @@ fn update_prompt_refuses_locked_and_updates_unlocked_without_clearing_fields() {
         })
         .unwrap();
 
-    let refused = update_prompt(
-        &state,
-        &json!({"id": 1, "positivePrompt": "被 AI 改掉了"}),
-    )
-    .unwrap_err();
+    let refused =
+        update_prompt(&state, &json!({"id": 1, "positivePrompt": "被 AI 改掉了"})).unwrap_err();
     assert_eq!(refused.code, "PRESET_LOCKED");
     let still: String = state
         .with(|conn| {
@@ -1507,11 +1507,7 @@ fn update_prompt_refuses_locked_and_updates_unlocked_without_clearing_fields() {
         .unwrap();
     assert_eq!(still, "locked prompt", "锁定条目一个字都不能改");
 
-    update_prompt(
-        &state,
-        &json!({"id": 2, "positivePrompt": "AI 改好的正文"}),
-    )
-    .unwrap();
+    update_prompt(&state, &json!({"id": 2, "positivePrompt": "AI 改好的正文"})).unwrap();
     let (text, steps, favorite, locked): (String, i64, i64, i64) = state
         .with(|conn| {
             conn.query_row(
@@ -1653,8 +1649,7 @@ fn search_prompts_按关联产物给媒体_id_与文件名_和用户认知一致
     //  于是正文写"产物 0 张"，下一行却列着两张图）。
     let by_query = search_prompts(&state, &json!({ "query": "a girl in the rain" })).unwrap();
     let by_id_count = out.payload["items"][0]["mediaCount"].as_i64();
-    let by_query_row = by_query
-        .payload["items"]
+    let by_query_row = by_query.payload["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -1858,7 +1853,8 @@ fn load_skill_的正文整份回给模型_别的工具照旧截断() {
         if !out.keep_whole {
             return Err("load_skill 没有声明\"整份回给模型\"".to_string());
         }
-        let (content, truncated) = crate::tools::tools::truncate_for_tool(&out.content, out.keep_whole);
+        let (content, truncated) =
+            crate::tools::tools::truncate_for_tool(&out.content, out.keep_whole);
         if truncated {
             return Err(format!(
                 "load_skill 的正文被截断了：拿到 {} / {}",
@@ -1872,9 +1868,7 @@ fn load_skill_的正文整份回给模型_别的工具照旧截断() {
         // 结尾判定不能写成 `ends_with("…\n</skill_content>")`：skill 带附件时，
         // 正文与收尾标签之间还会插一段附件清单（见 `attachment_catalog`）。
         // 这里要守的是"正文的下半份没被切掉"，所以定位最后一个 `</skill_content>` 再比。
-        let tail = content
-            .rfind("</skill_content>")
-            .ok_or("没收尾标签")?;
+        let tail = content.rfind("</skill_content>").ok_or("没收尾标签")?;
         if !content[..tail].trim_end().ends_with("末尾的收尾纪律") {
             return Err("正文的结尾丢了 —— 截断正是从这里切掉的".to_string());
         }

@@ -627,6 +627,9 @@ async fn 配方五条端点的形状与状态码() {
             "classes",
             "complete",
             "createdAt",
+            // 节点说明书 + 注释框（2026-12-11，`docs_json`）：学的那一刻存下来的
+            // "每个类是干什么的"与"作者写了什么"，列配方时就带着走
+            "docs",
             "edges",
             "gaps",
             "hasMask",

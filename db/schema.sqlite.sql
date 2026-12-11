@@ -552,6 +552,7 @@ CREATE TABLE IF NOT EXISTS workflow_recipes (
   warnings_json   TEXT    NOT NULL DEFAULT '[]',
   gaps_json       TEXT    NOT NULL DEFAULT '[]',  -- 转换缺口（摘掉的节点类 / 悬空输入）
   verified_json   TEXT    NOT NULL DEFAULT '[]',  -- 已验证投稿（{model, role, overrideKey, runKey, at}）
+  docs_json       TEXT    NOT NULL DEFAULT '{}',  -- 节点说明书 + 注释框（{nodeDocs:[…], notes:[…], notesTruncated:n}）
   notes           TEXT    NULL,
   created_at      TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   updated_at      TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
@@ -912,4 +913,9 @@ BEGIN INSERT INTO _sync_log(tbl,pk,op,at) VALUES ('ai_tool_calls', OLD.id, 'dele
 -- （这一族骨架配这个模型**真跑通过**的记录，`comfy_submit` 成功后才回写；下次同模型优先）。
 -- 加列 → 必须同时写进 `infra::db` 的 `NEW_COLUMNS`（`CREATE TABLE IF NOT EXISTS` 补不了老表）。
 -- 2026-11-15：prompts.locked（常规预设的 AI 编辑锁，默认 1 = 只读）—— 加列走 NEW_COLUMNS。
+-- 2026-12-11：workflow_recipes.docs_json（**节点说明书 + 注释框**，默认 '{}'）—— 加列走 NEW_COLUMNS。
+--   学配方的那一刻把图里每个类的 `displayName` / `category` 与 Note / MarkdownNote 正文一起存下来，
+--   `comfy_list_recipes` / `comfy_get_recipe` 就能带着"这些节点是干什么的、作者怎么说的"一起给模型，
+--   省掉为同一件事再发一轮 `/object_info` 查询（那是兆字节级响应）。老库补上后是空对象 =
+--   "学的时候没存过"，重新学一次同一份工作流就补上。
 PRAGMA user_version = 16;

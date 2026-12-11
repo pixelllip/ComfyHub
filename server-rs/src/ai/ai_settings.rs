@@ -162,7 +162,10 @@ pub fn is_comfy_query(name: &str) -> bool {
 fn is_schema_query(name: &str) -> bool {
     matches!(
         name,
-        "nodes"
+        // 2026-12-11：本机自己的两条节点说明书工具（`/object_info` 那份 schema，不碰运行状态）
+        "comfy_describe_node"
+            | "comfy_search_nodes"
+            | "nodes"
             | "node_deps"
             | "search_nodes"
             | "list_nodes"

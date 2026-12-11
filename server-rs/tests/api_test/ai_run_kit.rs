@@ -564,6 +564,9 @@ async fn tool_policy_and_nsfw_endpoints() {
             // 体检两件（P4 第 62 步）：列"还等着外部给输入的位置" / 跟本机模型清单对账，
             // 都**只报不改** —— 按 name 升序排列
             "comfy_check_inputs",
+            // 节点说明书（2026-12-11）：一次一类，问的是 `/object_info` 那份 schema，
+            // 走独立额度（不占"别把 ComfyUI 当轮询器"那 9 次）
+            "comfy_describe_node",
             // 接线体检（错误接线需在界面指出）：只读、出厂 allow ——
             // 与 `comfy_audit_workflow` 分工不同（那条只审 API 图、看"跑起来会不会崩"）
             "comfy_diagnose_workflow",
@@ -586,6 +589,8 @@ async fn tool_policy_and_nsfw_endpoints() {
             "comfy_prune_workflow",
             // 按任务 / 模型族查"上次成功"（自动选工作流 T1，2026-11-08）：只读、出厂 allow
             "comfy_recent_successes",
+            // 节点清单检索（2026-12-11）：按类名 / 显示名 / 分类找类 —— 与上面那条一对
+            "comfy_search_nodes",
             // 起 / 停实例（「通过 CLI 启动 ComfyUI 总是失败」）：
             // ComfyHub 自己用工作区的 `.venv\python.exe` 起 —— comfy-cli 那条路要写
             // `%LOCALAPPDATA%\comfy-cli\config.ini` 与 `<ComfyUI>\user\comfyui_8188.log`，
@@ -598,6 +603,8 @@ async fn tool_policy_and_nsfw_endpoints() {
             "comfy_use_media",
             // 看画廊产物（2026-10-29）：只读本机库、把图交给执行器自动附图（不吃 ComfyUI 额度）
             "comfy_view_outputs",
+            // 工作流作者的注释框全文（2026-12-11）：读本机文件或库里的工作流原文，只读
+            "comfy_workflow_notes",
             // danbooru（会把数据送出本机的工具；出厂档 allow，但受联网预算约束）
             "danbooru_lookup",
             "delete_skill",

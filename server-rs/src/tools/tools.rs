@@ -633,7 +633,7 @@ pub fn implemented() -> Vec<ToolView<'static>> {
 /// ⚠ 加一个名字之前先确认 [`execute`] 里真的有那条分支 —— 两个清单漂移的后果是
 /// **模型会去调一个必然失败的工具**（`TOOL_NOT_FOUND`），而界面上看不出为什么。
 ///
-/// 当前五十二个：手机那四个只碰本机的（Skills 两个 + 长期记忆 + 提问）+ 桌面文件工具五件
+/// 当前五十五个：手机那四个只碰本机的（Skills 两个 + 长期记忆 + 提问）+ 桌面文件工具五件
 /// （`list_dir` / `read_file` / `write_file` / `register_skill` / `delete_skill`，P4 第 40 步）
 /// + **长期记忆的读侧**（`recall_memory`，2026-11-14：提示词只放最新一截，其余按需检索）
 /// + 联网三件（`web_search` / `web_fetch` / `civitai_search`，见 [`crate::tools::web_tools`] 与
@@ -658,13 +658,14 @@ pub fn implemented() -> Vec<ToolView<'static>> {
 /// + **配方三件**（`comfy_learn_workflow` / `comfy_list_recipes` / `comfy_bind_recipe`，
 ///   见 [`crate::workflow::workflow_recipe`]，P4 第 67 步；学与绑都与
 ///   `POST /api/ai/workflow-recipes*` 共用一份实现）。
-pub const IMPLEMENTED: [&str; 52] = [
+pub const IMPLEMENTED: [&str; 55] = [
     "ask_follow_up",
     "ask_user_question",
     "civitai_search",
     "comfy_audit_workflow",
     "comfy_bind_recipe",
     "comfy_check_inputs",
+    "comfy_describe_node",
     "comfy_diagnose_workflow",
     "comfy_env_report",
     "comfy_find_workflow",
@@ -679,6 +680,7 @@ pub const IMPLEMENTED: [&str; 52] = [
     "comfy_make_mask",
     "comfy_prune_workflow",
     "comfy_recent_successes",
+    "comfy_search_nodes",
     "comfy_start",
     "comfy_stop",
     "comfy_submit",
@@ -686,6 +688,7 @@ pub const IMPLEMENTED: [&str; 52] = [
     "comfy_use_attachment",
     "comfy_use_media",
     "comfy_view_outputs",
+    "comfy_workflow_notes",
     "danbooru_lookup",
     "delete_skill",
     "diagnose_provider",
@@ -812,9 +815,7 @@ pub async fn execute(
         // 长期记忆的**读侧**：提示词里只放最新一截，更早的按关键词 / 翻页在这里查
         "recall_memory" => recall_memory(state, arguments),
         // 会话级状态（跨 Run）：当前任务 / 计划 / 事实 / 未决问题
-        "session_state" => {
-            session_state_tool(state, conversation_id, arguments, session).await
-        }
+        "session_state" => session_state_tool(state, conversation_id, arguments, session).await,
         "ask_user_question" => {
             ask_user_question(state, run_id, conversation_id, arguments, session).await
         }
@@ -838,6 +839,18 @@ pub async fn execute(
         }
         // ---- comfy 查询三件（P4 第 41/42 步）--------------------------------
         "comfy_get_run" => comfy_get_run(state, arguments),
+        // 节点说明书两件（2026-12-11）：把 `/object_info` 里"人看得懂的那一半"摊成可查的字典 ——
+        // 一次一类（`comfy_describe_node`）或按关键词找类（`comfy_search_nodes`），
+        // 走 `is_schema_query` 的独立额度，不占"别把 ComfyUI 当轮询器"那 9 次。
+        "comfy_describe_node" => {
+            crate::workflow::node_catalog::tool_describe(state, arguments).await
+        }
+        "comfy_search_nodes" => crate::workflow::node_catalog::tool_search(state, arguments).await,
+        // 工作流里作者写的注释框（Note / MarkdownNote）—— 只在界面格式里有，转换时会被丢掉，
+        // 这里按需从原文捞全文（清单在 comfy_load_workflow / 配方的 notes 里）。
+        "comfy_workflow_notes" => {
+            crate::workflow::workflow_load::tool_notes(state, policy, arguments)
+        }
         // 本机模型清单（`ComfyModels` 的 Rust 版）：**只报不改**，回答"盘上有 / 实例看不到"
         "comfy_env_report" => crate::comfy::comfy_models::tool_env_report(state, arguments).await,
         // 两段式查找工作流：先搜库；库中为 0 条时再查本机
@@ -1343,20 +1356,16 @@ async fn load_skill(
     let at = crate::tools::danbooru::now_iso();
     let entry_name = entry.name.clone();
     let digest = found.digest.clone();
-    let remembered = crate::ai::session_state::mutate(
-        &state_dir,
-        conversation_id,
-        false,
-        move |current| {
+    let remembered =
+        crate::ai::session_state::mutate(&state_dir, conversation_id, false, move |current| {
             Ok(crate::ai::session_state::remember_loaded_skill(
                 current,
                 &entry_name,
                 &digest,
                 &at,
             ))
-        },
-    )
-    .await;
+        })
+        .await;
     match remembered {
         Ok((Some(note), _)) => state_note.push_str(&format!("\n\n{note}")),
         Ok((None, _)) => {}
@@ -1670,13 +1679,11 @@ async fn session_state_tool(
             let arguments_for_write = arguments.clone();
             // **锁里**从磁盘重读再合并写（2026-12-11 审计 P1-1）：并发写入互相看不见对方的改动，
             // 后写的会整篇覆盖先写的。合并逻辑原样搬进闭包，失败仍然回到 `before`。
-            let written = crate::ai::session_state::mutate(
-                &dir,
-                conversation_id,
-                true,
-                move |current| crate::ai::session_state::apply_update(current, &arguments_for_write),
-            )
-            .await;
+            let written =
+                crate::ai::session_state::mutate(&dir, conversation_id, true, move |current| {
+                    crate::ai::session_state::apply_update(current, &arguments_for_write)
+                })
+                .await;
             let current = match written {
                 Ok(((), saved)) => saved,
                 Err(failure) => return Err(state_write_failure(failure, &before)),
@@ -2568,9 +2575,8 @@ fn update_prompt(state: &AppState, arguments: &Value) -> Result<ToolOutcome, Too
         ));
     }
 
-    let tags = string_list_arg(arguments, "tags").unwrap_or_else(|| {
-        existing.tags.iter().map(|t| t.name.clone()).collect()
-    });
+    let tags = string_list_arg(arguments, "tags")
+        .unwrap_or_else(|| existing.tags.iter().map(|t| t.name.clone()).collect());
     let input = crate::web::inputs::PromptInput {
         title: str_arg(arguments, "title").unwrap_or_else(|| existing.title.clone()),
         kind: str_arg(arguments, "kind").unwrap_or_else(|| existing.kind.clone()),
@@ -2651,7 +2657,8 @@ fn string_list_arg(arguments: &Value, key: &str) -> Option<Vec<String>> {
 /// 与 `GET /api/capture/workflows` **同一个实现**（[`crate::comfy::comfy_dirs::workflows_json`]）——
 /// 三份目录来源、`file:<sha256>` 那把幂等钥匙、`inLibrary` 判定全都不另写一份。
 /// 各写一份的后果是"界面可列出、AI 报告不存在"。
-fn comfy_list_workflows(state: &AppState, arguments: &Value) -> Result<ToolOutcome, ToolFailure> {    let query = arguments
+fn comfy_list_workflows(state: &AppState, arguments: &Value) -> Result<ToolOutcome, ToolFailure> {
+    let query = arguments
         .get("query")
         .and_then(Value::as_str)
         .map(str::trim)
@@ -3864,10 +3871,7 @@ fn plan_progress_note(state: &AppState, conversation_id: &str) -> String {
         note.push_str("所有步骤都已标完成。");
         return note;
     }
-    note.push_str(&format!(
-        "还有 {} 步没标完成：",
-        unfinished.len()
-    ));
+    note.push_str(&format!("还有 {} 步没标完成：", unfinished.len()));
     for (index, step) in &unfinished {
         note.push_str(&format!(
             "\n{}. [{}] {}",

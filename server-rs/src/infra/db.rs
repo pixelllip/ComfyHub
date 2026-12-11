@@ -232,6 +232,16 @@ const NEW_COLUMNS: &[(&str, &str, &str)] = &[
         "locked",
         "ALTER TABLE prompts ADD COLUMN locked INTEGER NOT NULL DEFAULT 1",
     ),
+    // 配方的**节点说明书与注释框**（2026-12-11）：形如
+    // `{"nodeDocs":[{"classType":"KSampler","displayName":…,"category":…}],"notes":[{…}],"notesTruncated":2}`。
+    // 带默认值 `'{}'` → 符合加列规矩；老库补上之后是"学的时候没存过说明书"，
+    // 重新学一次同一份工作流就补上了（`source_ref` 幂等，行 id 不变）。
+    // 为什么不每次现查 `/object_info`：那是兆字节级响应，而学的那一刻看到的那一份就够用了。
+    (
+        "workflow_recipes",
+        "docs_json",
+        "ALTER TABLE workflow_recipes ADD COLUMN docs_json TEXT NOT NULL DEFAULT '{}'",
+    ),
 ];
 
 /// 给老库补上 [`NEW_COLUMNS`] 里缺的列，返回**这次真加了哪些**（`表.列`）。

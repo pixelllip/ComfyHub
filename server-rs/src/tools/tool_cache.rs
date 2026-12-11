@@ -135,6 +135,13 @@ pub fn freshness(name: &str) -> Option<Freshness> {
         | "comfy_prune_workflow"
         | "comfy_bind_recipe" => Ttl(secs(60)),
 
+        // ---- 节点定义 / 注释原文（2026-12-11）----
+        //
+        // 它们读的是 `/object_info`（进程内已按 10 分钟缓存）与磁盘上的工作流文件。
+        // 60 秒只挡"同一轮里连问几次同一个类"：装 / 卸节点包之后最多一分钟就能看到，
+        // 而真实的返工（隔几分钟再查）照样拿到新答案。
+        "comfy_describe_node" | "comfy_search_nodes" | "comfy_workflow_notes" => Ttl(secs(60)),
+
         // ---- 出网：一次请求就是一次真实的外部调用 ----
         //
         // `find_model` 最长（它会挨个问三家模型站）；`web_fetch` 的正文也不该 5 分钟内重复拉。

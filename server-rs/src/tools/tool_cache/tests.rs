@@ -332,3 +332,25 @@ fn 写操作之后缓存被清空() {
     assert!(lookup(&policy, "comfy_list_workflows", &json!({})).is_none());
     assert_eq!(entry_count(), 0);
 }
+
+/// 节点说明书三条进缓存（2026-12-11）：同一轮里连问同一个类不重算，
+/// 而"装了新节点包"最多 60 秒就能看到。
+///
+/// 判据只有 `freshness()` 一处 —— 白名单漏了它们，表现是"为了一个节点名连发两次查询"
+/// （每多一轮就是一次完整上下文的 token），而不会有任何报错。
+#[test]
+fn 节点定义三条走_60_秒缓存() {
+    let _guard = serial();
+    for name in [
+        "comfy_describe_node",
+        "comfy_search_nodes",
+        "comfy_workflow_notes",
+    ] {
+        match freshness(name) {
+            Some(Freshness::Ttl(ttl)) => assert_eq!(ttl.as_secs(), 60, "{name}"),
+            other => panic!("{name} 应当进缓存，实际 {other:?}"),
+        }
+    }
+    // 写类的照旧不进
+    assert!(freshness("comfy_submit").is_none());
+}
