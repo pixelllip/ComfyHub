@@ -143,6 +143,23 @@ $script:PlacedFile = ''
 
 function Say([string]$msg, [string]$color = 'Gray') { Write-Host $msg -ForegroundColor $color }
 
+# 剥掉工具结果里**本轮内附加的回执**（计划进度那一行），再按 JSON 解析。
+#
+# 2026-12-11 审计 R2 起，成功工具结果的尾部会带 `（计划进度 x/y；…）`（有时还有
+# 「会话状态里的计划」那句）。它们是给模型看的附加说明，不是工具返回值本身 ——
+# 直接 `ConvertFrom-Json` 会报"Unexpected character: 工"。
+function Strip-ToolReceipt([string]$text) {
+    if (-not $text) { return '' }
+    $markers = @("`n`n（计划进度 ", "`n`n（会话状态里的计划：")
+    $cut = -1
+    foreach ($m in $markers) {
+        $i = $text.LastIndexOf($m, [System.StringComparison]::Ordinal)
+        if ($i -gt $cut) { $cut = $i }
+    }
+    if ($cut -ge 0 -and $text.TrimEnd().EndsWith('）')) { return $text.Substring(0, $cut) }
+    return $text
+}
+
 function Check([string]$name, $ok, [string]$detail = '') {
     # `$ok` 故意不强类型：`-match` / `-contains` 会返回数组，强类型参数当场抛绑定错误，
     # 而那个错误会让后面所有断言**静默跳过**、脚本还报"全部通过"（踩过）。
@@ -417,7 +434,7 @@ try {
         Check '阶段一 Run 结束（complete）' ($assistantA -and $assistantA.status -eq 'complete') $assistantA.status
         $submitA = @($assistantA.parts | Where-Object { $_.type -eq 'tool_result' -and $_.jsonPayload.name -eq 'comfy_submit' }) |
             Select-Object -First 1
-        $stage1 = if ($submitA) { $submitA.text | ConvertFrom-Json } else { $null }
+        $stage1 = if ($submitA) { ConvertFrom-Json (Strip-ToolReceipt $submitA.text) } else { $null }
         Check '阶段一产物入库（mediaIds 非空）' ($stage1 -and @($stage1.mediaIds).Count -ge 1) ($stage1 | ConvertTo-Json -Compress)
         if ($stage1 -and $stage1.mediaIds) {
             $PersonMediaId = [int]@($stage1.mediaIds)[0]
@@ -479,9 +496,9 @@ try {
     $byName = @{}
     foreach ($r in $results) { $byName[$r.jsonPayload.name] = $r }
     $placed = $null; $mask = $null; $submitted = $null
-    if ($byName.ContainsKey('comfy_use_attachment')) { $placed = $byName['comfy_use_attachment'].text | ConvertFrom-Json }
-    if ($byName.ContainsKey('comfy_make_mask')) { $mask = $byName['comfy_make_mask'].text | ConvertFrom-Json }
-    if ($byName.ContainsKey('comfy_submit')) { $submitted = $byName['comfy_submit'].text | ConvertFrom-Json }
+    if ($byName.ContainsKey('comfy_use_attachment')) { $placed = ConvertFrom-Json (Strip-ToolReceipt $byName['comfy_use_attachment'].text) }
+    if ($byName.ContainsKey('comfy_make_mask')) { $mask = ConvertFrom-Json (Strip-ToolReceipt $byName['comfy_make_mask'].text) }
+    if ($byName.ContainsKey('comfy_submit')) { $submitted = ConvertFrom-Json (Strip-ToolReceipt $byName['comfy_submit'].text) }
 
     Check '投放结果里给了 filename' ($placed -and $placed.filename) ($placed | ConvertTo-Json -Compress)
     # ★ 这条是"写对了目录"的硬证据：实例真正在读的就是这一份
@@ -541,7 +558,7 @@ try {
     # （`appliedOverrides` 是工具自己报的"我改了哪几个键"，比正文里的叙述硬）
     if ($PersonMediaId -gt 0) {
         $person = $null
-        if ($byName.ContainsKey('comfy_use_media')) { $person = $byName['comfy_use_media'].text | ConvertFrom-Json }
+        if ($byName.ContainsKey('comfy_use_media')) { $person = ConvertFrom-Json (Strip-ToolReceipt $byName['comfy_use_media'].text) }
         Check '阶段一产物被投放进了 input 目录' `
             ($person -and $person.filename -and (Test-Path (Join-Path $instanceInput $person.filename))) `
             ($person | ConvertTo-Json -Compress)
@@ -783,7 +800,7 @@ try {
         $r2 = @($assistant2.parts | Where-Object { $_.type -eq 'tool_result' }) | Select-Object -First 1
         Check '画廊产物投放工具被调到了' ($r2 -and $r2.jsonPayload.name -eq 'comfy_use_media') $r2.jsonPayload.name
         if ($r2) {
-            $placed2 = $r2.text | ConvertFrom-Json
+            $placed2 = ConvertFrom-Json (Strip-ToolReceipt $r2.text)
             Check '投放的画廊产物带原图尺寸' ($placed2.width -eq $canvasW -and $placed2.height -eq $canvasH) `
                 "$($placed2.width)x$($placed2.height) / 画布 ${canvasW}x${canvasH}"
             Check '画廊产物也落进了实例在用的 input 目录' (Test-Path (Join-Path $instanceInput $placed2.filename)) $placed2.filename

@@ -71,6 +71,24 @@ $script:Checks = 0
 
 function Say([string]$msg, [string]$color = 'Gray') { Write-Host $msg -ForegroundColor $color }
 
+# 剥掉工具结果里**本轮内附加的回执**（计划进度那一行），再按 JSON 解析。
+#
+# 2026-12-11 审计 R2 起，成功工具结果的尾部会带 `（计划进度 x/y；…）`（有时还有
+# 「会话状态里的计划」那句）。它们是给模型看的**附加说明**，不是工具返回值本身 ——
+# 直接 `ConvertFrom-Json` 会报"Unexpected character: 工"。这里从最后一个空行 +
+# 左括号开始截掉，只留下工具原本的 JSON。
+function Strip-ToolReceipt([string]$text) {
+    if (-not $text) { return '' }
+    $markers = @("`n`n（计划进度 ", "`n`n（会话状态里的计划：")
+    $cut = -1
+    foreach ($m in $markers) {
+        $i = $text.LastIndexOf($m, [System.StringComparison]::Ordinal)
+        if ($i -gt $cut) { $cut = $i }
+    }
+    if ($cut -ge 0 -and $text.TrimEnd().EndsWith('）')) { return $text.Substring(0, $cut) }
+    return $text
+}
+
 function Check([string]$name, $ok, [string]$detail = '') {
     # `$ok` 故意不强类型（`[bool]`）：`-match` / `-contains` 这类表达式可能返回**数组**，
     # 强类型参数会当场抛绑定错误 —— 而那个错误会让后面所有断言**静默跳过**、脚本还报"全部通过"
@@ -405,7 +423,7 @@ try {
     Check '结果里带 mediaIds（界面据此贴画廊入口卡）' `
         ($null -ne $payload -and $payload.mediaIds.Count -ge 1) ($payload | ConvertTo-Json -Compress)
     $content = $null
-    if ($tr) { $content = $tr.text | ConvertFrom-Json }
+    if ($tr) { $content = Strip-ToolReceipt $tr.text | ConvertFrom-Json }
     Check '工具回给模型的正文说 status=success' ($null -ne $content -and $content.status -eq 'success') $tr.text
     Check '正文里的 appliedOverrides 如实记录了改了什么' `
         ($null -ne $content -and $content.appliedOverrides.Count -ge 1) $tr.text
@@ -504,7 +522,7 @@ try {
     Check 'comfy_load_workflow 载入成功（ok=true）' `
         ($null -ne $loadTr -and $loadTr.jsonPayload.ok -eq $true) $(if ($loadTr) { $loadTr.text } else { '没有 tool_result' })
     $loaded = $null
-    if ($loadTr -and $loadTr.jsonPayload.ok -eq $true) { $loaded = $loadTr.text | ConvertFrom-Json }
+    if ($loadTr -and $loadTr.jsonPayload.ok -eq $true) { $loaded = Strip-ToolReceipt $loadTr.text | ConvertFrom-Json }
     Check '按界面格式识别（format=ui）' ($null -ne $loaded -and $loaded.format -eq 'ui') $(if ($loaded) { $loaded.format })
     Check '转换出 6 个可提交节点' ($null -ne $loaded -and $loaded.nodeCount -eq 6) $(if ($loaded) { $loaded.nodeCount })
     Check '返回了可直接提交的 promptId' ($null -ne $loaded -and $loaded.promptId -gt 0) $(if ($loaded) { $loaded.promptId })
@@ -640,7 +658,7 @@ try {
     Check '转不出来的那份也能读进来（ok=true）' ($null -ne $gapLoad -and $gapLoad.jsonPayload.ok -eq $true) `
         $(if ($gapLoad) { $gapLoad.text } else { '没有 comfy_load_workflow 的结果' })
     $gapLoaded = $null
-    if ($gapLoad -and $gapLoad.jsonPayload.ok -eq $true) { $gapLoaded = $gapLoad.text | ConvertFrom-Json }
+    if ($gapLoad -and $gapLoad.jsonPayload.ok -eq $true) { $gapLoaded = Strip-ToolReceipt $gapLoad.text | ConvertFrom-Json }
     Check '如实标成 runnable=false（缺口没补之前不能跑）' `
         ($null -ne $gapLoaded -and $gapLoaded.runnable -eq $false) $(if ($gapLoaded) { $gapLoaded.runnable })
     Check '点名摘掉了哪个前端节点（Anything Everywhere）' `
@@ -654,7 +672,7 @@ try {
     Check '补完线之后提交成功（ok=true）' ($null -ne $gapSubmit -and $gapSubmit.jsonPayload.ok -eq $true) `
         $(if ($gapSubmit) { $gapSubmit.text } else { '没有 comfy_submit 的结果' })
     if ($gapSubmit -and $gapSubmit.jsonPayload.ok -eq $true) {
-        $gapOut = $gapSubmit.text | ConvertFrom-Json
+        $gapOut = Strip-ToolReceipt $gapSubmit.text | ConvertFrom-Json
         $script:GapPromptId = $gapOut.promptId
         $createdMediaIds += @($gapSubmit.jsonPayload.mediaIds)
         $appliedGap = @($gapOut.appliedOverrides) | Where-Object { $_ -match '8\.vae' }
@@ -723,7 +741,7 @@ try {
         ($null -ne $listTr -and $listTr.jsonPayload.ok -eq $true) `
         $(if ($listTr) { $listTr.text } else { '没有 comfy_list_workflows 的结果' })
     if ($listTr -and $listTr.jsonPayload.ok -eq $true) {
-        $listOut = $listTr.text | ConvertFrom-Json
+        $listOut = Strip-ToolReceipt $listTr.text | ConvertFrom-Json
         $hitAi = @($listOut.files) | Where-Object { $_.name -eq 'e2e_local_workflow.json' } | Select-Object -First 1
         Check 'AI 拿到了那份文件的完整路径（不必再让用户报路径）' `
             ($null -ne $hitAi -and $hitAi.path -eq $localWfPath) $(if ($hitAi) { $hitAi.path })

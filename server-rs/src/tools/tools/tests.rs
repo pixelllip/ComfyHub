@@ -1102,6 +1102,12 @@ fn ask_follow_up_是收尾提问_不阻塞也不随_run_失效() {
 fn 写会话状态失败时回读当前状态并给合法示例() {
     use crate::web::routes::AppState;
 
+    // 这几条工具都走会话锁（`session_state::mutate`），要一个运行时才 await 得起来。
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
     let dir = crate::infra::testpaths::scratch("state-write-failure");
     std::fs::create_dir_all(dir.join("media")).unwrap();
     let conn = crate::infra::db::open_memory().unwrap();
@@ -1125,6 +1131,7 @@ fn 写会话状态失败时回读当前状态并给合法示例() {
         }),
         &mut ToolSession::default(),
     )
+    .await
     .unwrap_err();
     assert_eq!(failure.code, "INVALID_ARGUMENT");
     assert!(
@@ -1149,6 +1156,148 @@ fn 写会话状态失败时回读当前状态并给合法示例() {
     assert_eq!(after.plan.len(), 1);
     assert_eq!(after.plan[0].status, "done");
 
+    std::fs::remove_dir_all(dir).ok();
+    });
+}
+
+/// 状态文件**读不了**时：不许当成空状态写回去，也不许谎报"已更新"。
+///
+/// 2026-12-11 审计 P1-2：以前坏文件按空状态处理，下一次 `update` 就用空状态整篇
+/// 覆盖 —— 一瞬间的坏文件等于把整场会话的 task / plan / facts 全清掉。
+#[test]
+fn 状态文件读不了时拒绝覆盖并如实报错() {
+    use crate::web::routes::AppState;
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let dir = crate::infra::testpaths::scratch("state-unreadable");
+        std::fs::create_dir_all(dir.join("media")).unwrap();
+        let state = AppState::new(
+            crate::infra::db::open_memory().unwrap(),
+            ":memory:",
+            dir.join("media"),
+        );
+        let state_dir = crate::ai::session_state::dir(&dir.join("ai"));
+        std::fs::create_dir_all(&state_dir).unwrap();
+        let path = state_dir.join("c1.json");
+        std::fs::write(&path, "{不是 JSON").unwrap();
+
+        let failure = session_state_tool(
+            &state,
+            "c1",
+            &json!({"action": "update", "task": "新的任务"}),
+            &mut ToolSession::default(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(failure.code, "STATE_READ_FAILED", "{}", failure.message);
+        assert!(
+            failure.message.contains("没有生效")
+                && failure.message.contains("一个字节都没动"),
+            "要明说这次没有覆盖它：{}",
+            failure.message
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "{不是 JSON",
+            "读不了的坏文件不许被空状态覆盖"
+        );
+
+        // 读也一样：如实说"读不了"，而不是让模型以为状态是空的。
+        let read = session_state_tool(
+            &state,
+            "c1",
+            &json!({"action": "read"}),
+            &mut ToolSession::default(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            read.content.contains("读不了") && read.content.contains("不代表状态是空的"),
+            "{}",
+            read.content
+        );
+        assert_eq!(read.payload["readable"], json!(false));
+
+        std::fs::remove_dir_all(dir).ok();
+    });
+}
+
+/// 一个会话被两个写入者同时改（工具写 plan + 收尾记计数），**两边的改动都要在**。
+///
+/// 2026-12-11 审计 P1-1：以前各自"读整篇 → 改一处 → 整篇写"，后写的把先写的盖掉；
+/// 而且所有写入共用同一个 `.json.tmp`，并发时还会互相踩临时文件。
+/// 现在按会话串行化读改写，临时文件每次唯一 —— 这条用例钉的是"不丢账"。
+#[test]
+fn 同会话并发写入不会互相覆盖() {
+    let dir = crate::infra::testpaths::scratch("state-concurrent");
+    let state_dir = crate::ai::session_state::dir(&dir);
+    let mut seed = crate::ai::session_state::SessionState::default();
+    seed.task = "把发色调成冷银".into();
+    crate::ai::session_state::save(&state_dir, "c1", &seed).unwrap();
+    let before = crate::ai::session_state::read(&state_dir, "c1").0.updated_at;
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let mut handles = Vec::new();
+        for _ in 0..16 {
+            let dir = state_dir.clone();
+            handles.push(tokio::spawn(async move {
+                crate::ai::session_state::mutate(
+                    &dir,
+                    "c1",
+                    false,
+                    |current| {
+                        crate::ai::session_state::bump_counter(current, "runs", 1);
+                        crate::ai::session_state::remember_loaded_skill(
+                            current,
+                            "anima-prompt",
+                            "3f5c04eb06a716a1",
+                            "2026-12-11T10:00:00Z",
+                        );
+                        Ok(())
+                    },
+                )
+                .await
+            }));
+        }
+        for handle in handles {
+            handle.await.unwrap().unwrap();
+        }
+        // 同时一路改内容（会刷新 updatedAt），一路记计数（不许刷新）。
+        let dir = state_dir.clone();
+        crate::ai::session_state::mutate(&dir, "c1", true, |current| {
+            current.open_questions = vec!["要不要 NSFW".into()];
+            Ok(())
+        })
+        .await
+        .unwrap();
+    });
+
+    let (after, warning) = crate::ai::session_state::read(&state_dir, "c1");
+    assert!(warning.is_none(), "{warning:?}");
+    assert_eq!(after.task, "把发色调成冷银", "并发的计数写入不许吞掉任务");
+    assert_eq!(after.counters.get("runs"), Some(&16), "16 次 +1 一次都不能丢");
+    assert_eq!(after.loaded_skills.len(), 1, "同名只会有一条");
+    assert_eq!(after.open_questions, vec!["要不要 NSFW".to_string()]);
+    assert!(
+        after.updated_at >= before,
+        "内容写入要刷新时间：{} / {}",
+        before,
+        after.updated_at
+    );
+    let leftover = std::fs::read_dir(&state_dir)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .any(|entry| entry.path().extension().is_some_and(|ext| ext == "tmp"));
+    assert!(!leftover, "并发写入不许留下临时文件");
     std::fs::remove_dir_all(dir).ok();
 }
 
@@ -1559,9 +1708,20 @@ fn 内置的美学两份_能被_load_skill_读到() {
         "用例的项目根必须就是 scratch（否则读的是别的投放口）"
     );
     let result = (|| -> Result<(), String> {
+        // `load_skill` 成功后会写会话状态，走的是会话锁 —— 要一个运行时。
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         for name in ["aesthetic-direction", "style-reverse"] {
             let mut session = ToolSession::default();
-            let out = load_skill(&state, "conv-test", &json!({ "name": name }), &mut session)
+            let out = rt
+                .block_on(load_skill(
+                    &state,
+                    "conv-test",
+                    &json!({ "name": name }),
+                    &mut session,
+                ))
                 .map_err(|e| format!("{name} 加载失败：{}", e.message))?;
             let content = out.content;
             if !content.starts_with(&format!("<skill_content name=\"{name}\"")) {
@@ -1682,8 +1842,18 @@ fn load_skill_的正文整份回给模型_别的工具照旧截断() {
         scratch.join("media"),
     );
     let result = (|| -> Result<(), String> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         let mut session = ToolSession::default();
-        let out = load_skill(&state, "conv-test", &json!({ "name": "long-skill" }), &mut session)
+        let out = rt
+            .block_on(load_skill(
+                &state,
+                "conv-test",
+                &json!({ "name": "long-skill" }),
+                &mut session,
+            ))
             .map_err(|e| format!("加载失败：{}", e.message))?;
         if !out.keep_whole {
             return Err("load_skill 没有声明\"整份回给模型\"".to_string());
@@ -1786,8 +1956,18 @@ fn load_skill_正文带附件清单_但只列不载() {
         scratch.join("media"),
     );
     let result = (|| -> Result<(), String> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         let mut session = ToolSession::default();
-        let out = load_skill(&state, "conv-test", &json!({ "name": "with-refs" }), &mut session)
+        let out = rt
+            .block_on(load_skill(
+                &state,
+                "conv-test",
+                &json!({ "name": "with-refs" }),
+                &mut session,
+            ))
             .map_err(|e| format!("加载失败：{}", e.message))?;
 
         // ① 清单在正文里，路径与用途都在
@@ -1815,7 +1995,13 @@ fn load_skill_正文带附件清单_但只列不载() {
 
         // ③ 平铺 skill 不挂空清单
         let mut session2 = ToolSession::default();
-        let flat = load_skill(&state, "conv-test", &json!({ "name": "flat-one" }), &mut session2)
+        let flat = rt
+            .block_on(load_skill(
+                &state,
+                "conv-test",
+                &json!({ "name": "flat-one" }),
+                &mut session2,
+            ))
             .map_err(|e| format!("加载平铺 skill 失败：{}", e.message))?;
         if flat.content.contains("read_skill_file") {
             return Err("平铺 skill 不该拼附件清单".to_string());

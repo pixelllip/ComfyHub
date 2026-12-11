@@ -2577,6 +2577,193 @@ async fn related_memory_is_attached_to_the_question_not_the_system_prompt() {
     gateway.abort();
 }
 
+/// 假网关：全程**一个工具都不调**（第 1 轮就直接正文收口），记录每一轮请求体。
+async fn plain_reply_gateway() -> (
+    String,
+    tokio::task::JoinHandle<()>,
+    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+) {
+    use tokio::io::AsyncWriteExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+    let recorder = seen.clone();
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let recorder = recorder.clone();
+            tokio::spawn(async move {
+                let request = String::from_utf8_lossy(&read_request(&mut socket).await).to_string();
+                recorder.lock().unwrap().push(request);
+                let _ = socket
+                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n")
+                    .await;
+                for frame in [
+                    r#"{"choices":[{"delta":{"content":"这一轮不用工具。"}}]}"#,
+                    r#"{"choices":[{"finish_reason":"stop"}]}"#,
+                    "[DONE]",
+                ] {
+                    let payload = if frame == "[DONE]" {
+                        "data: [DONE]\n\n".to_string()
+                    } else {
+                        format!("data: {frame}\n\n")
+                    };
+                    if socket.write_all(payload.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    let _ = socket.flush().await;
+                }
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+    (format!("http://{addr}/v1"), handle, seen)
+}
+
+/// 先往会话状态里写一份"还有一步没做完"的计划（模型之前某一轮写的）。
+fn seed_state_plan(state: &comfyhub_server_rs::web::routes::AppState, doing_step: &str) {
+    let dir = comfyhub_server_rs::ai::session_state::dir(
+        &state.media_dir().parent().unwrap().join("ai"),
+    );
+    let mut snapshot = comfyhub_server_rs::ai::session_state::SessionState::default();
+    snapshot.task = "给这个角色出两组图".into();
+    snapshot.plan = vec![
+        comfyhub_server_rs::ai::session_state::PlanStep {
+            step: "定风格".into(),
+            status: "done".into(),
+        },
+        comfyhub_server_rs::ai::session_state::PlanStep {
+            step: doing_step.into(),
+            status: "doing".into(),
+        },
+    ];
+    comfyhub_server_rs::ai::session_state::save(&dir, "conv-0", &snapshot).unwrap();
+    // 前提：执行器读的正是这一份（否则后面的断言测的是别的东西）。
+    let (loaded, warning) = comfyhub_server_rs::ai::session_state::read(&dir, "conv-0");
+    assert!(
+        warning.is_none() && loaded.plan.len() == 2 && loaded.task == "给这个角色出两组图",
+        "用例前提：状态要真的写进了执行器读的那个位置（{warning:?}）"
+    );
+}
+
+/// R2 的**端到端**：工具执行成功之后，下一次发给上游的工具结果里必须带计划进度。
+///
+/// 2026-12-11 审计：以前只有 `progress_line()` 的字符串用例，"工具执行 → trailing →
+/// 下一轮请求"这条接线没有任何用例盯着 —— 把执行器里那几行删掉，测试照样全绿。
+#[tokio::test]
+async fn progress_line_reaches_the_next_upstream_round_after_a_tool() {
+    let state = state();
+    seed_provider_and_model(&state);
+    seed_state_plan(&state, "PROGRESS_E2E_STEP");
+    // `list_dir` 的默认路径是**项目根下的 comfyui**：那条路径不存在时会直接失败，
+    // 而进度行只挂在**成功**的工具结果上（R2 的前提：真的跑过一次）。
+    std::fs::create_dir_all(state.project_root().join("comfyui").join("probe")).unwrap();
+    // 本文件的用例共用 `conv-0` 与进程级的工具结果缓存：别的用例先跑过会留下一条
+    // `list_dir {}` 的命中，这里取到的就是**别人的输出**（那一次没有进度行）。
+    // 这是**用例之间**的串扰，不是执行器的问题 —— 先清一次缓存再起 Run。
+    comfyhub_server_rs::tools::tool_cache::invalidate_all();
+    let (base_url, gateway, seen) = tool_call_then_reply_gateway(
+        "list_dir",
+        serde_json::json!({}).to_string(),
+    )
+    .await;
+    point_at_gateway(&state, &base_url);
+
+    let (_run_id, _assistant_id, run) = start_run_and_wait(&state, "先看看目录").await;
+    assert_eq!(run["status"], "completed", "{run}");
+
+    let bodies = seen.lock().unwrap().clone();
+    assert!(bodies.len() >= 2, "至少两轮：工具往返之后要再发一次：{}", bodies.len());
+    let second = &bodies[1];
+    assert!(
+        second.contains(r#""role":"tool""#),
+        "第二轮里要有工具结果这一轮：{second}"
+    );
+    // 进度行里带一个用例私有的标记：同一份计划可能在本文件别的用例里落过盘（它们共用
+    // `conv-0` 这个会话 id），用通用字符串会不知道自己量的是谁那份。
+    assert!(
+        second.contains("计划进度 1/2") && second.contains("PROGRESS_E2E_STEP"),
+        "工具结果后面必须附计划进度，模型本轮才看得到回报：{second}"
+    );
+    gateway.abort();
+}
+
+/// R2 的**兜底**：这一跑一个工具都没调（模型直接被要求收尾）时，结尾要把计划如实说出来。
+///
+/// 以前这条路上模型一行计划都看不到 —— 模型没有理由去改状态，用户看到的计划就永远
+/// 停在 doing（审计现场：85 张收尾卡里 78 张永久 pending）。
+#[tokio::test]
+async fn a_run_without_tools_still_reports_the_plan_at_the_end() {
+    let state = state();
+    seed_provider_and_model(&state);
+    seed_state_plan(&state, "写两组提示词");
+    let (base_url, gateway, _seen) = plain_reply_gateway().await;
+    point_at_gateway(&state, &base_url);
+
+    let (_run_id, assistant_id, run) = start_run_and_wait(&state, "随便聊聊").await;
+    assert_eq!(run["status"], "completed", "{run}");
+
+    let text = assistant_text(&state, &assistant_id);
+    assert!(
+        text.starts_with("这一轮不用工具。") && text.contains("会话状态里的计划：计划进度 1/2"),
+        "没调工具的一跑也要在结尾如实报计划：{text}"
+    );
+    assert!(
+        text.contains("改成 done") && text.contains("别让计划停在「进行中」"),
+        "还挂着 doing 时要给出下一步：{text}"
+    );
+    gateway.abort();
+}
+
+/// 同一个提醒不在回复里说两遍：上一轮工具结果已经报过**同一份**进度，且没有挂着 doing。
+#[tokio::test]
+async fn a_plan_already_reported_without_doing_is_not_repeated_at_the_end() {
+    let state = state();
+    seed_provider_and_model(&state);
+    seed_state_plan(&state, "写两组提示词");
+    // 这一跑开始前已经没有 doing：进度行会随工具结果报一次，收尾不再重复。
+    let dir = comfyhub_server_rs::ai::session_state::dir(
+        &state.media_dir().parent().unwrap().join("ai"),
+    );
+    comfyhub_server_rs::ai::session_state::record_finish(&dir, "conv-0", true, |snapshot| {
+        for step in &mut snapshot.plan {
+            step.status = "done".into();
+        }
+        Ok(())
+    })
+    .unwrap();
+    let (loaded, warning) = comfyhub_server_rs::ai::session_state::read(&dir, "conv-0");
+    assert!(
+        warning.is_none() && loaded.plan.iter().all(|step| step.status == "done"),
+        "用例前提：计划要真的改成全 done（{warning:?}）"
+    );
+    // ⚠ 进度行必须在**模型发出工具调用之前**就写好：执行器在报进度那一刻现读磁盘，
+    // 写完再起 Run（`start_run_and_wait`）才测得到"工具结果后面附了进度"。
+    // 同样要先清缓存：命中缓存的那一次连执行都没执行，进度行自然没有。
+    // 而且 `list_dir` 的默认路径（项目根下的 `comfyui`）必须真的存在 —— 不存在时那次调用
+    // 会**直接失败**，而进度行只挂在成功的结果上。
+    std::fs::create_dir_all(state.project_root().join("comfyui").join("probe")).unwrap();
+    comfyhub_server_rs::tools::tool_cache::invalidate_all();
+    let (base_url, gateway, _seen) = tool_call_then_reply_gateway(
+        "list_dir",
+        serde_json::json!({}).to_string(),
+    )
+    .await;
+    point_at_gateway(&state, &base_url);
+
+    let (_run_id, assistant_id, run) = start_run_and_wait(&state, "先看看目录").await;
+    assert_eq!(run["status"], "completed", "{run}");
+    let text = assistant_text(&state, &assistant_id);
+    assert_eq!(
+        text, "收口了",
+        "已经用同一份进度报过、且没挂着 doing，就不该在结尾再补：{text}"
+    );
+    gateway.abort();
+}
+
 /// 上下文预算（S1b，2026-12-08）：模型声明了 `context_window` 且历史超预算时，
 /// **按整条消息丢最旧的**，并在系统提示里如实报省略条数 —— 不许静默。
 #[tokio::test]

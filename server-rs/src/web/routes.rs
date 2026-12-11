@@ -1075,10 +1075,11 @@ async fn ai_conversation_state(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     crate::ai::conversations::get(&state, &id)?;
     let dir = crate::ai::session_state::dir(&memory_dir(&state));
-    let (snapshot, warning) = crate::ai::session_state::read(&dir, &id);
-    if let Some(warning) = warning {
+    let loaded = crate::ai::session_state::load(&dir, &id);
+    if let Some(warning) = loaded.warning() {
         eprintln!("[ai] {warning}");
     }
+    let snapshot = loaded.snapshot();
     Ok(Json(json!({
         "task": snapshot.task,
         "plan": snapshot.plan,
@@ -1090,6 +1091,10 @@ async fn ai_conversation_state(
         "openQuestions": snapshot.open_questions,
         "updatedAt": snapshot.updated_at,
         "doneSteps": snapshot.done_steps(),
+        // 状态文件读不了时**如实告诉界面**（2026-12-11 审计 P1-2）：
+        // 只回一份空状态的话，界面会显示"还没开始记录"—— 把"读不出来"谎报成"没记过"。
+        // 有这一项时 `state` 里那几项是空的，界面必须画错误、不画空状态。
+        "readError": loaded.warning(),
     })))
 }
 

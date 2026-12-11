@@ -420,10 +420,75 @@ class _CapabilityChip extends StatelessWidget {
 /// 结果自动沉淀的「最近产出」完全不可见，用户看到的是一张像是"什么都没记"的卡
 /// （现场：状态里只有一条事实，卡片只剩「计划 0/0」）。现在四段各自独立，
 /// 每段自己说自己的空状态；计划行首按状态给图标，`doing` 是转圈。
-class _SessionStatePanel extends StatelessWidget {
+///
+/// 2026-12-11 审计 R5 补：`doing` 的"过时"判据与"更新于"必须**随时间自己走**。
+/// 以前只在 `build` 里算一次，而这张卡不会自己重建（右侧栏每 5 秒刷的只是 ComfyUI）——
+/// 页面静置跨过两小时，转圈照旧转、"1 小时前"也不会前进。所以这里带一个只在
+/// 有余量时才装上的一分钟重算定时器（计划里没有 `doing`、或已经过阈值时立即撤掉）。
+class _SessionStatePanel extends StatefulWidget {
   final AiWorkspaceStore store;
 
   const _SessionStatePanel({required this.store});
+
+  @override
+  State<_SessionStatePanel> createState() => _SessionStatePanelState();
+}
+
+class _SessionStatePanelState extends State<_SessionStatePanel> {
+  AiWorkspaceStore get store => widget.store;
+
+  /// 状态超过这么久没更新：`doing` 不再当"正在跑"，改为"可能过时"。
+  /// 两小时：一次正常的 Run 很少超过它，而用户回来时最想知道的就是"这还是不是现在的"。
+  static const Duration _staleAfter = Duration(hours: 2);
+
+  /// 「更新于」的重算间隔：分钟级展示，一分钟一次足够。
+  static const Duration _tick = Duration(minutes: 1);
+
+  Timer? _clock;
+
+  bool _isStale(DateTime updated) =>
+      DateTime.now().toUtc().difference(updated.toUtc()) > _staleAfter;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncClock();
+  }
+
+  @override
+  void dispose() {
+    _clock?.cancel();
+    super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant _SessionStatePanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncClock();
+  }
+
+  /// 只在"还会变"的时候装定时器：计划里有 `doing`、且还没过阈值。
+  ///
+  /// 判据是**单调**的 —— 过了阈值（或根本没有 `doing`）之后这张卡不会再变，
+  /// 定时器立刻收掉；于是它不会常驻，也不会在没有意义时每分钟重建一次侧栏。
+  void _syncClock() {
+    final state = store.sessionState;
+    final updated = DateTime.tryParse(state.updatedAt);
+    final needsClock = !state.isEmpty &&
+        updated != null &&
+        !_isStale(updated) &&
+        state.plan.any((step) => step.status == 'doing');
+    if (needsClock) {
+      _clock ??= Timer.periodic(_tick, (_) {
+        if (!mounted) return;
+        setState(() {});
+        _syncClock();
+      });
+    } else {
+      _clock?.cancel();
+      _clock = null;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -441,8 +506,12 @@ class _SessionStatePanel extends StatelessWidget {
     // 它能回答"这是两小时前的状态吗"。`doing` 超过这个时长还挂着，多半是模型
     // 忘了改状态，界面上不能再装作"正在跑"（2026-12-11 审计 R5）。
     final updated = DateTime.tryParse(state.updatedAt);
-    final stale = updated != null &&
-        DateTime.now().toUtc().difference(updated.toUtc()) > _staleAfter;
+    final stale = updated != null && _isStale(updated);
+    // 数据在 build 之外变了（事件流 / 手动刷新后重新拉）也要对齐定时器；
+    // build 里不能 setState，排到下一帧再做（幂等：判据没变就什么都不动）。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _syncClock();
+    });
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -479,9 +548,20 @@ class _SessionStatePanel extends StatelessWidget {
           ],
         ),
         if (store.sessionStateError != null)
-          Text(
-            '会话状态不可用，${store.sessionStateError}',
-            style: theme.textTheme.bodySmall,
+          // 读不了就是"读不了"：原因原样给用户，并明说后端这次没有动那份文件
+          //（2026-12-11 审计 P1-2：以前这里画的是"还没开始记录"，把故障谎报成空白）。
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '会话状态不可用，${store.sessionStateError}',
+                style: theme.textTheme.bodySmall,
+              ),
+              Text(
+                '这份状态这次没有被覆盖；处理好那个文件后点右上角刷新。',
+                style: muted,
+              ),
+            ],
           )
         else if (state.isEmpty)
           Text(
@@ -590,10 +670,6 @@ class _SessionStatePanel extends StatelessWidget {
 
   /// 已加载 Skill 最多画几条（同上：截断要说明）。
   static const int _maxSkillsShown = 6;
-
-  /// 状态超过这么久没更新：`doing` 不再当"正在跑"，改为"可能过时"。
-  /// 两小时：一次正常的 Run 很少超过它，而用户回来时最想知道的就是"这还是不是现在的"。
-  static const Duration _staleAfter = Duration(hours: 2);
 
   Widget _planRow(ThemeData theme, AiSessionPlanStep step, bool stale) {
     final done = step.status == 'done';

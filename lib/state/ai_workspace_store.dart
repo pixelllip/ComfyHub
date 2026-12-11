@@ -1055,7 +1055,12 @@ class AiWorkspaceStore extends ChangeNotifier {
       notifyListeners();
     } catch (e) {
       // 静默路径不覆盖已有的错误说明（顺带对齐失败不该抹掉上一次的真错误）。
-      if (!silent) {
+      //
+      // ⚠ 例外：**状态文件读不了**（`AiSessionStateUnreadable`）必须报出来 ——
+      // 它不是"这次没拉到"，而是"磁盘上那份读不出来"。静默吞掉的话，右侧栏那张卡
+      // 会停在上一次的数据上，看起来一切正常（2026-12-11 审计 P1-2）。
+      final mustReport = !silent || e is AiSessionStateUnreadable;
+      if (mustReport) {
         sessionStateError = '$e';
         notifyListeners();
       }

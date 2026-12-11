@@ -336,15 +336,23 @@ class AiApiClient {
   // **只读**：写入只走模型的 `session_state` 工具（两条写路径一定会打架）。
   // 后端把"这条会话不存在"回成 400 CONFIG_ERROR —— 界面照常把它显示成错误，
   // 不能悄悄当成"还没有状态"。
-  Future<AiSessionState> sessionState(String conversationId) async =>
-      AiSessionState.fromJson(
-        Map<String, dynamic>.from(
-          await _get(
-                '/api/ai/conversations/${Uri.encodeComponent(conversationId)}/state',
-              )
-              as Map,
-        ),
-      );
+  //
+  // "状态文件在、但读不了"走的是**同一个出口**：后端会如实回 `readError`，
+  // 这里把它抛成异常，让右侧栏画"不可用 + 原因"，而不是一条假空状态
+  // （2026-12-11 审计 P1-2：读不出来被画成"还没开始记录"）。
+  Future<AiSessionState> sessionState(String conversationId) async {
+    final json = Map<String, dynamic>.from(
+      await _get(
+            '/api/ai/conversations/${Uri.encodeComponent(conversationId)}/state',
+          )
+          as Map,
+    );
+    final readError = (json['readError'] ?? '').toString().trim();
+    if (readError.isNotEmpty) {
+      throw AiSessionStateUnreadable(readError);
+    }
+    return AiSessionState.fromJson(json);
+  }
 
   // --- 卡片库：角色卡 / 画风卡（2026-10-21）------------------------------
   //
@@ -1094,4 +1102,18 @@ class AiApiException implements Exception {
 
   @override
   String toString() => message;
+}
+
+/// 状态文件在、但**读不了**（权限 / I/O / JSON 坏）。
+///
+/// 与"这条会话还没有状态"是两句话：后端回 200 但带 `readError`，这里把它变成异常，
+/// 界面画"不可用 + 原因"，绝不画成"还没开始记录"（2026-12-11 审计 P1-2）。
+/// `message` 末句会明说"这次没有覆盖它" —— 后端没动那份文件，直接把原话给用户。
+class AiSessionStateUnreadable implements Exception {
+  final String detail;
+
+  AiSessionStateUnreadable(this.detail);
+
+  @override
+  String toString() => detail;
 }

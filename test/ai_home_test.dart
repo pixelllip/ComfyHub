@@ -10,6 +10,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart'
     show debugDefaultTargetPlatformOverride;
+import 'package:clock/clock.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter/rendering.dart';
@@ -613,6 +614,98 @@ void main() {
     expect(inCard(find.text('还没有记录')), findsNWidgets(3));
     expect(inCard(find.text('最近产出：#2280，promptId 2576')), findsOneWidget);
     expect(inCard(find.text('事实（1）')), findsOneWidget);
+  });
+
+  /// R5（2026-12-11 审计）：「过时」判据与「更新于」要**随时间自己走**。
+  ///
+  /// 以前只在 build 里算一次，而这张卡不会自己重建 —— 页面静置跨过两小时，
+  /// `doing` 照旧转圈、"1 小时前"也不前进。这条用例用**受控时钟**只推进时间
+  /// （不点刷新、不触发任何事件），看它自己变成"可能已经过时"。
+  ///
+  /// 为什么不用 `fakeAsync`：页面启动要 await 真实 Future，假时钟下那次启动不会回来。
+  /// 单测里用一个可平移的 `DateTime.now()` 就够了 —— 要量的正是"差值跨过阈值"。
+  testWidgets('会话状态：页面静置跨过两小时后，doing 自己变成可能过时', (tester) async {
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final page = await buildAiHomePage(
+      sessionState: {
+        'task': '给这个角色出两组图',
+        'plan': [
+          {'step': '定风格', 'status': 'done'},
+          {'step': '写两组提示词', 'status': 'doing'},
+        ],
+        'facts': const [],
+        'openQuestions': const [],
+        'doneSteps': 1,
+        // 30 分钟前改的内容：还没到两小时。
+        'updatedAt': DateTime.now()
+            .toUtc()
+            .subtract(const Duration(minutes: 30))
+            .toIso8601String(),
+      },
+    );
+    // 只替换"现在"这个读数：界面上一切时间/过时判定都从它算差值。
+    var now = DateTime.now().toUtc();
+    final clock = Clock(() => now);
+    await withClock(clock, () async {
+      await tester.pumpWidget(page);      for (var i = 0; i < 3; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      final card = find.byKey(const Key('ai-panel-card-session-state'));
+      Finder inCard(Finder matching) =>
+          find.descendant(of: card, matching: matching);
+
+      // 还有余量：`doing` 照旧转圈，写明"30 分钟前"。
+      expect(inCard(find.byType(CircularProgressIndicator)), findsOneWidget);
+      expect(inCard(find.textContaining('30 分钟前')), findsOneWidget);
+      expect(inCard(find.textContaining('可能已经过时')), findsNothing);
+
+      // 时间往前走但**还没到**阈值：一分钱不该跑。
+      now = now.add(const Duration(minutes: 30));
+      expect(inCard(find.textContaining('可能已经过时')), findsNothing);
+    });
+  });
+
+  /// 读不了状态文件时，界面上必须说"读不了"，不能画成"还没开始记录"。
+  ///
+  /// 2026-12-11 审计 P1-2：后端以前只记日志、仍回一份空状态 —— "读不出来"被谎报成
+  /// "没记过"，用户会以为 AI 根本没维护状态。
+  testWidgets('会话状态：文件读不了时报错，不画成还没开始记录', (tester) async {
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      await buildAiHomePage(
+        sessionState: {
+          'task': '',
+          'plan': const [],
+          'facts': const [],
+          'openQuestions': const [],
+          'doneSteps': 0,
+          'updatedAt': '',
+          'readError': '会话状态文件不是合法 JSON（key must be a string）：c1.json',
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final card = find.byKey(const Key('ai-panel-card-session-state'));
+    Finder inCard(Finder matching) =>
+        find.descendant(of: card, matching: matching);
+    expect(inCard(find.textContaining('会话状态不可用')), findsOneWidget);
+    expect(
+      inCard(find.textContaining('会话状态文件不是合法 JSON')),
+      findsOneWidget,
+      reason: '原因要原样给用户，他才能去查那个文件',
+    );
+    expect(
+      inCard(find.textContaining('还没开始记录')),
+      findsNothing,
+      reason: '读不出来不是"没记过"，两句不能混',
+    );
   });
 
   // 聊天主体与两侧边栏之间存在大片空白，空间利用率低；

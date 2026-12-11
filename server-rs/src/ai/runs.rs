@@ -238,12 +238,14 @@ pub fn finish(
             error.human()
         );
     }
-    // 收尾沉淀（S3c）：成功的一跑如果真的产出了东西，把**可复核指针**写进会话状态。
-    if status == "completed" {
-        sediment_artifacts(state, id);
-    }
-    // 本会话累计计数：不参与任何额度判定，只让模型 / 界面知道这场对话已经多重。
-    bump_session_counters(state, id);
+    // 收尾记账（S3c + S2 补）：**在同一次会话锁里**先沉淀产物指针（内容，刷新时间）、
+    // 再累加计数（不是内容，不刷新时间），最后一次落盘。
+    //
+    // 2026-12-11 审计 P1-1：以前这两步各读一遍、各写一遍整篇 —— 先后写的那一份把另一份
+    // 吞掉，模型这一轮刚写的 task / plan 也会跟着一起没了。合成一次读改写之后，
+    // 它们改动的是**磁盘上同一份**状态。失败都是 best-effort（不把已写完的 Run 改回失败），
+    // 但必须留痕，不许谎报成功。
+    record_finish_in_session_state(state, id, status);
     Ok(())
 }
 
@@ -257,90 +259,89 @@ fn session_state_dir(state: &AppState) -> std::path::PathBuf {
     crate::ai::session_state::dir(&ai_dir)
 }
 
-/// 本会话累计计数（S2 补）：每收一跑 `runs` +1，并把这一跑真的调用了几次工具加进
-/// `toolCalls`。它**只是信息**（额度仍是单 Run 的），用来回答"这场对话试过多少轮"。
-/// best-effort：失败留痕，绝不把已经写完的 Run 改回失败。
-fn bump_session_counters(state: &AppState, run_id: &str) {
-    let found = state
-        .with(|conn| {
-            let conversation_id: Option<String> = conn
-                .query_row(
-                    "SELECT conversation_id FROM ai_runs WHERE id = ?1",
-                    rusqlite::params![run_id],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            let calls: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM ai_tool_calls WHERE run_id = ?1",
+/// 收尾记账的**唯一入口**：把一个 Run 收尾时要写进会话状态的东西，在同一次读改写里写完。
+///
+/// 三样东西（2026-12-11 审计后）：
+/// 1. **产物指针**（只有 `completed` 才有）：`最近产出` 是内容，刷新 `updatedAt`；
+/// 2. **累计计数**：`runs` +1、`toolCalls` + 这一跑落库的工具调用数 —— 不是内容，不刷新时间；
+/// 3. 状态文件**读不了就不写**（读大了就整篇覆盖等于丢账），失败留日志。
+///
+/// 为什么要合成一次：这两段原来是两次独立"读取 → 改一处 → 整篇写"，谁后写谁把对方吞掉。
+/// 现在的顺序是：先在库上把要用的数查齐（不碰状态文件），再进会话锁读一次、改完一次落盘。
+fn record_finish_in_session_state(state: &AppState, run_id: &str, status: &str) {
+    let (conversation_id, calls, payloads) = match state.with(|conn| {
+        let conversation_id: Option<String> = conn
+            .query_row(
+                "SELECT conversation_id FROM ai_runs WHERE id = ?1",
                 rusqlite::params![run_id],
                 |row| row.get(0),
-            )?;
-            Ok(conversation_id.map(|id| (id, calls)))
-        })
-        .ok()
-        .flatten();
-    let Some((conversation_id, calls)) = found else {
-        return;
+            )
+            .optional()?;
+        let calls: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM ai_tool_calls WHERE run_id = ?1",
+            rusqlite::params![run_id],
+            |row| row.get(0),
+        )?;
+        let mut stmt = conn.prepare(
+            "SELECT result_json FROM ai_tool_calls
+              WHERE run_id = ?1 AND status = 'ok' AND result_json IS NOT NULL
+              ORDER BY completed_at, id",
+        )?;
+        let rows = stmt
+            .query_map(rusqlite::params![run_id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(conversation_id.map(|id| (id, calls, rows)))
+    }) {
+        Ok(Some(found)) => found,
+        Ok(None) => return,
+        Err(error) => {
+            eprintln!("[ai] 收尾记账读不到 Run {run_id} 的会话：{}", error.human());
+            return;
+        }
     };
 
+    // 产物指针（S3c）：只沉淀**由工具结果证明存在**的 id，只覆盖同一个键（不增长条数）。
+    // 要不要晋升成长期记忆仍由模型 / 用户决定 —— 2026-11-28 的教训是自动写很容易把臆想
+    // 写成实测（真库 79 条里 44% 被用户删改）。
+    let pointer = if status == "completed" {
+        artifact_pointer(&payloads)
+    } else {
+        None
+    };
+    let source = format!("自动沉淀 Run {}", &run_id.chars().take(8).collect::<String>());
+    let at = crate::ai::session_state::now_iso();
+    let calls = calls.max(0) as u64;
     let dir = session_state_dir(state);
-    let (mut snapshot, warning) = crate::ai::session_state::read(&dir, &conversation_id);
-    if let Some(warning) = warning {
-        eprintln!("[ai] {warning}");
-    }
-    crate::ai::session_state::bump_counter(&mut snapshot, "runs", 1);
-    crate::ai::session_state::bump_counter(&mut snapshot, "toolCalls", calls.max(0) as u64);
-    if let Err(failure) =
-        crate::ai::session_state::save_keeping_time(&dir, &conversation_id, &snapshot)
-    {
+
+    let outcome = crate::ai::session_state::record_finish(
+        &dir,
+        &conversation_id,
+        pointer.is_some(),
+        move |snapshot| {
+            if let Some(pointer) = pointer {
+                let update = serde_json::json!({ "facts": { "最近产出": pointer } });
+                crate::ai::session_state::apply_update_from(snapshot, &update, &source, &at)?;
+            }
+            crate::ai::session_state::bump_counter(snapshot, "runs", 1);
+            crate::ai::session_state::bump_counter(snapshot, "toolCalls", calls);
+            Ok(())
+        },
+    );
+    if let Err(failure) = outcome {
         eprintln!(
-            "[ai] 会话累计计数没写进去（不影响 Run 终态）：{}",
+            "[ai] 收尾记账没写进会话状态（不影响 Run 终态，也不覆盖已有状态）：{}",
             failure.message
         );
     }
 }
 
-/// 收尾沉淀（S3c，2026-12-08）：把这一跑真的产出的**可复核指针**（mediaId / promptId）
-/// 写进会话状态的 `最近产出` 事实 —— 下一轮模型能看见，也能据此 `remember`（带 evidence）。
+/// 这一跑最后产出的**可复核指针**（`#媒体号，promptId N`）；没有产出时 `None`。
 ///
-/// 为什么不直接写长期记忆：2026-11-28 的教训是"自动写"很容易把臆想写成实测
-/// （真库 79 条里 44% 被用户删改）。这里只沉淀**由工具结果证明存在**的 id，
-/// 且只覆盖同一个键（不增长条数）；要不要晋升成长期记忆仍由模型 / 用户决定。
-/// 失败是 best-effort：不影响 Run 终态，但必须留痕。
-fn sediment_artifacts(state: &AppState, run_id: &str) {
-    let conversation_id = state
-        .with(|conn| {
-            Ok(conn
-                .query_row(
-                    "SELECT conversation_id FROM ai_runs WHERE id = ?1",
-                    rusqlite::params![run_id],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()?)
-        })
-        .ok()
-        .flatten();
-    let Some(conversation_id) = conversation_id else {
-        return;
-    };
-
-    let payloads: Vec<String> = state
-        .with(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT result_json FROM ai_tool_calls
-                  WHERE run_id = ?1 AND status = 'ok' AND result_json IS NOT NULL
-                  ORDER BY completed_at, id",
-            )?;
-            let rows = stmt
-                .query_map(rusqlite::params![run_id], |row| row.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok(rows)
-        })
-        .unwrap_or_default();
-
+/// 为什么不直接写长期记忆：见 [`record_finish_in_session_state`]。
+fn artifact_pointer(payloads: &[String]) -> Option<String> {
     let mut pointer: Option<String> = None;
     for raw in payloads {
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
             continue;
         };
         let prompt_id = value.get("capturedPromptId").and_then(|v| v.as_i64());
@@ -364,29 +365,7 @@ fn sediment_artifacts(state: &AppState, run_id: &str) {
         }
         pointer = Some(text);
     }
-    let Some(pointer) = pointer else {
-        return;
-    };
-
-    let dir = session_state_dir(state);
-    let (mut snapshot, warning) = crate::ai::session_state::read(&dir, &conversation_id);
-    if let Some(warning) = warning {
-        eprintln!("[ai] {warning}");
-    }
-    // 来源写清"哪一跑自动沉淀的"：界面上与提示词里，自动记的指针不该跟模型确认的
-    // 结论长得一样（2026-11-28 那次"把臆想当实测"就是不分来源的后果）。
-    let source = format!(
-        "自动沉淀 Run {}",
-        &run_id.chars().take(8).collect::<String>()
-    );
-    let at = crate::infra::iso_time::from_system_time(std::time::SystemTime::now());
-    let update = serde_json::json!({ "facts": { "最近产出": pointer } });
-    if let Err(failure) =
-        crate::ai::session_state::apply_update_from(&mut snapshot, &update, &source, &at)
-            .and_then(|()| crate::ai::session_state::save(&dir, &conversation_id, &snapshot))
-    {
-        eprintln!("[ai] 收尾沉淀失败（不影响 Run 终态）：{}", failure.message);
-    }
+    pointer
 }
 
 /// 启动恢复：把库里还挂在 `running` 的 Run 全标成 `failed`（否则界面永远转圈）。

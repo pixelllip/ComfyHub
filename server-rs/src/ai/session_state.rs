@@ -151,7 +151,7 @@ pub struct StateFailure {
 }
 
 impl StateFailure {
-    fn new(code: &'static str, message: impl Into<String>) -> Self {
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
@@ -179,37 +179,191 @@ pub fn path_for(dir: &Path, conversation_id: &str) -> Result<PathBuf, StateFailu
     Ok(dir.join(format!("{conversation_id}.json")))
 }
 
-/// 读一个会话的状态。
+/// 一次读取的结果。**"文件不存在"与"文件读不了"必须分开**：
 ///
-/// 文件不存在 = 空状态（不是错误）。文件坏了**不返回错误**（那会让整个 Run 起不来），
-/// 但会把原因作为第二个返回值交给调用方 —— 日志里必须留痕，不许假装"它就是空的"。
-pub fn read(dir: &Path, conversation_id: &str) -> (SessionState, Option<String>) {
+/// 前者是真的空状态（新会话），可以照常写；后者说明磁盘上**有一份读不出来的状态**，
+/// 拿空状态去写就是把它整份清掉（2026-12-11 审计 P1：一次瞬时 I/O 错误或半个坏文件，
+/// 就能让 task / plan / facts 全部消失，而界面上只看到"还没开始记录"）。
+#[derive(Debug, Clone)]
+pub enum Loaded {
+    /// 文件不存在：新会话，状态就是空的。
+    Missing(SessionState),
+    /// 读到了。
+    Ok(SessionState),
+    /// 文件在、但读不了（权限 / I/O / JSON 坏）：**不许当成空状态保存**。
+    Unreadable(String),
+}
+
+impl Loaded {
+    /// 这次能不能**安全地写**：只有"不存在"与"读到了"可以。
+    pub fn writable(&self) -> bool {
+        !matches!(self, Loaded::Unreadable(_))
+    }
+
+    /// 读到的快照（读不了时给空的一份，**只供展示**，不许拿去保存）。
+    pub fn snapshot(&self) -> &SessionState {
+        match self {
+            Loaded::Missing(state) | Loaded::Ok(state) => state,
+            Loaded::Unreadable(_) => empty_state(),
+        }
+    }
+
+    /// 交给日志 / 界面的警告（读到了、或不存在 → `None`）。
+    pub fn warning(&self) -> Option<&str> {
+        match self {
+            Loaded::Unreadable(message) => Some(message),
+            _ => None,
+        }
+    }
+}
+
+fn empty_state() -> &'static SessionState {
+    static EMPTY: std::sync::OnceLock<SessionState> = std::sync::OnceLock::new();
+    EMPTY.get_or_init(SessionState::default)
+}
+
+/// 按会话**串行**的读改写锁（2026-12-11 审计 P1）。
+///
+/// 以前每次 `session_state` 工具写、每个 Run 收尾的计数与沉淀都是"读整篇 → 改一处 →
+/// 整篇写"，彼此不协调。不同会话的 Run 可以并发、移动排队提交也会跟桌面执行重叠 ——
+/// 两边各读到旧快照再各写一遍，后写的就把先写的**整份覆盖**（模型刚写的 task / plan
+/// 被计数保存吞掉，磁盘上一点痕迹都没有）。
+///
+/// 为什么是 `std::sync::Mutex` 而不是 `tokio::sync::Mutex`：Run 收尾（`runs::finish`）
+/// 是**在运行时线程里同步调用**的，那边 `blocking_lock()` 会 panic。异步工具层用
+/// [`mutate`]：先 `try_lock`，拿不到就让出线程；最后一步才短暂阻塞取锁。
+/// 两侧争的是同一把锁，所以"读 → 改 → 写"之间不会被对方插进来。
+///
+/// 锁按**状态文件路径**分（同一个 storage 下同名会话才是同一份文件）。桌面只有这一个
+/// 后端进程改这些文件，所以进程内的每会话互斥就够了；跨进程并发写不在本模块的契约里。
+pub fn lock_for(
+    dir: &Path,
+    conversation_id: &str,
+) -> Result<std::sync::Arc<std::sync::Mutex<()>>, StateFailure> {
+    use std::sync::{Arc, Mutex, OnceLock};
+    static LOCKS: OnceLock<Mutex<std::collections::HashMap<PathBuf, Arc<Mutex<()>>>>> =
+        OnceLock::new();
+    let path = path_for(dir, conversation_id)?;
+    let map = LOCKS.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    Ok(guard.entry(path).or_default().clone())
+}
+
+/// 读一个会话的状态（带分类，见 [`Loaded`]）。
+pub fn load(dir: &Path, conversation_id: &str) -> Loaded {
     let path = match path_for(dir, conversation_id) {
         Ok(path) => path,
-        Err(failure) => return (SessionState::default(), Some(failure.message)),
+        Err(failure) => return Loaded::Unreadable(failure.message),
     };
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return (SessionState::default(), None)
+            return Loaded::Missing(SessionState::default())
         }
         Err(error) => {
-            return (
-                SessionState::default(),
-                Some(format!("会话状态文件读不了（{error}）：{}", path.display())),
-            )
+            return Loaded::Unreadable(format!(
+                "会话状态文件读不了（{error}）：{}",
+                path.display()
+            ))
         }
     };
     match serde_json::from_str::<SessionState>(&text) {
-        Ok(state) => (state, None),
-        Err(error) => (
-            SessionState::default(),
-            Some(format!(
-                "会话状态文件不是合法 JSON（{error}），本次按空状态处理：{}",
-                path.display()
-            )),
-        ),
+        Ok(state) => Loaded::Ok(state),
+        // 坏文件同理：它已经不能代表当前状态，**不按空状态写回**。
+        Err(error) => Loaded::Unreadable(format!(
+            "会话状态文件不是合法 JSON（{error}）：{}",
+            path.display()
+        )),
     }
+}
+
+/// 读一个会话的状态（兼容旧签名：一律返回快照 + 警告）。
+///
+/// ⚠ **要写回时别用它**：它把"读不了"也回成空状态，正是 P1 那条丢账的来源。
+/// 需要读改写的地方一律走 [`load`] / [`mutate`]。
+pub fn read(dir: &Path, conversation_id: &str) -> (SessionState, Option<String>) {
+    let loaded = load(dir, conversation_id);
+    let warning = loaded.warning().map(str::to_string);
+    (loaded.snapshot().clone(), warning)
+}
+
+/// 读改写一次（**在会话锁里**）：`f` 拿到磁盘上的当前状态并就地修改，成功后整篇落盘。
+///
+/// 四条纪律：
+/// 1. 从**磁盘**读，不从内存快照读（本 Run 里别处可能刚写过）；
+/// 2. 读不了就**不写**，返回 `READ_FAILED` 并说明"这次没有覆盖它"；
+/// 3. `touch_time=false` 时保留原 `updated_at`（计数这类不是内容）；
+/// 4. `f` 返回错误 → 整篇不落盘（半途失败不留半份，与 R4 同一条）。
+pub async fn mutate<T>(
+    dir: &Path,
+    conversation_id: &str,
+    touch_time: bool,
+    f: impl FnOnce(&mut SessionState) -> Result<T, StateFailure>,
+) -> Result<(T, SessionState), StateFailure> {
+    let lock = lock_for(dir, conversation_id)?;
+    loop {
+        if let Ok(_guard) = lock.try_lock() {
+            return mutate_locked(dir, conversation_id, touch_time, f);
+        }
+        tokio::task::yield_now().await;
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+}
+
+/// [`mutate`] 的本体（**调用方已经持有会话锁**）。
+///
+/// 收尾的自动记账要"内容 + 计数一次锁读完再写"（见 `runs::finish`），
+/// 所以这几步拆出来给同时需要两段的调用方复用 —— 公共路径仍然只有 `mutate` 一个入口。
+pub fn mutate_locked<T>(
+    dir: &Path,
+    conversation_id: &str,
+    touch_time: bool,
+    f: impl FnOnce(&mut SessionState) -> Result<T, StateFailure>,
+) -> Result<(T, SessionState), StateFailure> {
+    let mut state = match load(dir, conversation_id) {
+        Loaded::Missing(state) | Loaded::Ok(state) => state,
+        Loaded::Unreadable(message) => {
+            return Err(StateFailure::new(
+                "STATE_READ_FAILED",
+                format!(
+                    "{message}\n\n这份状态这次**没有被覆盖**（读不了就不写，免得把原有内容清空）。\
+                     先让用户检查这个文件（或先在界面里刷新确认），再重试；不要用空状态整篇覆盖它。"
+                ),
+            ))
+        }
+    };
+    let value = f(&mut state)?;
+    save_inner(dir, conversation_id, &state, touch_time)?;
+    // 落盘后那份状态的**落盘形态**（`updated_at` 已按 `touch_time` 定好）：
+    // 调用方回给模型 / 展示的就是磁盘上的这一份，别再单独读一次。
+    let mut saved = state;
+    saved.version = 1;
+    if touch_time || saved.updated_at.is_empty() {
+        saved.updated_at = now_iso();
+    }
+    Ok((value, saved))
+}
+
+/// Run 收尾的自动记账：**一次**读改写写完产物指针与计数。
+///
+/// 为什么不是"异步锁 + block_on"：Run 的收尾（`runs::finish` → `finish_run`）是在
+/// Tokio 运行时线程里、同步调用的，`blocking_lock()` 在那里会直接 panic（实测）。
+/// 而收尾这一侧本来就在运行时线程上 —— 改成纯同步的每会话互斥：
+/// - 工具层（异步）用 [`mutate`]：先 `try_lock`，拿不到就让出线程；最后一步才短暂阻塞取锁；
+/// - 收尾 / 测试（同步）用 [`record_finish`]：直接同步取锁。
+///
+/// 两侧争的是**同一把**每会话锁，所以"读 → 改 → 写"之间不会被对方插进来。
+pub fn record_finish<T>(
+    dir: &Path,
+    conversation_id: &str,
+    touch_time: bool,
+    f: impl FnOnce(&mut SessionState) -> Result<T, StateFailure>,
+) -> Result<(T, SessionState), StateFailure> {
+    let lock = lock_for(dir, conversation_id)?;
+    let _guard = lock
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    mutate_locked(dir, conversation_id, touch_time, f)
 }
 
 /// 落盘：先写同目录临时文件再 rename（Windows 上 rename 会替换已存在的文件）。
@@ -239,7 +393,7 @@ fn save_inner(
     let mut state = state.clone();
     state.version = 1;
     if touch_time || state.updated_at.is_empty() {
-        state.updated_at = crate::infra::iso_time::from_system_time(std::time::SystemTime::now());
+        state.updated_at = now_iso();
     }
     let text = serde_json::to_string_pretty(&state)
         .map_err(|e| StateFailure::new("STATE_WRITE_FAILED", format!("状态序列化失败：{e}")))?;
@@ -256,12 +410,31 @@ fn save_inner(
         std::fs::create_dir_all(parent)
             .map_err(|e| StateFailure::new("STATE_WRITE_FAILED", format!("建目录失败：{e}")))?;
     }
-    let tmp = path.with_extension("json.tmp");
+    let tmp = temp_path_for(&path);
     std::fs::write(&tmp, format!("{text}\n"))
         .map_err(|e| StateFailure::new("STATE_WRITE_FAILED", format!("写临时文件失败：{e}")))?;
-    std::fs::rename(&tmp, &path)
-        .map_err(|e| StateFailure::new("STATE_WRITE_FAILED", format!("替换状态文件失败：{e}")))?;
+    std::fs::rename(&tmp, &path).map_err(|e| {
+        // rename 失败别把临时文件留在目录里（下一次写入会被它误导成"有个残留"）。
+        let _ = std::fs::remove_file(&tmp);
+        StateFailure::new("STATE_WRITE_FAILED", format!("替换状态文件失败：{e}"))
+    })?;
     Ok(())
+}
+
+/// 临时文件路径：**每次唯一**（`<id>.json.<uuid>.tmp`）。
+///
+/// 以前所有写入共用同一个 `<id>.json.tmp`：两个写入者（工具与本 Run 收尾、或两个并发会话）
+/// 会互相踩 —— 一方 rename 的可能是另一方正准备写的那份，或者一方 rename 时那份已被搬走
+/// 直接失败（2026-12-11 审计 P1）。唯一的临时文件让"原子替换"真正原子。
+fn temp_path_for(path: &Path) -> PathBuf {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "state.json".to_string());
+    path.with_file_name(format!(
+        "{name}.{}.tmp",
+        crate::ai::conversations::uuid_v4().unwrap_or_else(|_| "fallback".to_string())
+    ))
 }
 
 /// 工具参数里的一次更新（字段缺省 = 不动）。
@@ -278,8 +451,13 @@ pub fn apply_update(
     state: &mut SessionState,
     arguments: &serde_json::Value,
 ) -> Result<(), StateFailure> {
-    let at = crate::infra::iso_time::from_system_time(std::time::SystemTime::now());
+    let at = now_iso();
     apply_update_from(state, arguments, "模型", &at)
+}
+
+/// 现在（ISO-8601 UTC；与库里的时间列同一个口径）。
+pub(crate) fn now_iso() -> String {
+    crate::infra::iso_time::from_system_time(std::time::SystemTime::now())
 }
 
 /// 带来源的一次更新（`source` 写进 facts，`at` 是这条事实的时间）。

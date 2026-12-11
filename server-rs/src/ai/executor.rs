@@ -689,6 +689,16 @@ async fn run_once(
     // 光有旗标没人去读，界面就停在"已请求停止…"（见 `Executor` 的注释）。
     let cancel_watch = state.executor.cancel_watch(run_id);
 
+    // 计划进度是否**本轮还给模型看过**（R2 的覆盖判据）。
+    //
+    // 系统提示整个 Run 只渲染一次，模型改完状态在本轮看不到任何回报；进度附在
+    // **工具结果**后面是唯一不破前缀缓存的挂点。但"最后一张工具卡之后直接收口"、
+    // "这一跑根本没调工具"这两条路上一行都看不到 —— 2026-12-11 审计：85 张收尾卡
+    // 78 张永久 pending，挂点漏掉的那两条正是最常停住的地方。
+    // 所以收尾时如果本轮从没给模型看过计划，就在回复末尾**如实说一句**（也给用户看）。
+    let mut plan_seen_this_run = false;
+    let mut reported_plan_this_run = String::new();
+
     loop {
         // **安全点**：上一轮的正文已经说完、它要求的工具调用也跑完了，这里才是
         // "结束标记发回"的位置。硬取消（截断流）与软取消（跑完这一轮）都在这里收尾。
@@ -1167,6 +1177,8 @@ async fn run_once(
                     tool_content.push_str(&format!(
                         "\n\n（{line}；做完就用 `session_state` 把状态改掉）"
                     ));
+                    plan_seen_this_run = true;
+                    reported_plan_this_run = line;
                 }
             }
             trailing.push(ChatTurn {
@@ -1221,6 +1233,35 @@ async fn run_once(
         }
         if !pending.is_empty() {
             sink.push_text(&pending);
+        }
+        // 当前计划（R2/R3 的兜底挂点，2026-12-11 审计补）：这一跑从头到尾没给模型看过
+        // 计划（没调工具 / 工具在收尾前没报过进度）时，把**当前计划**如实接在正文末尾。
+        // 它同时是给用户看的："这一轮结束时计划停在哪"—— 状态卡上那个 0/2 不再是谜。
+        // 只报告状态，不改状态（语义字段永远由模型写）。
+        let note = {
+            let (snapshot, warning) = crate::ai::session_state::read(
+                &crate::ai::session_state::dir(&storage.join("ai")),
+                &conversation_id,
+            );
+            if let Some(warning) = warning {
+                eprintln!("[ai] {warning}");
+            }
+            // 这一跑已经有卡片（收尾提问）时不补：问题必须落在回复最后，卡片后面再挂一段
+            // 文字就把卡片挤到中间了（`ask_follow_up` 的契约）。
+            if sink.has_question_card() {
+                None
+            } else {
+                plan_tail_note(&snapshot, plan_seen_this_run, &reported_plan_this_run)
+            }
+        };
+        if let Some(note) = note {
+            sink.push_text(&note);
+            state.bus.emit(
+                state,
+                run_id,
+                event_type::TEXT_DELTA,
+                &json!({ "messageId": assistant_id, "text": note }),
+            )?;
         }
         sink_now(state, &assistant_id, &sink)?;
         (sink.text_body(), parts_json(&sink), sink.reasoning.clone())
@@ -1286,6 +1327,35 @@ async fn run_once(
         total_usage,
     )?;
     Ok(())
+}
+
+/// 收尾补计划进度的**判据**（纯函数：落库路径与单元用例共用一份）。
+///
+/// 补的三种情形（2026-12-11 审计：R2 的挂点漏掉了最容易停住的几条路）：
+/// 1. 这一跑**完全没给模型看过计划**（没调工具，或工具结果还没报过进度）；
+/// 2. 报过，但报的是**旧进度** —— 本轮某次工具结果之后计划又变了（模型改完状态，
+///    `session_state` 的工具结果自己就是整份读数，进度行被刻意排除），收尾补最新的；
+/// 3. 计划里还挂着 `doing` 时的说明：最后一步做完却没改状态，这里明说"可能已经做完"。
+///
+/// 已经报过**同一份**进度时不再补 —— 重复报同一份计划只是噪音。
+fn plan_tail_note(
+    snapshot: &crate::ai::session_state::SessionState,
+    seen_this_run: bool,
+    reported: &str,
+) -> Option<String> {
+    let line = crate::ai::session_state::progress_line(snapshot);
+    if line.is_empty() || (seen_this_run && reported == line) {
+        return None;
+    }
+    let mut note = format!("\n\n（会话状态里的计划：{line}");
+    if snapshot.plan.iter().any(|step| step.status == "doing") {
+        note.push_str(
+            "。最后一步如果已经做完，用 `session_state` 把它的 status 改成 done；\
+             还卡着就改成 blocked，别让计划停在「进行中」",
+        );
+    }
+    note.push_str("。）");
+    Some(note)
 }
 
 /// "接着写"最多来几轮（Kotlin `HarnessRunner.MAX_CONTINUATIONS`）。
@@ -2214,6 +2284,23 @@ impl Sink {
     fn is_empty(&self) -> bool {
         self.parts.is_empty() && self.text.is_empty() && self.reasoning.is_empty()
     }
+
+    /// 这一跑里有没有过提问卡（`ask_user_question` / `ask_follow_up`）。
+    ///
+    /// 收尾补计划进度时要避开它：问题必须落在**回复最后**，卡片后面再挂一段正文
+    /// 就把卡片挤到中间了（`ask_follow_up` 的收尾契约）。
+    fn has_question_card(&self) -> bool {
+        self.parts.iter().any(|(kind, _, _, payload)| {
+            kind == "tool_call"
+                && payload
+                    .as_ref()
+                    .and_then(|p| p.get("name"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| {
+                        name == "ask_user_question" || name == "ask_follow_up"
+                    })
+        })
+    }
 }
 
 /// 把两个摘标记状态机的缓冲一起放出来（**收尾那三条路都要走它**：取消 / 失败 / 正常）。
@@ -2553,7 +2640,7 @@ fn turns_of_with(
         for part in message.parts.iter().filter(|p| p.r#type == "tool_result") {
             out.push(ChatTurn {
                 role: "tool".into(),
-                content: part.text.clone().unwrap_or_default(),
+                content: replayed_tool_content(part.text.as_deref().unwrap_or_default()),
                 tool_calls: Vec::new(),
                 tool_call_id: part.tool_call_id.clone(),
                 images: Vec::new(),
@@ -2712,7 +2799,7 @@ fn turns_of_with(
     for part in message.parts.iter().filter(|p| p.r#type == "tool_result") {
         out.push(ChatTurn {
             role: "tool".into(),
-            content: part.text.clone().unwrap_or_default(),
+            content: replayed_tool_content(part.text.as_deref().unwrap_or_default()),
             tool_calls: Vec::new(),
             tool_call_id: part.tool_call_id.clone(),
             images: Vec::new(),
@@ -2720,6 +2807,49 @@ fn turns_of_with(
         });
     }
     out
+}
+
+/// 历史里的工具结果 → 回填给上游的正文（去掉/翻新本轮内附加的回执，见 [`receipt_of`]）。
+fn replayed_tool_content(text: &str) -> String {
+    match receipt_of(text) {
+        Some((core, receipt)) => format!("{}{}", stale_note(receipt), core),
+        None => text.to_string(),
+    }
+}
+
+/// 工具结果块里**原样那一份**（去掉本轮内附加的回执）。
+///
+/// `executor` 往 `role = tool` 的正文尾部追加过两种回执（都在空行之后、整段包在括号里）：
+/// - `（计划进度 …；做完就用 …）` —— R2；
+/// - `（会话状态里的计划：…）` —— 收尾补的那句（它跟着 sink 一起落在同一个块里）。
+///
+/// 这两种都**不是工具本来返回的内容**：它们描述的是"执行那一刻"的计划。
+fn receipt_of(content: &str) -> Option<(&str, &str)> {
+    const MARKERS: [&str; 2] = ["\n\n（计划进度 ", "\n\n（会话状态里的计划："];
+    let start = MARKERS
+        .iter()
+        .filter_map(|marker| content.rfind(marker))
+        .max()?;
+    let receipt = &content[start + 2..];
+    if !receipt.ends_with('）') || receipt.contains("\n）") {
+        return None;
+    }
+    Some((&content[..start], receipt))
+}
+
+/// 回填时把回执的措辞换成"上一轮的事"：它描述的不再是此刻。
+///
+/// 去掉"做完就改状态"那句催促（那一轮已经结束），把数字保留下来 ——
+/// 模型需要知道"上次报的是几比几"。
+fn stale_note(receipt: &str) -> String {
+    let line = receipt
+        .trim_start_matches('（')
+        .trim_end_matches('）')
+        .split('；')
+        .next()
+        .unwrap_or(receipt)
+        .trim();
+    format!("[上一轮工具执行时的{line}]\n")
 }
 
 /// 助手轮里的**思维链原文**（`reasoning` 块拼起来）。

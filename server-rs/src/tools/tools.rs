@@ -807,12 +807,14 @@ pub async fn execute(
 ) -> Result<ToolOutcome, ToolFailure> {
     match name {
         "list_skills" => list_skills(state),
-        "load_skill" => load_skill(state, conversation_id, arguments, session),
+        "load_skill" => load_skill(state, conversation_id, arguments, session).await,
         "remember" => remember(state, arguments, session),
         // 长期记忆的**读侧**：提示词里只放最新一截，更早的按关键词 / 翻页在这里查
         "recall_memory" => recall_memory(state, arguments),
         // 会话级状态（跨 Run）：当前任务 / 计划 / 事实 / 未决问题
-        "session_state" => session_state_tool(state, conversation_id, arguments, session),
+        "session_state" => {
+            session_state_tool(state, conversation_id, arguments, session).await
+        }
         "ask_user_question" => {
             ask_user_question(state, run_id, conversation_id, arguments, session).await
         }
@@ -1250,7 +1252,7 @@ fn attachment_catalog(name: &str, files: &[Value]) -> String {
 /// 时间）。下一个 Run 的模型就看得见"这场对话已经读过哪几份正文、是哪一版"，
 /// 不必重复 `load_skill`，也不会拿旧版口径写。记失败**不影响这次加载**，
 /// 但要在工具结果里如实说（状态文件写不进去时用户要能查）。
-fn load_skill(
+async fn load_skill(
     state: &AppState,
     conversation_id: &str,
     arguments: &Value,
@@ -1330,27 +1332,38 @@ fn load_skill(
     // 会话状态：跨 Run 记住"这场对话读过哪份正文、是哪一版"（digest 与快照卡同口径）。
     // 这一步失败**不影响加载**，但要在结果里说出来 —— 状态是下一次回复的上下文，
     // 悄悄没记上等于让模型以为自己记住了。
+    //
+    // 两条纪律（2026-12-11 审计 P1 / R5）：
+    // ① 走 `mutate`（会话锁里从磁盘重读再改），不然会和并发写入者互相整篇覆盖；
+    // ② **不顶 `updated_at`**：已加载 Skill 是自动账，不是模型确认过的内容。
+    //    用普通 save 的话，只加载了一次 Skill 就会让界面上的"更新于"显示成刚刚 ——
+    //    "这份计划是不是过时了"的判断就此失效。
     let mut state_note = String::new();
     let state_dir = crate::ai::session_state::dir(&memory_dir(state));
-    let (mut state_snapshot, warning) = crate::ai::session_state::read(&state_dir, conversation_id);
-    if let Some(warning) = warning {
-        eprintln!("[ai] {warning}");
-    }
-    if let Some(note) = crate::ai::session_state::remember_loaded_skill(
-        &mut state_snapshot,
-        &entry.name,
-        &found.digest,
-        &crate::tools::danbooru::now_iso(),
-    ) {
-        state_note.push_str(&format!("\n\n{note}"));
-    }
-    if let Err(failure) =
-        crate::ai::session_state::save(&state_dir, conversation_id, &state_snapshot)
-    {
-        state_note.push_str(&format!(
+    let at = crate::tools::danbooru::now_iso();
+    let entry_name = entry.name.clone();
+    let digest = found.digest.clone();
+    let remembered = crate::ai::session_state::mutate(
+        &state_dir,
+        conversation_id,
+        false,
+        move |current| {
+            Ok(crate::ai::session_state::remember_loaded_skill(
+                current,
+                &entry_name,
+                &digest,
+                &at,
+            ))
+        },
+    )
+    .await;
+    match remembered {
+        Ok((Some(note), _)) => state_note.push_str(&format!("\n\n{note}")),
+        Ok((None, _)) => {}
+        Err(failure) => state_note.push_str(&format!(
             "\n\n（会话状态的「已加载 Skill」没记上：{}）",
             failure.message
-        ));
+        )),
     }
     let content = format!(
         "{open}{}{catalog}\n</skill_content>{state_note}",
@@ -1585,7 +1598,7 @@ fn recall_memory(state: &AppState, arguments: &Value) -> Result<ToolOutcome, Too
 ///
 /// 真源是文件（与长期记忆同一个口径），这里只负责"校验 → 合并 → 原子落盘 → 回读"。
 /// 写失败**不静默**：超限、非法字段都原样回给模型 —— 截断等于丢掉它刚写下的计划。
-fn session_state_tool(
+async fn session_state_tool(
     state: &AppState,
     conversation_id: &str,
     arguments: &Value,
@@ -1598,15 +1611,27 @@ fn session_state_tool(
         .unwrap_or("read")
         .trim()
         .to_ascii_lowercase();
-    let (mut current, warning) = crate::ai::session_state::read(&dir, conversation_id);
-    if let Some(warning) = warning {
+    // 这次读到的快照：`loaded` 区分"文件不存在"与"文件读不了"，读不了就**不许写**
+    // （2026-12-11 审计 P1-2：拿空状态去保存等于把原有的 task / plan / facts 整份清掉）。
+    let loaded = crate::ai::session_state::load(&dir, conversation_id);
+    if let Some(warning) = loaded.warning() {
         // 坏文件 / 读不了：不拦这次调用，但日志必须留痕（"状态突然变空"要能查）。
         eprintln!("[ai] {warning}");
     }
     match action.as_str() {
         "read" => Ok(ToolOutcome::new(
-            crate::ai::session_state::render_for_tool(&current),
-            json!({ "action": "read", "empty": current.is_empty() }),
+            if let Some(warning) = loaded.warning() {
+                format!(
+                    "会话状态文件读不了，下面的内容是空的，**但这不代表状态是空的**：\n{warning}"
+                )
+            } else {
+                crate::ai::session_state::render_for_tool(loaded.snapshot())
+            },
+            json!({
+                "action": "read",
+                "empty": loaded.snapshot().is_empty(),
+                "readable": loaded.writable(),
+            }),
         )),
         "update" => {
             let has_field = ["task", "plan", "facts", "removeFacts", "openQuestions"]
@@ -1628,16 +1653,34 @@ fn session_state_tool(
                     ),
                 ));
             }
+            // 读不了就不写：先让用户处理那份文件（`writable()` 为假时一定带警告）。
+            if !loaded.writable() {
+                let failure = crate::ai::session_state::StateFailure::new(
+                    "STATE_READ_FAILED",
+                    loaded
+                        .warning()
+                        .unwrap_or("会话状态文件读不了，这次没有覆盖它"),
+                );
+                return Err(state_write_failure(failure, loaded.snapshot()));
+            }
             // 失败时**回读磁盘上的当前状态**再给一条合法示例：只回一句错误时，模型
             // 往往就此放弃维护状态（2026-12-11 审计 R4 的现场：一次失败后整场再没写过）。
             // 回读的是 apply 之前的快照 —— 半途失败时内存里可能已经改了一半，不能拿它当事实。
-            let before = current.clone();
-            if let Err(failure) = crate::ai::session_state::apply_update(&mut current, arguments) {
-                return Err(state_write_failure(failure, &before));
-            }
-            if let Err(failure) = crate::ai::session_state::save(&dir, conversation_id, &current) {
-                return Err(state_write_failure(failure, &before));
-            }
+            let before = loaded.snapshot().clone();
+            let arguments_for_write = arguments.clone();
+            // **锁里**从磁盘重读再合并写（2026-12-11 审计 P1-1）：并发写入互相看不见对方的改动，
+            // 后写的会整篇覆盖先写的。合并逻辑原样搬进闭包，失败仍然回到 `before`。
+            let written = crate::ai::session_state::mutate(
+                &dir,
+                conversation_id,
+                true,
+                move |current| crate::ai::session_state::apply_update(current, &arguments_for_write),
+            )
+            .await;
+            let current = match written {
+                Ok(((), saved)) => saved,
+                Err(failure) => return Err(state_write_failure(failure, &before)),
+            };
             session.state_writes += 1;
             let body = crate::ai::session_state::render_for_tool(&current);
             Ok(ToolOutcome::new(
@@ -1660,10 +1703,25 @@ fn session_state_tool(
 ///
 /// 只回一句错误时，模型没有"下一步怎么改"的抓手；状态又只在这一轮之后才注入，
 /// 它连自己写到了哪儿都看不见。示例里刻意同时给出 doing 与 facts，覆盖最常写错的两处。
+///
+/// **读不了**（`STATE_READ_FAILED`）是另一回事：错的是那份文件，不是模型的写法。
+/// 这时不给示例、也不展示"磁盘上的空状态"（那会误导成"状态是空的"），
+/// 只让它如实告诉用户去检查文件 —— 这次写入确实没有生效。
 fn state_write_failure(
     failure: crate::ai::session_state::StateFailure,
     before: &crate::ai::session_state::SessionState,
 ) -> ToolFailure {
+    if failure.code == "STATE_READ_FAILED" {
+        return ToolFailure::new(
+            failure.code,
+            format!(
+                "{}\n\n这次写入**没有生效**，磁盘上的状态一个字节都没动。\
+                 如实告诉用户：会话状态文件读不了、这次没能更新计划，等他处理好那个文件再继续。\
+                 不要用空状态整篇重写它。",
+                failure.message
+            ),
+        );
+    }
     let example = r#"{"action":"update","task":"整理这组图的风格","plan":[{"step":"读出参考图","status":"done"},{"step":"写提示词","status":"doing"}],"facts":{"底模":"krea2"}}"#;
     ToolFailure::new(
         failure.code,
