@@ -49,6 +49,7 @@
 - **数据目录可以被用户搬走**：先认库的身份、再谈路径；指针目录不在了就回运行根目录，绝不建空库，绝不按大小 / 时间 / 层级猜。
 - **内容一律存在自身文件夹内**，不许散到 `%APPDATA%` / `%LOCALAPPDATA%` / `%TEMP%`。
 - **写不进工作区外的真因是完整性标签（Low IL），不是 ACL**：先修映像标签或把整套放到工作区外；别建议换终端，也别建议拷到 `%LOCALAPPDATA%`。
+- **"受限"只认权限错误**：探针回 `os error 2 / 3 / 53 / 267`（目录不存在 / 不是目录 / 盘没挂）算"配置指错了"，进 `skippedPaths`，**不许**说成 Low IL；只有 `os error 5` 那类才是令牌。判据只有 `infra::confinement::Blocker::of()` 一份。
 - 落盘布局、迁移 / 合并纪律、端口与代理、Release 装配见 [docs/backend-runtime.md](docs/backend-runtime.md)；受限症状与处方见 [docs/confinement-integrity.md](docs/confinement-integrity.md)。
 
 ## 6. AI 与 ComfyUI

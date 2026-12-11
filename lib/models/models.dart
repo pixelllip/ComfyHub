@@ -32,6 +32,12 @@ class ConfinementInfo {
   /// 探过的那些
   final List<String> checkedPaths;
 
+  /// 探了、但**不算受限**而跳过的那些（目录不存在 / 路径指错），带原因。
+  ///
+  /// 与 [blockedPaths] 分开：这一栏不是"令牌被关小了"，不该拿去说成 Low IL
+  /// （2026-12-11 现场：`outputDir` 指向一个已被删掉的测试目录，横幅却说"本进程用了低完整性令牌"）。
+  final List<String> skippedPaths;
+
   /// 后端给的一行小结
   final String summary;
 
@@ -44,6 +50,7 @@ class ConfinementInfo {
     this.imageInsideProjectRoot = false,
     this.blockedPaths = const [],
     this.checkedPaths = const [],
+    this.skippedPaths = const [],
     this.summary = '',
     this.remedy,
   });
@@ -56,6 +63,9 @@ class ConfinementInfo {
         .map((e) => '$e')
         .toList(),
     checkedPaths: ((j['checkedPaths'] as List?) ?? const [])
+        .map((e) => '$e')
+        .toList(),
+    skippedPaths: ((j['skippedPaths'] as List?) ?? const [])
         .map((e) => '$e')
         .toList(),
     summary: (j['summary'] ?? '') as String,
@@ -80,6 +90,10 @@ class ConfinementInfo {
     }
     if (blockedPaths.isNotEmpty) {
       lines.add('写不进这些目录 ${blockedPaths.join('、')}');
+    }
+    // 没探成的也如实说：探针没覆盖到的东西不能假装覆盖了
+    if (skippedPaths.isNotEmpty) {
+      lines.add('这几处没探成 ${skippedPaths.join('、')}');
     }
     return lines.join('\n');
   }

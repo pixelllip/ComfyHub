@@ -67,12 +67,21 @@ pub fn path(project_root: &Path) -> PathBuf {
 /// 一次自查的结论（纯计算结果，方便用例直接断言）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Report {
-    /// 有没有目录写不进。
+    /// 有没有目录**因为权限**写不进。
+    ///
+    /// ⚠ 2026-12-11 起：只有权限类错误才算这一栏。目录不存在 / 配置指着一个不是目录的
+    /// 路径都进 [`Report::skipped_paths`] —— 那是"配置指错了"，不是"令牌被关小了"，
+    /// 混进来就会让界面上亮一句"本进程用了低完整性（Low IL）令牌"（用户什么都没改）。
     pub restricted: bool,
-    /// 写不进的那些（`写不进：<路径>` 的人话形式）。
+    /// 写不进的那些（`<标签> <路径>（<系统错误>）` 的人话形式）。
     pub blocked_paths: Vec<String>,
     /// 探过的（探到几个就说明结论覆盖了几个）。
     pub checked_paths: Vec<String>,
+    /// 探了、但**不算受限**而跳过的（目录不存在 / 不是目录），带原因。
+    ///
+    /// 这一栏必须如实给出去：探针没覆盖到的东西不能假装覆盖了
+    /// （「界面上看不见的现象，用户和模型就只能靠猜」）。
+    pub skipped_paths: Vec<String>,
 }
 
 impl Report {
@@ -80,8 +89,14 @@ impl Report {
     pub fn summary(&self) -> String {
         if self.restricted {
             format!("受限（写不进 {}）", self.blocked_paths.join("、"))
-        } else {
+        } else if self.skipped_paths.is_empty() {
             format!("正常（探过 {} 处）", self.checked_paths.len())
+        } else {
+            format!(
+                "正常（探过 {} 处；{} 处没探成，不是令牌的问题）",
+                self.checked_paths.len(),
+                self.skipped_paths.len()
+            )
         }
     }
 
@@ -92,6 +107,7 @@ impl Report {
             "pid": pid,
             "blockedPaths": self.blocked_paths,
             "checkedPaths": self.checked_paths,
+            "skippedPaths": self.skipped_paths,
         })
     }
 }
@@ -126,25 +142,82 @@ pub fn dir_writable(dir: &Path) -> bool {
     probe_dir(dir).is_ok()
 }
 
+/// 一个目录"写不进"的原因，按**是不是权限**分成两拨。
+///
+/// 判据只有一条：**Windows 的完整性标签只在写被拒绝时才表现为 `PermissionDenied`**
+/// （`os error 5`）。目录不存在、盘没挂上、路径落在文件上，都是配置或路径的问题 ——
+/// 把它们算成"受限"，界面上就会挂一句"本进程用了低完整性（Low IL）令牌"，
+/// 而用户什么都没改过（2026-12-11 现场：`e2e-capture-test` 被打断后留在库里的
+/// `outputDir=<根>\.run\e2e\output` 被删了，后端每次启动都报受限，实测令牌是 Medium）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Blocker {
+    /// 权限类：这才是"受限"。
+    Denied,
+    /// 目录不存在 / 不是目录 / 盘没挂上：不是令牌，文案里**不许**说 Low IL。
+    Absent,
+    /// 不受限（写探针成功），或这个目录根本没配。
+    None,
+}
+
+impl Blocker {
+    /// 现探一个目录。**现成的一条路**：别的模块要区分"写不进"和"没这个东西"时用它，
+    /// 不要自己另写一份 `kind()` 判断（那样迟早有一处漏掉）。
+    pub fn of(dir: &Path) -> Self {
+        match probe_dir(dir) {
+            Ok(()) => Blocker::None,
+            Err(e) => match e.kind() {
+                // `NotADirectory` 是 `os error 267`，`NotFound` 是 2 / 3 —— 都是"没有这个东西"
+                std::io::ErrorKind::NotFound
+                | std::io::ErrorKind::NotADirectory
+                | std::io::ErrorKind::NotConnected => Blocker::Absent,
+                _ => Blocker::Denied,
+            },
+        }
+    }
+}
+
+/// 把系统错误说成一行：`os error 2 目录不存在` 这种形状。
+///
+/// 第一个词必须是**系统错误码**：`"NotFound"` 这样的种类名在不少语言里拼出来是
+/// `entitynotfound`（这个字符串曾经原样出现在界面的横幅上），拿它当判据会认错。
+fn why(err: &std::io::Error) -> String {
+    match err.raw_os_error() {
+        Some(code) => format!("os error {code} {}", err),
+        None => err.to_string(),
+    }
+}
+
 /// 探一批目录（`None` 的跳过 —— 那是"没配"，不是"写不进"）。
 ///
 /// 判据可注入，用例因此**不依赖这台机器的目录可不可写**。注入的判据返回 `Err(原因)`，
 /// 原因会原样进留证与文案（排查时"哪个目录、报什么错"是最有价值的两半）。
+///
+/// ⚠ 只有**权限类**的 `Err` 才算 [`Report::restricted`]；`os error 2 / 3`（找不到）、
+/// `os error 267`（路径落在文件上）、`os error 53`（盘没挂上）进 [`Report::skipped_paths`]，
+/// 不算受限。判据只回一行字，所以按**系统错误码**认，按种类名认会认错
+/// （"NotFound" 在这个目标上格式化出来可能不是这几个字母）。
 pub fn probe(
     targets: &[(&str, Option<&Path>)],
     judge: &dyn Fn(&Path) -> Result<(), String>,
 ) -> Report {
+    let absent = |reason: &str| -> bool {
+        [2, 3, 53, 267]
+            .iter()
+            .any(|code| reason.contains(&format!("os error {code}")))
+            || reason.contains("目录不存在")
+    };
     let mut report = Report::default();
     for (label, dir) in targets {
         let Some(dir) = dir else { continue };
         report
             .checked_paths
             .push(format!("{label} {}", dir.display()));
-        match judge(dir) {
-            Ok(()) => {}
-            Err(reason) => report
-                .blocked_paths
-                .push(format!("{label} {}（{reason}）", dir.display())),
+        let Err(reason) = judge(dir) else { continue };
+        let line = format!("{label} {}（{reason}）", dir.display());
+        if absent(&reason) {
+            report.skipped_paths.push(line);
+        } else {
+            report.blocked_paths.push(line);
         }
     }
     report.restricted = !report.blocked_paths.is_empty();
@@ -172,15 +245,7 @@ pub fn refresh(state: &crate::web::routes::AppState) -> Report {
             ("产物目录", configured_output.as_deref().map(Path::new)),
             ("ComfyUI 工作区", workspace.as_deref()),
         ],
-        &|dir| {
-            probe_dir(dir).map_err(|e| {
-                format!(
-                    "{}（os error {}）",
-                    e.kind().to_string().replace(" ", ""),
-                    e.raw_os_error().unwrap_or(0)
-                )
-            })
-        },
+        &|dir| probe_dir(dir).map_err(|e| why(&e)),
     );
     apply(&project_root, &report, std::process::id());
     report
@@ -210,6 +275,7 @@ pub fn describe(state: &crate::web::routes::AppState) -> serde_json::Value {
         "imageInsideProjectRoot": inside_root,
         "checkedPaths": report.checked_paths,
         "blockedPaths": report.blocked_paths,
+        "skippedPaths": report.skipped_paths,
         "summary": report.summary(),
         "remedy": if report.restricted { Some(remedy_text()) } else { None },
     })
@@ -297,6 +363,7 @@ pub fn read(project_root: &Path) -> Option<Report> {
         restricted: true,
         blocked_paths: list("blockedPaths"),
         checked_paths: list("checkedPaths"),
+        skipped_paths: list("skippedPaths"),
     })
 }
 

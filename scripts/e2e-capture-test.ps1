@@ -11,33 +11,46 @@
       4. 推送捕获   —— POST /api/ingest/comfyui（ComfyUI 自定义节点走的就是这条）
       5. 清理       —— 默认把测试产生的提示词 / 产物 / 运行记录删掉（用 -KeepData 保留）
 
-    前置条件：后端已经在跑（`pwsh -File scripts\backend.ps1 start`），本机有 python。
+    0. 自己起的后端 —— 这一条是 2026-12-11 补的，起因见下。
+
+    前置条件：本机有 python（起后端与假 ComfyUI 都要它）。
+
+    ⚠ **不碰正在用的那份后端**（2026-12-11 现场）：这个脚本第 1 幕要 `PUT /api/capture/config`，
+    用完之后在 `finally` 里还原。可它被打断过一次（Ctrl+C），`finally` 没跑到，于是库里留下了
+    `outputDir=<根>\.run\e2e\output`；测试目录后来被清掉，后端每次启动的自检都报"受限"
+    （`GET /api/system/confinement` 的 `blockedPaths` 里是 `entitynotfound`），
+    界面横幅与 AI 对话里都成了"本进程用了低完整性（Low IL）令牌"—— 而令牌根本不是 Low。
+    现在默认**自己起一个后端**（库是真库的副本，端口另挑，不写 `.run\api.json`），
+    真库与正在使用的那份后端一个字节都不动；`-KeepData` 只保留这场的临时目录。
+
+    ⚠ 这是**唯一**一套与"正在跑的那份库"耦合的 e2e：它的断言认库里真实的
+    `media_assets` / `capture_runs` 记录（第 1 幕的 `checked=?`），所以不能用空库跑。
+    库副本会带上已经积累的测试残留 —— 这一点由脚本开头的清理负责（照旧）。
 
 .EXAMPLE
     pwsh -File scripts\e2e-capture-test.ps1
     pwsh -File scripts\e2e-capture-test.ps1 -KeepData
+    pwsh -File scripts\e2e-capture-test.ps1 -ApiBase http://127.0.0.1:8080   # 老用法：打正在跑的后端
 #>
 [CmdletBinding()]
 param(
-    # 后端地址。默认按**后端记在案的端口**（`<项目根>\.run\api.json`）算 ——
-    # 端口从 2026-09-22 起是自动挑的，写死 8080 会让 e2e 在后端换了端口之后连不上。
-    # 显式传 `-ApiBase http://127.0.0.1:8080` 仍然照用（老用法没变）。
+    # 后端地址。默认**自己起一个后端**（库是副本，见 .DESCRIPTION 的第 0 条）——
+    # 正在使用的那一份后端不碰。
+    # 显式传 `-ApiBase http://127.0.0.1:8080` 仍然照用（老用法没变），
+    # 但那时是往**那份后端**的库里写测试配置，脚本结束时要能还原（被打断就还原不了）。
     [string]$ApiBase = '',
-    # **故意不用 8188**：那是真实 ComfyUI 的默认端口，开发机上它多半正开着。
+    # 自己起的后端监听哪个端口。**故意不用 8188**：那是真实 ComfyUI 的默认端口，开发机上它多半正开着。
     # 撞上之后假 ComfyUI 起不来（Address already in use），而就绪探测会**连上真实的那个**、
     # 于是脚本一路跑下去读到陌生人的 /history —— 表现为"轮询啥也没收到"，极难查。
+    [int]$Port = 0,
     [int]$ComfyPort = 18188,
     [switch]$KeepData
 )
 
 $ErrorActionPreference = 'Continue'
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
-if (-not $ApiBase) {
-    . (Join-Path $PSScriptRoot 'api-port.ps1')
-    $portState = Read-ApiPortState -ProjectRoot $ProjectRoot
-    $port = if ($portState -and $portState.Port -gt 0) { $portState.Port } else { 8080 }
-    $ApiBase = "http://127.0.0.1:$port"
-}
+. (Join-Path $PSScriptRoot 'api-port.ps1')
+. (Join-Path $PSScriptRoot 'backend.ps1')
 $E2eDir      = Join-Path $PSScriptRoot 'e2e'
 $WorkDir     = Join-Path $ProjectRoot '.run\e2e'
 $OutDir      = Join-Path $WorkDir 'output'
@@ -45,6 +58,71 @@ $OutDir      = Join-Path $WorkDir 'output'
 $capturePng  = Join-Path $OutDir 'e2e_capture_00001_.png'
 $importPng   = Join-Path $OutDir 'e2e_import_00002_.png'
 $pushPng     = Join-Path $OutDir 'e2e_push_00003_.png'
+
+# 库的位置只在后端写库的地方算一次（数据目录可以被用户搬走，`data-dir.json` 是那唯一约定）。
+# 刻意**不** dot-source backend.ps1 的 `Do-Start`：它会连上正在跑的那份后端、写 `.run\api.json`。
+$serverInfo = Resolve-RustExe -ProjectRoot $ProjectRoot
+$DataDir = $ProjectRoot
+$DataDirFile = Join-Path $ProjectRoot 'data-dir.json'
+if (Test-Path $DataDirFile) {
+    try { $customDataDir = (Get-Content $DataDirFile -Raw -Encoding UTF8 | ConvertFrom-Json).dataDir } catch { $customDataDir = '' }
+    if ($customDataDir) { $DataDir = $customDataDir }
+}
+if (-not $ApiBase) {
+    # 自己起一个后端：库是真库的副本、端口现挑，**不写 `.run\api.json`**（那份属于正在跑的后端）
+    if (-not $serverInfo -or -not (Test-Path $serverInfo.Exe)) {
+        Write-Host "找不到后端可执行文件（$($serverInfo.Exe)）。先 `pwsh -File scripts\backend.ps1 build`。" -ForegroundColor Red
+        exit 1
+    }
+    # ⚠ 端口不传时现挑一个：固定端口可能落在 Windows 给 Hyper-V / WSL 保留的段里（pitfalls 记过）
+    if ($Port -le 0) { $Port = Get-FreePort }
+    $ApiBase = "http://127.0.0.1:$Port"
+}
+$E2eDb = Join-Path $DataDir '.db\comfyhub.db'
+$serverProc = $null
+if (-not ((Invoke-RestMethod -Method Get -Uri "$ApiBase/api/health" -TimeoutSec 2 -ErrorAction SilentlyContinue))) {
+    $realDb = $E2eDb
+    $dbCopy = Join-Path $WorkDir 'comfyhub.db'
+    # ⚠ 续行符（反引号）后面不能跟注释，这里只留一行说明。
+    $storageCopy = Join-Path $WorkDir 'storage'
+    New-Item -ItemType Directory -Force -Path $storageCopy | Out-Null
+    if (Test-Path $realDb) {
+        # 库副本（连同 WAL：只拷主文件会丢掉最后一批事务）。真库只读不写。
+        Copy-Item $realDb $dbCopy -Force
+        foreach ($suffix in @('-wal', '-shm')) {
+            $side = "$realDb$suffix"
+            if (Test-Path $side) { Copy-Item $side "$dbCopy$suffix" -Force }
+        }
+        Write-Host "库副本：$dbCopy（真库只读未动）" -ForegroundColor DarkGray
+    } else {
+        Write-Host "没有真库（$realDb）——用空库跑" -ForegroundColor DarkGray
+    }
+    # ⚠ 绝不让它写 `<根>\.run\api.json`：那份文件属于正在运行的后端，
+    #   被这个临时后端覆盖掉的话，App 下次会去连一个已经关掉的端口（pitfalls 记过现场）。
+    $env:COMFYHUB_PROJECT_ROOT = $ProjectRoot
+    $env:COMFYHUB_NO_PORT_FILE = '1'
+    $serverProc = Start-Process -FilePath $serverInfo.Exe -PassThru -WindowStyle Hidden `
+        -ArgumentList @('--db', $dbCopy, '--storage', $storageCopy, '--host', '127.0.0.1', '--port', "$Port") `
+        -RedirectStandardOutput (Join-Path $WorkDir 'server.out.log') `
+        -RedirectStandardError (Join-Path $WorkDir 'server.err.log')
+    $ready = $false
+    for ($i = 0; $i -lt 120; $i++) {
+        Start-Sleep -Milliseconds 250
+        if ($serverProc.HasExited) { break }
+        try {
+            if (Invoke-RestMethod -Method Get -Uri "$ApiBase/api/health" -TimeoutSec 2) { $ready = $true; break }
+        } catch { }
+    }
+    if (-not $ready) {
+        Write-Host "临时后端没起来（$ApiBase）——看 $WorkDir\server.err.log" -ForegroundColor Red
+        if (Test-Path (Join-Path $WorkDir 'server.err.log')) { Get-Content (Join-Path $WorkDir 'server.err.log') -Tail 20 }
+        if ($serverProc -and -not $serverProc.HasExited) { Stop-Process -Id $serverProc.Id -Force -ErrorAction SilentlyContinue }
+        exit 1
+    }
+    # 脚本自己查库时读的是**副本**（真库那条连接只开在生产后端那里）
+    $E2eDb = $dbCopy
+    Write-Host "临时后端就绪：$ApiBase（库副本，真库未动）" -ForegroundColor DarkGray
+}
 
 $script:Failed = 0
 $script:Checks = 0   # ★ 跑了多少项（0 项 = 没通过，见结尾的守卫）
@@ -89,15 +167,9 @@ function Find-Python {
 #  直接查库
 #  P2（2026-09-23）起后端写的是 **SQLite 单文件** `<项目根>\.db\comfyhub.db`；
 #  用 python 的 sqlite3（本脚本本来就把 python 当前置条件），读 + 删都走它。
+# ⚠ 查的是**本场那份后端正在写的库**（`$E2eDb`）：默认是库副本，`-ApiBase` 老用法时才是真库。
 # ---------------------------------------------------------------------------
-# 数据目录可能被移动到其他磁盘（`<根>\data-dir.json`，与 lib\core\backend_paths.dart 同一约定）
-$DataDir = $ProjectRoot
-$DataDirFile = Join-Path $ProjectRoot 'data-dir.json'
-if (Test-Path $DataDirFile) {
-    try { $customDataDir = (Get-Content $DataDirFile -Raw -Encoding UTF8 | ConvertFrom-Json).dataDir } catch { $customDataDir = '' }
-    if ($customDataDir) { $DataDir = $customDataDir }
-}
-$script:SqliteDb = Join-Path $DataDir '.db\comfyhub.db'
+$script:SqliteDb = $E2eDb
 
 function Invoke-Sqlite([string]$Sql) {
     if (-not $script:Python -or -not (Test-Path $script:SqliteDb)) { return @() }
@@ -407,6 +479,12 @@ try {
             Say '  已清理测试产生的运行记录' 'DarkGray'
         }
         Remove-Item $OutDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    # 自己起的那份后端**一定要关掉**：它拿着库副本与假 ComfyUI 的端口，
+    # 留着就成了"一个没人管的后端"（再跑一次还得跟它抢端口）。
+    if ($serverProc -and -not $serverProc.HasExited) {
+        Stop-Process -Id $serverProc.Id -Force -ErrorAction SilentlyContinue
+        Say '  已停止临时后端' 'DarkGray'
     }
 }
 

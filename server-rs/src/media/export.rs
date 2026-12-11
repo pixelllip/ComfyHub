@@ -399,11 +399,17 @@ fn prepare_root(raw: &str, media_dir: &Path) -> Result<PathBuf, ApiError> {
 
     // 先探一次可写：目录存在不等于写得进去（只读盘 / 权限不足都在这时暴露）。
     // 探针只有一个真源（`infra::confinement::probe_dir`，带 pid、不覆盖别人的文件）。
-    if let Err(e) = crate::infra::confinement::probe_dir(&root) {
+    // ⚠ "是不是权限"也只认一份判据（`Blocker::of`）：目录不存在不是受限，
+    //   别把"路径打错了"也说成"本进程用了 Low 令牌"。
+    let blocker = crate::infra::confinement::Blocker::of(&root);
+    if blocker != crate::infra::confinement::Blocker::None {
+        let e = crate::infra::confinement::probe_dir(&root).unwrap_err();
         let mut message = format!("导出目录不可写：{text}（{e}）");
-        // os error 5 的常见真因不是目录 ACL，而是本进程带 Low 完整性标签
-        // （AGENTS §12）。修法只有一份，别在文案里另编一套。
-        if e.kind() == std::io::ErrorKind::PermissionDenied {
+        if blocker == crate::infra::confinement::Blocker::Absent {
+            message.push_str("\n\n这个目录现在不存在（或那份盘没挂上）。先选一个存在的文件夹，再导出一次。");
+        } else {
+            // os error 5 的常见真因不是目录 ACL，而是本进程带 Low 完整性标签
+            // （AGENTS §12）。修法只有一份，别在文案里另编一套。
             message.push_str("\n\n");
             message.push_str(&crate::infra::confinement::remedy_text());
         }

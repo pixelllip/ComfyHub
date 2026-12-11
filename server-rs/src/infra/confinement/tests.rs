@@ -43,6 +43,60 @@ fn 没配的目录跳过_不算受限() {
     assert_eq!(report.summary(), "正常（探过 0 处）");
 }
 
+/// 2026-12-11 现场：`e2e-capture-test` 被打断后留在库里的 `outputDir` 指向一个已被删掉的
+/// 测试目录，后端每次启动都说"本进程用了低完整性（Low IL）令牌"，而令牌其实是 Medium。
+///
+/// 判据：**目录不存在不是受限**，要进「跳过」那一栏把原因说出来 —— 探针没覆盖到的东西
+/// 不能假装覆盖了，也不能换一个说法（Low IL）去解释另一个毛病。
+#[test]
+fn 目录不存在不算受限_只进跳过那一栏() {
+    // ⚠ 判据按**系统错误码**认：`os error 2 目录不存在` 与
+    //   `entitynotfound（os error 0）` 是这台上真正出现过的两种写法（后者是旧文案，
+    //   曾原样印在横幅上）—— 两种都必须落到「跳过」，不许说成 Low 令牌。
+    for reason in ["os error 2 目录不存在", "目录不存在"] {
+        let report = probe(&[("产物目录", Some(Path::new("D:/没有这个目录")))], &|_| {
+            Err(reason.to_string())
+        });
+        assert!(!report.restricted, "{reason} 与令牌无关：{:?}", report);
+        assert!(report.blocked_paths.is_empty(), "{reason}");
+        assert_eq!(
+            report.skipped_paths,
+            vec![format!("产物目录 D:/没有这个目录（{reason}）")]
+        );
+        assert_eq!(report.checked_paths.len(), 1, "探过还是要如实数");
+        assert_eq!(
+            report.summary(),
+            "正常（探过 1 处；1 处没探成，不是令牌的问题）"
+        );
+    }
+}
+
+#[test]
+fn 路径落在文件上也不算受限() {
+    for reason in ["os error 267 路径的一部分不是目录", "os error 53 网络路径没找到"] {
+        let report = probe(&[("产物目录", Some(Path::new("D:/x")))], &|_| {
+            Err(reason.to_string())
+        });
+        assert!(!report.restricted, "{reason}：{:?}", report);
+        assert_eq!(report.skipped_paths.len(), 1, "{reason}");
+    }
+}
+
+#[test]
+fn 真正的权限错误照样算受限() {
+    // os error 5 才是 Low 写不了 Medium 的样子 —— 别为了压掉误报把真受限也放过去
+    let report = probe(&[("产物目录", Some(Path::new("D:/x")))], &|_| {
+        Err("os error 5 拒绝访问".to_string())
+    });
+    assert!(report.restricted, "{:?}", report);
+    assert_eq!(report.blocked_paths.len(), 1);
+    assert!(report.skipped_paths.is_empty());
+    assert_eq!(
+        report.summary(),
+        "受限（写不进 产物目录 D:/x（os error 5 拒绝访问））"
+    );
+}
+
 #[test]
 fn 全都写得进就不受限() {
     let report = probe(&[("产物目录", Some(Path::new("C:/x")))], &|_| Ok(()));
@@ -57,6 +111,7 @@ fn 留证与清证_并且只认当前后端() {
         restricted: true,
         blocked_paths: vec!["ComfyUI 工作区 D:\\x".to_string()],
         checked_paths: vec!["产物目录 D:\\o".to_string()],
+        skipped_paths: Vec::new(),
     };
     assert!(apply(&root, &restricted, 4242).is_some());
     assert!(path(&root).is_file());
@@ -122,6 +177,29 @@ fn 真探一次_项目内的临时目录一定写得进() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// `Blocker::of` 是"这是令牌的问题，还是路径的问题"的**唯一**判据（`refresh` 与导出共用）。
+///
+/// 判据必须落在真实的系统错误上，而不是"反正探不成"：目录不存在 → `Absent`
+/// （不是低完整性令牌），同名目录占住探针名 → `Denied`（真的是写不进）。
+#[test]
+fn 写不进与没这个东西要分开判() {
+    let root = scratch("blocker");
+    assert_eq!(Blocker::of(&root), Blocker::None);
+    assert_eq!(
+        Blocker::of(&root.join("不存在").join("更深")),
+        Blocker::Absent,
+        "目录不存在不是 Low 令牌，别拿它去说「受限」"
+    );
+
+    // 同名**目录**占住探针名：`create_new` 必然撞上真实的系统错误（Windows 上是 os error 5）
+    let blocker = root.join(format!(".comfyhub-write-probe-{}", std::process::id()));
+    std::fs::create_dir(&blocker).unwrap();
+    assert_eq!(Blocker::of(&root), Blocker::Denied);
+    std::fs::remove_dir(&blocker).unwrap();
+    assert_eq!(Blocker::of(&root), Blocker::None);
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// 界面上那份 JSON（`GET /api/system/confinement`）：**判据与结论一起给**。
 ///
 /// 只说明"受限"无法自查，说明"后端映像位于工作区内"即可自行核对 ——
@@ -160,6 +238,11 @@ fn 界面那份结论要带判据与修法() {
     let restricted = json["restricted"].as_bool().expect("restricted 必须是布尔");
     assert!(json["blockedPaths"].is_array());
     assert!(json["checkedPaths"].is_array());
+    // 「跳过」那一栏必须露出来：探不成的那几处原因要说给人看
+    assert!(
+        json["skippedPaths"].is_array(),
+        "没探成的目录要单独一栏，不能悄悄消失"
+    );
     assert_eq!(
         json["remedy"].is_null(),
         !restricted,
