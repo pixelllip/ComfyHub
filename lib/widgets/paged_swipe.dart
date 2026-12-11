@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 
 import '../core/theme.dart';
 
@@ -609,13 +610,15 @@ Widget liftFabAbovePageBar(Widget fab, {bool lift = true}) => lift
       )
     : fab;
 
-/// 分页条：`‹ 第 3 / 12 页 ›`，与 [SwipePageView] 配套。
+/// 分页条：`|‹ ‹ 第 3 / 12 页 › ›|`，与 [SwipePageView] 配套。
 ///
-/// 它只是**一条紧凑的控制条**，不铺满整行：浮在页面底部中间的一枚胶囊，
-/// 里面只有上一页 / 当前页数 / 下一页。底色用 `raised`，与正文分开；
-/// 四周留白，不做成一条横跨窗口的工具带。
+/// 它只是**一条紧凑的控制条**，不铺满整行：浮在页面底部中间的一枚胶囊。
+/// 底色用 `raised`，与正文分开；四周留白，不做成一条横跨窗口的工具带。
 ///
 /// 页数 ≤ 1 时不占任何高度（调用方不用自己判 `pages > 1`）。
+///
+/// 页码可编辑：点一下「第 x / y 页」里的数字就变成输入，**失焦或回车**时跳转；
+/// 平时看起来仍是一行普通文字，没有常驻的输入框边框。
 class PageBar extends StatelessWidget {
   final int page;
   final int pages;
@@ -641,9 +644,6 @@ class PageBar extends StatelessWidget {
   Widget build(BuildContext context) {
     if (pages <= 1) return const SizedBox.shrink();
 
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final border = AppSurfaces.raisedBorder(scheme);
     return Padding(
       padding: EdgeInsets.fromLTRB(
         16,
@@ -652,59 +652,236 @@ class PageBar extends StatelessWidget {
         kPageBarBottomGap + MediaQuery.viewPaddingOf(context).bottom,
       ),
       child: Center(
-        child: Material(
-          key: const Key('page-bar-pill'),
-          color: AppSurfaces.raised(scheme),
-          elevation: 0,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(
-              AppShapes.of(context).extraLarge,
+        child: PagePill(
+          page: page,
+          pages: pages,
+          busy: busy,
+          showSwipeHint: showSwipeHint,
+          onChanged: onChanged,
+        ),
+      ),
+    );
+  }
+}
+
+/// 翻页胶囊本体。
+///
+/// 单独抽出来是因为**多选操作带也放它**（桌面端把翻页与批量操作并到同一条
+/// 底栏，见 `gallery_page.dart`）—— 两处必须长得一模一样、占同样的高度。
+/// 它只有 [kPageBarHeight] 高，不含底部留白与系统底栏内边距。
+class PagePill extends StatelessWidget {
+  final int page;
+  final int pages;
+  final bool busy;
+  final bool showSwipeHint;
+  final ValueChanged<int> onChanged;
+
+  /// 只留「上一页 / 页码 / 下一页」：多选底栏里要和批量操作挤同一行，
+  /// 首尾页按钮先让位（平时的 `PageBar` 仍然带首尾页）。
+  final bool compact;
+
+  const PagePill({
+    super.key,
+    required this.page,
+    required this.pages,
+    required this.onChanged,
+    this.busy = false,
+    this.showSwipeHint = true,
+    this.compact = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final border = AppSurfaces.raisedBorder(theme.colorScheme);
+    final canPrev = !busy && page > 1;
+    final canNext = !busy && page < pages;
+    return Material(
+      key: const Key('page-bar-pill'),
+      color: AppSurfaces.raised(theme.colorScheme),
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppShapes.of(context).extraLarge),
+        side: border == null ? BorderSide.none : BorderSide(color: border),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: SizedBox(
+        height: kPageBarHeight,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (!compact)
+              _pagerButton(
+                tooltip: '回到第一页',
+                icon: Icons.first_page,
+                onPressed: canPrev ? () => onChanged(1) : null,
+              ),
+            _pagerButton(
+              tooltip: '上一页',
+              icon: Icons.chevron_left,
+              onPressed: canPrev ? () => onChanged(page - 1) : null,
             ),
-            side: border == null ? BorderSide.none : BorderSide(color: border),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: SizedBox(
-            height: kPageBarHeight,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                IconButton(
-                  tooltip: '上一页',
-                  visualDensity: VisualDensity.compact,
-                  iconSize: 20,
-                  icon: const Icon(Icons.chevron_left),
-                  onPressed: !busy && page > 1
-                      ? () => onChanged(page - 1)
-                      : null,
-                ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                  child: Tooltip(
-                    message: showSwipeHint
-                        ? '左右拖动可翻页，也可以点两侧的箭头'
-                        : '第 $page 页，共 $pages 页',
-                    child: Text(
-                      '第 $page / $pages 页',
-                      style: theme.textTheme.labelLarge?.copyWith(
-                        color: scheme.onSurface,
-                      ),
-                    ),
-                  ),
-                ),
-                IconButton(
-                  tooltip: '下一页',
-                  visualDensity: VisualDensity.compact,
-                  iconSize: 20,
-                  icon: const Icon(Icons.chevron_right),
-                  onPressed: !busy && page < pages
-                      ? () => onChanged(page + 1)
-                      : null,
-                ),
-              ],
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: _PageNumberField(
+                page: page,
+                pages: pages,
+                enabled: !busy,
+                showSwipeHint: showSwipeHint,
+                onChanged: onChanged,
+              ),
+            ),
+            _pagerButton(
+              tooltip: '下一页',
+              icon: Icons.chevron_right,
+              onPressed: canNext ? () => onChanged(page + 1) : null,
+            ),
+            if (!compact)
+              _pagerButton(
+                tooltip: '回到最后一页',
+                icon: Icons.last_page,
+                onPressed: canNext ? () => onChanged(pages) : null,
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _pagerButton({
+    required String tooltip,
+    required IconData icon,
+    required VoidCallback? onPressed,
+  }) {
+    return IconButton(
+      tooltip: tooltip,
+      visualDensity: VisualDensity.compact,
+      iconSize: 20,
+      icon: Icon(icon),
+      onPressed: onPressed,
+    );
+  }
+}
+
+/// 「第 x / y 页」里那个可编辑的页码。
+///
+/// 平时是纯文字；点一下才换成无边框输入框，**失焦或回车**提交。
+/// 输入不是数字就退回当前页；超出范围夹到 `1..pages`。
+class _PageNumberField extends StatefulWidget {
+  final int page;
+  final int pages;
+  final bool enabled;
+  final bool showSwipeHint;
+  final ValueChanged<int> onChanged;
+
+  const _PageNumberField({
+    required this.page,
+    required this.pages,
+    required this.enabled,
+    required this.showSwipeHint,
+    required this.onChanged,
+  });
+
+  @override
+  State<_PageNumberField> createState() => _PageNumberFieldState();
+}
+
+class _PageNumberFieldState extends State<_PageNumberField> {
+  final _controller = TextEditingController();
+  final _focus = FocusNode();
+  bool _editing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // 失焦即提交。提交里会自己卸掉焦点，`_editing` 先置假，避免递归提交。
+    _focus.addListener(() {
+      if (!_focus.hasFocus && _editing) _commit();
+    });
+  }
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _beginEdit() {
+    if (!widget.enabled || _editing) return;
+    setState(() => _editing = true);
+    _controller
+      ..text = '${widget.page}'
+      ..selection = TextSelection(
+        baseOffset: 0,
+        extentOffset: '${widget.page}'.length,
+      );
+    _focus.requestFocus();
+  }
+
+  void _commit() {
+    if (!_editing) return;
+    final entered = int.tryParse(_controller.text.trim());
+    setState(() => _editing = false);
+    _focus.unfocus();
+    if (entered == null) return;
+    final target = entered.clamp(1, widget.pages);
+    if (target != widget.page) widget.onChanged(target);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final style = theme.textTheme.labelLarge?.copyWith(
+      color: theme.colorScheme.onSurface,
+    );
+    if (!_editing) {
+      return Tooltip(
+        message: widget.showSwipeHint ? '左右拖动可翻页，点页码可跳到指定页' : '点页码可跳到指定页',
+        child: InkWell(
+          borderRadius: BorderRadius.circular(6),
+          onTap: widget.enabled ? _beginEdit : null,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+            child: Text(
+              '第 ${widget.page} / ${widget.pages} 页',
+              key: const Key('page-number-text'),
+              style: style,
             ),
           ),
         ),
-      ),
+      );
+    }
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text('第 ', style: style),
+        SizedBox(
+          width: math.max(1, '${widget.pages}'.length) * 9.0 + 12,
+          child: TextField(
+            key: const Key('page-number-input'),
+            controller: _controller,
+            focusNode: _focus,
+            autofocus: true,
+            keyboardType: TextInputType.number,
+            textInputAction: TextInputAction.done,
+            textAlign: TextAlign.center,
+            style: style,
+            inputFormatters: [
+              FilteringTextInputFormatter.digitsOnly,
+              LengthLimitingTextInputFormatter(5),
+            ],
+            decoration: const InputDecoration(
+              isDense: true,
+              border: InputBorder.none,
+              contentPadding: EdgeInsets.zero,
+            ),
+            onSubmitted: (_) => _commit(),
+            onTapOutside: (_) => _commit(),
+          ),
+        ),
+        Text(' / ${widget.pages} 页', style: style),
+      ],
     );
   }
 }

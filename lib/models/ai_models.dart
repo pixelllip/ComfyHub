@@ -1786,6 +1786,16 @@ class AiMemory {
       )
       .toList();
 
+  /// 一行一条的**原始行**（非空行、原样保留 `- [日期] [等级]` 前缀）。
+  ///
+  /// 与 [entries] 一一对应（下标相同），但 [entries] 为了展示剥掉了前缀；
+  /// 编辑单条时必须改**原始行**，否则会把日期与证据等级一起写丢。
+  List<String> get rawLines => content
+      .split('\n')
+      .map((line) => line.trim())
+      .where((line) => line.isNotEmpty)
+      .toList();
+
   static final _datePrefix = RegExp(r'^\[\d{4}-\d{2}-\d{2}]\s*');
 }
 
@@ -3546,11 +3556,73 @@ class AiSessionPlanStep {
   };
 }
 
+/// 一条已确认的事实：键 + 值 + **来源与时间**（模型写的，还是 Run 收尾自动沉淀的）。
+///
+/// 旧状态文件没有 `source` / `at` —— 缺省即空串，界面就不显示那截后缀。
+class AiSessionFact {
+  final String key;
+  final String value;
+  final String source;
+  /// ISO8601（UTC），例如 `2026-12-08T12:55:55.042Z`。
+  final String at;
+
+  const AiSessionFact({
+    required this.key,
+    required this.value,
+    this.source = '',
+    this.at = '',
+  });
+
+  factory AiSessionFact.fromJson(Map<String, dynamic> json) => AiSessionFact(
+    key: (json['key'] ?? '').toString(),
+    value: (json['value'] ?? '').toString(),
+    source: (json['source'] ?? '').toString(),
+    at: (json['at'] ?? '').toString(),
+  );
+
+  /// 界面上那截后缀（`模型 · 12-08`）；两项都没有时是空串。
+  ///
+  /// 只取日期不换算时区：`at` 是 UTC，但这一栏的用途是"这条是哪天记的"，
+  /// 跨零点的几小时误差比在侧栏里塞一个时区标注更不碍事。
+  String get metaLabel {
+    final parts = <String>[
+      if (source.trim().isNotEmpty) source.trim(),
+      if (at.length >= 10) at.substring(5, 10),
+    ];
+    return parts.join(' · ');
+  }
+}
+
+/// 这个会话里加载过的一份 Skill（名称 + 正文指纹 + 时间）。
+///
+/// 手指纹与 Run 的 `skill_snapshot`、快照卡同一个口径（文件原文 sha256 前 16 位），
+/// 界面只显示前 8 位 —— 空间不够，且足够区分。
+class AiLoadedSkill {
+  final String name;
+  final String digest;
+  final String at;
+
+  const AiLoadedSkill({required this.name, this.digest = '', this.at = ''});
+
+  factory AiLoadedSkill.fromJson(Map<String, dynamic> json) => AiLoadedSkill(
+    name: (json['name'] ?? '').toString(),
+    digest: (json['digest'] ?? '').toString(),
+    at: (json['at'] ?? '').toString(),
+  );
+
+  String get shortDigest =>
+      digest.length > 8 ? digest.substring(0, 8) : digest;
+}
+
 /// 会话状态（只读；写只走模型的 `session_state` 工具）。
 class AiSessionState {
   final String task;
   final List<AiSessionPlanStep> plan;
-  final Map<String, String> facts;
+  final List<AiSessionFact> facts;
+  final List<AiLoadedSkill> loadedSkills;
+
+  /// 本会话累计计数（`runs` / `toolCalls`）；只做展示，不参与额度。
+  final Map<String, int> counters;
   final List<String> openQuestions;
   final String updatedAt;
   final int doneSteps;
@@ -3558,7 +3630,9 @@ class AiSessionState {
   const AiSessionState({
     this.task = '',
     this.plan = const [],
-    this.facts = const {},
+    this.facts = const [],
+    this.loadedSkills = const [],
+    this.counters = const {},
     this.openQuestions = const [],
     this.updatedAt = '',
     this.doneSteps = 0,
@@ -3572,10 +3646,22 @@ class AiSessionState {
             .map((e) => AiSessionPlanStep.fromJson(Map<String, dynamic>.from(e)))
             .toList() ??
         const [],
-    facts: {
-      for (final fact in (json['facts'] as List? ?? const []))
-        if (fact is Map)
-          (fact['key'] ?? '').toString(): (fact['value'] ?? '').toString(),
+    facts:
+        (json['facts'] as List?)
+            ?.whereType<Map>()
+            .map((e) => AiSessionFact.fromJson(Map<String, dynamic>.from(e)))
+            .toList() ??
+        const [],
+    loadedSkills:
+        (json['loadedSkills'] as List?)
+            ?.whereType<Map>()
+            .map((e) => AiLoadedSkill.fromJson(Map<String, dynamic>.from(e)))
+            .toList() ??
+        const [],
+    counters: {
+      for (final entry
+          in ((json['counters'] as Map?) ?? const <String, dynamic>{}).entries)
+        entry.key.toString(): (entry.value as num?)?.toInt() ?? 0,
     },
     openQuestions:
         (json['openQuestions'] as List?)
@@ -3587,10 +3673,23 @@ class AiSessionState {
     doneSteps: (json['doneSteps'] as num?)?.toInt() ?? 0,
   );
 
+  /// 累计计数的界面文字（`3 轮 · 21 次工具调用`）；没有计数时是空串。
+  String get countersLabel {
+    final runs = counters['runs'] ?? 0;
+    final calls = counters['toolCalls'] ?? 0;
+    final parts = <String>[
+      if (runs > 0) '$runs 轮',
+      if (calls > 0) '$calls 次工具调用',
+    ];
+    return parts.join(' · ');
+  }
+
   /// 一条都没有：界面上说"还没开始记录"，而不是画一个空壳。
   bool get isEmpty =>
       task.trim().isEmpty &&
       plan.isEmpty &&
       facts.isEmpty &&
+      loadedSkills.isEmpty &&
+      counters.isEmpty &&
       openQuestions.isEmpty;
 }

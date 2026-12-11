@@ -153,6 +153,9 @@ void main() {
     await tester.pumpAndSettle();
 
     fake.requests.clear();
+    // 状态筛选收进了下拉菜单：先展开，再点「未关联产物」。
+    await tester.tap(find.byTooltip('按状态筛选'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('未关联产物'));
     await tester.pumpAndSettle();
 

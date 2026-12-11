@@ -207,6 +207,10 @@ void main() {
   testWidgets('360dp 下多选操作栏不溢出：文字按钮退回图标', (tester) async {
     // 2026-11-09 真机：手机上长按进入多选后，底栏右边挂着一条黄黑溢出条纹，
     // 「移到集合…」被裁掉一半。判据是"窄屏只放图标、宽屏才放文字"。
+    // 这里按触屏判：桌面窄窗口会走另一套（翻页胶囊 + 「更多操作」，见
+    // `gallery_pager_ui_test.dart`）。
+    debugMouseFirstOverride = false;
+    addTearDown(() => debugMouseFirstOverride = null);
     tester.view.physicalSize = const Size(360, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);

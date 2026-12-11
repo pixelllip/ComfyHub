@@ -65,6 +65,8 @@ App 文案本来就是中文，但文本框选择菜单、返回按钮 tooltip �
 
 统一用 `AppMenuButton`（按钮下拉）/ `showAppContextMenu`（右键），页面根部挂 `ContextMenuScope`（`lib/widgets/app_menu.dart` + `context_menu.dart`，`common.dart` 里转出）。**别改回 `PopupMenuButton` / `showMenu`**：它们铺的 `ModalBarrier` 会把整页滚轮和拖动全吃掉（上游 flutter/flutter#90223）。回归 `test/menu_scroll_test.dart`。传 `context` 要用**在 `ContextMenuScope` 里面**的那一个。**弹窗里的右键要自己再挂一个 scope**：对话框在根 Navigator 的 overlay 里，不在页面的 scope 之下（找不到宿主会直接抛）；附件详情就是这么做的（`attachment_preview.dart` + `zoomable_image_view.dart` 的图片弹窗，回归 `test/ai_attachment_preview_test.dart`）。
 
+**筛选条里的选项收进下拉菜单**，用 `common.dart` 的 `FilterMenuButton`（MD3 `Chip` 触发器 + `AppMenuButton` 菜单）：类型 / 状态 / 用途 / 分类 / 排序都是它，选项平铺成一排 chip 会把工具条撑成好几行。单选类菜单选中即收起；「状态」这种多选传 `closeOnSelect: false`，点一项后菜单保留，可以接着点第二项（`MenuItemButton.closeOnActivate` 也必须一起关）。回归 `test/narrow_filter_row_test.dart`（320 / 1600 两档排版）、`test/gallery_pager_ui_test.dart`（类型 / 状态菜单与多选）。
+
 ## 7. 大标题与顶栏标题的滚动联动
 
 **2026-11-05 定下的硬约束**：页面顶部有**大标题**时（设置家族、画廊、预设、标签……），这个标题属于**主体内容**；它随内容滚出可视区时，**同名标题要在顶栏里逐渐出现**，滚回顶部时再退回去。大标题滚走而顶栏什么都不显示、或顶栏标题与正文大标题同时出现，都不允许。
@@ -99,8 +101,10 @@ App 文案本来就是中文，但文本框选择菜单、返回按钮 tooltip �
 - `SwipePageView` 是"目标页码 + `builder(page)`"：拖动时当前页和相邻页**同时在树里**平移（拖到一半就是左右各半页），松手过阈值才提交页码；**邻居页的数据要先备好**，否则 `builder` 返回 `null`，它会保持旧页并请求 `onPageNeeded`；
 - 后端分页列表（画廊 / 预设）的相邻页缓存由 `LibraryStore` 负责：`mediaPageData` / `promptPageData` 取缓存，`ensureMediaPage` / `ensurePromptPage` 预取；改筛选 / 排序 / 删除后必须让缓存失效（`_invalidate*Pages`）；
 - 大图查看器在 **1:1 时**把横向拖动交给 `SwipePageController`（`ZoomableImageView` 用 `Listener` 读原始指针，绕开 `InteractiveViewer` 的手势竞技场）；放大之后横向拖动只平移画面，不翻页；
-- **桌面画廊关掉滑动翻页**（`SwipePageView.swipeEnabled: !_mouseFirst`）：格子本身可以直接拖去组成集合，横向拖动会被格子先抢走。桌面用 `PageBar` 的显式「上一页 / 下一页」：它是一条**紧凑的浮动胶囊**，只放上一页 / 当前页数 / 下一页，不铺满整行；页数 ≤ 1 时不占高度。画廊的「上传产物」在 AppBar，「导出产物」在搜索栏下方，两者都不占网格与翻页条。手机长按才拖格子，滑动翻页保持开启；
+- **桌面画廊关掉滑动翻页**（`SwipePageView.swipeEnabled: !_mouseFirst`）：格子本身可以直接拖去组成集合，横向拖动会被格子先抢走。桌面用 `PageBar` 的显式按钮：它是一条**紧凑的浮动胶囊**，依次是「回到第一页 / 上一页 / 第 x / y 页 / 下一页 / 回到最后一页」；页数 ≤ 1 时不占高度。**页码可编辑**：点一下「第 x / y 页」就地变成无边框输入，失焦或回车提交并跳转，平时不显示输入框。画廊的「上传产物」在 AppBar，「导出产物」在搜索栏下方，两者都不占网格与翻页条。手机长按才拖格子，滑动翻页保持开启；
+- **多选底栏与翻页条是同一行**（2026-12-08 用户口径"不需要占用两行的位置"）：多选时 `_SelectionBar` 在同一高度里并排放翻页胶囊与批量操作，两态外高都等于 `kPageBarOuterHeight`，所以网格可用高度不变。**桌面窗口无论多窄都保留翻页胶囊**（桌面没有滑动手势）：放不下五个图标时批量操作收进「更多操作」菜单；手机在宽度够时才把胶囊塞进来，更窄时仍可靠左右滑动。**不要再把多选栏挂到 `Scaffold.bottomNavigationBar`**：它会让 body 矮一截，自动每页数量跟着重算，选中第一张时整页突然少一排；
 - **自动每页数量按实际网格区域算**：`GalleryPage` 用 `LayoutBuilder` 量出标题栏 / 筛选栏 / 翻页条之后的网格区域，交给 `galleryGridMetricsFor` 算列数与完整行数（选能放下最多格子的列数，格宽夹在 170~230，半排不算），列 × 行同时作为每页请求条数。不要再用"窗口高度减固定值"，也不要为右下角的悬浮按钮预留格位；
+- **多选状态不许改变每页数量**：网格高度、列数与请求条数都不该因为"进多选 / 勾第一张"而重算；`test/gallery_pager_ui_test.dart` 的「多选操作与翻页合并成一条底栏」同时钉住页数、底栏高度与翻页可用性；
 - 详情页的同批产物必须在 `_load` 时把 `listMedia(collectionId: …)` 返回的**完整 `MediaAsset`** 收进 `_siblingMedia`，否则拖动开始时凑不出相邻那一页；
 - 回归：`test/swipe_pager_test.dart`（拖到一半两页都在 / 数据没到不换页）、`test/gallery_paging_test.dart`（相邻页缓存）、`test/media_detail_narrow_test.dart`（看图器拖动翻页 / 动画中两个查看器、结束后只剩一个）。
 
@@ -157,9 +161,21 @@ App 文案本来就是中文，但文本框选择菜单、返回按钮 tooltip �
 - 回归：`test/detail_window_manager_test.dart`（平台判据、`closeAll` 幂等）。**真正的建窗只能在 `flutter run -d windows` 上手验**：用例跑在 VM 里没有 `WindowOwner`，测试全绿不代表窗口弹得出来 —— 2026-11-29 就是这么在 stable 上"测过了、其实开不出窗口"。
 
 ## 12. AI 工作台输入区
+
 - **底行只放能操作的控件**（附件 / 权限档 / 模型 / 思考强度 + 发送）。纯展示的信息不进这一排：「本对话 ↑… ↓…」这类统计放在**输入区最底部单独一行、贴右**（2026-11-19 用户定稿）—— 夹在控件与发送之间时既像操作项，又把发送往左挤。
 - **底行的文字密度按「操作组自己的可用宽度」判定**，不按整行、更不按窗口：右侧还有「发送」，生成中再多一枚「停止」，它们占掉的宽度不是可用空间。判据要放在 `Expanded` **里面**的 `LayoutBuilder` 里量。默认启动分辨率 1440×920 的实测：整行 900、不生成时操作组 **806**（全称 + 两枚徽标，内容 711）、生成中 **675**（全称、不要徽标，内容 633）—— 两种状态**都必须排成一行**（2026-11-19 用户截图：生成中折成两行，根因就是判据拿整行 900 比门限）。
 - **位置不够时先让徽标、不让文字**：能力徽标只是"能力缩写"（tooltip 里一直有全称），而「自动允许（无需批准）」这类限定词丢了就看不出档位的范围。所以徽标单独一个门槛（全称档门限 + 每枚 40 × 枚数）。
 - **控件宽度要有上界**：模型名 240 封顶（`_ModelPicker.maxNameWidth`，超出省略号，三档都挂 tooltip 看全文），否则一个 `…-preview-2026-01` 级别的名字就能把整排顶到折行。折行（`FilterChipRow` 是 `Wrap`）只留作"窗口小到连图标档都放不下"的最后一道保险。
 - **输入区上方的提示横幅最多三行**：超出用省略号，悬停（tooltip）看全文。横幅是"顺带提示"，正文里可能带着一整段生图提示词（排队提示 / 跳过提示），照抄进来会一路把输入区顶掉大半屏（2026-11-19 用户报）。唯一例外是**附件准入阻断清单**：每条都要用户自己处理，不截断。
 - 回归：`test/ai_home_test.dart`（三档密度 / **默认 1440×920 生成中仍是一行** / 360 与 320 宽不溢出 / token 汇总在底行下面单独一行且贴右）、`test/ai_queue_test.dart`（排队提示只取短摘要，队列里的完整正文一个字都不少）、`test/ai_attachment_test.dart`（提示横幅 `maxLines == 3`）。
+
+## 13. AI 工作台右侧栏（2026-12-08 建立）
+
+**只有"会自己变"的块常驻右侧栏**；静态资料各占一张卡片，卡上只放计数与跳转按钮。
+
+- 常驻：跨端待审批、实时进度、模型能力、ComfyUI 状态（**5 秒静默轮询** —— 连通性会自己变，此前只在打开时拉一次，用户报"状态不更新"）、会话状态。
+- **两张资料卡片，各开各的窗口**：`Skills` 与 `长期记忆` 各一张卡（`ai-panel-card-skills` / `ai-panel-card-memory`），右侧一个 `open_in_new` 跳转按钮（key `ai-skills-open` / `ai-memory-open`）。**卡片不展开、不铺列表**（2026-12-08 用户定稿）；窗口走 `DetailWindowManager.openAiResources(context, section: …)`（`AiSkillsPage` / `AiMemoryPage`），与主窗口共享同一个 `AiWorkspaceStore`；不支持多窗口时退回 `Navigator.push`。
+- 为什么不在侧栏铺列表：Skills 可达数十条、长期记忆上限 100 条，铺开会把实时块挤下去。
+- 长期记忆页支持**逐条编辑**：列表按展示口径剥掉 `- ` 与日期前缀；编辑框里给的是**原始行**（`- [日期] [等级] 正文 [证据: …]`），保存走整篇 `PUT /api/ai/memory`（后端没有"按行改"的接口），所以其它条目必须原样带回去。另有搜索、批量删、加一条、整篇编辑。
+- 页内提示条（SnackBar）要抬到「再加一条 + 添加」那一行上面（`margin.bottom = 72`），否则保存后的提示会挡住下一次点击。
+- 回归：`test/ai_home_test.dart`（两张资料卡与其它卡同底色、自上而下不重叠）、`test/ai_tools_ui_test.dart`（a / a2 / a3 / a3b / a3c：卡片只显示计数、窗口页里的搜索删除、逐条编辑保留日期与证据）、`test/windowing_env_test.dart`（入口判 `DetailWindowManager.supported`）。

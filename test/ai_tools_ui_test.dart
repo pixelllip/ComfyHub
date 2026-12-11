@@ -593,14 +593,14 @@ void main() {
     await tester.pumpWidget(await _homePage(rec));
     await tester.pumpAndSettle();
 
-    // **列表默认折叠**（skill 数量较多时不应占满右侧栏）
+    // 侧栏只留一张卡片 + 跳转按钮（列表在独立窗口里，2026-12-08）
     expect(find.text('anima-prompt'), findsNothing);
-    expect(find.textContaining('列表已折叠（3 个）'), findsOneWidget);
+    expect(find.text('Skills'), findsOneWidget);
+    expect(find.text('3 个'), findsOneWidget);
 
-    // 展开 → 出现搜索框 + 全部条目
-    await tester.tap(find.text('Skills'));
+    await tester.tap(find.byKey(const Key('ai-skills-open')));
     await tester.pumpAndSettle();
-    expect(find.text('搜索 skill（名称 / 说明）'), findsOneWidget);
+    expect(find.text('搜索 Skill（名称 / 说明）'), findsOneWidget);
 
     // 后端返回什么就显示什么（不是硬编码的 7 条占位目录）
     expect(find.text('anima-prompt'), findsOneWidget);
@@ -612,12 +612,12 @@ void main() {
     expect(find.textContaining('格式不合法'), findsOneWidget);
 
     // 搜索：只留命中的那条（描述也参与匹配）
-    await tester.enterText(find.byType(TextField).last, '格式不对');
+    await tester.enterText(find.byType(TextField).first, '格式不对');
     await tester.pumpAndSettle();
     expect(find.text('broken-skill'), findsOneWidget);
     expect(find.text('my-skill'), findsNothing);
 
-    await tester.enterText(find.byType(TextField).last, '');
+    await tester.enterText(find.byType(TextField).first, '');
     await tester.pumpAndSettle();
 
     // 内置条目没有删除按钮，仅自定义来源有
@@ -649,6 +649,9 @@ void main() {
     await tester.pumpWidget(await _homePage(rec));
     await tester.pumpAndSettle();
 
+    await tester.tap(find.byKey(const Key('ai-skills-open')));
+    await tester.pumpAndSettle();
+
     // 该按钮已移除
     expect(find.text('从 DSH 导入'), findsNothing);
     expect(rec.calls.any((c) => c.contains('import-dsh')), isFalse);
@@ -660,7 +663,7 @@ void main() {
 
     // 往目录里拷了东西之后：点刷新 = 重新扫描 + 自动登记
     rec.rescanRegistered = 1;
-    await tester.tap(find.byTooltip('重新扫描投放口（自动登记新拷进来的 skill）'));
+    await tester.tap(find.byTooltip('重新扫描 Skills 投放口'));
     await tester.pumpAndSettle();
     expect(rec.calls, contains('POST /api/ai/skills/rescan'));
     expect(
@@ -670,7 +673,7 @@ void main() {
     );
   });
 
-  testWidgets('(a3) 长期记忆：面板只显示条数，编辑弹窗能改 / 加一条 / 清空', (tester) async {
+  testWidgets('(a3) 长期记忆：侧栏只显示条数，管理页能改 / 加一条 / 清空', (tester) async {
     tester.view.physicalSize = const Size(1600, 1400);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -679,18 +682,17 @@ void main() {
     await tester.pumpWidget(await _homePage(rec));
     await tester.pumpAndSettle();
 
+    // 侧栏卡片：标题 + 条数 + 跳转按钮，不展开、不显示正文
     expect(find.text('长期记忆'), findsOneWidget);
     expect(find.text('2 条'), findsOneWidget);
-    // 右侧栏长期记忆不显示内容预览 ——
-    // 右侧栏常驻屏幕，记忆正文（偏好与上下文）不应显示在其上
     expect(
       find.textContaining('用户偏好 4:3 画幅'),
       findsNothing,
-      reason: '面板上不许出现记忆正文，要看就点开编辑弹窗',
+      reason: '侧栏常驻屏幕，记忆正文（偏好与上下文）不应显示在其上',
     );
 
-    // 打开编辑器 → 列表视图默认可见（2026-09-18 起：搜索 + 单条删除走列表视图）
-    await tester.tap(find.byTooltip('查看 / 编辑长期记忆'));
+    // 跳转到管理页：列表视图默认可见
+    await tester.tap(find.byKey(const Key('ai-memory-open')));
     await tester.pumpAndSettle();
     expect(
       find.textContaining('memory.md'),
@@ -715,11 +717,9 @@ void main() {
 
     expect(rec.calls, contains('PUT /api/ai/memory'));
     expect(rec.memory, '- 只保留这一条');
-    expect(find.text('1 条'), findsOneWidget, reason: '面板要跟着刷新');
+    expect(find.text('1 / 100 条'), findsOneWidget, reason: '页面上的条数要跟着刷新');
 
     // 再加一条：走 POST /memory/entries
-    await tester.tap(find.byTooltip('查看 / 编辑长期记忆'));
-    await tester.pumpAndSettle();
     await tester.enterText(
       find.widgetWithText(TextField, '例如 交付一律 16:9、带字幕'),
       '交付 16:9',
@@ -753,12 +753,14 @@ void main() {
     await tester.pumpWidget(await _homePage(rec));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byTooltip('查看 / 编辑长期记忆'));
+    await tester.tap(find.byKey(const Key('ai-memory-open')));
     await tester.pumpAndSettle();
 
-    // 只看弹窗里的那几行（面板预览也会显示第一条，别把两者混起来数）
-    Finder inDialog(Finder f) =>
-        find.descendant(of: find.byType(AlertDialog), matching: f);
+    // 只看管理页里的那几行（侧栏卡片不显示记忆正文）
+    Finder inDialog(Finder f) => find.descendant(
+      of: find.byType(Scaffold).last,
+      matching: f,
+    );
 
     // 日期前缀只是给人看时间用的，列表里剥掉（不然后缀里全是方括号，正文反而看不见）
     expect(inDialog(find.text('画幅一律 4:3')), findsOneWidget);
@@ -802,6 +804,55 @@ void main() {
     await tester.pumpAndSettle();
     expect(rec.memoryDeleted.last, [0, 1]);
     expect(rec.memory, isEmpty);
+  });
+
+  /// 长期记忆的**逐条编辑**（2026-12-08 用户要求）：
+  /// 改的是原始行（`- [日期] [等级] …`），保存走整篇 PUT，其它条目原样保留。
+  testWidgets('(a3c) 管理窗口里逐条编辑记忆：保留日期与证据等级，其它条不动', (tester) async {
+    tester.view.physicalSize = const Size(1600, 1400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final rec = _Recorder()
+      ..memory =
+          '- [2026-09-10] [偏好] 画幅一律 4:3\n- [2026-09-11] [实测] 出图用 Anima 模型';
+    await tester.pumpWidget(await _homePage(rec));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('ai-memory-open')));
+    await tester.pumpAndSettle();
+
+    // 列表里展示去掉 `- [日期]` 前缀的正文；原始行留给编辑框。
+    expect(find.textContaining('画幅一律 4:3'), findsOneWidget);
+    await tester.tap(find.byTooltip('编辑这条记忆').last);
+    await tester.pumpAndSettle();
+
+    final field = find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.byType(TextField),
+    );
+    expect(
+      tester.widget<TextField>(field).controller?.text,
+      contains('[2026-09-11]'),
+      reason: '编辑框里是**原始行**，不能把日期 / 等级 / 证据剥掉',
+    );
+    await tester.enterText(
+      field,
+      '- [2026-09-11] [实测] 出图统一用 Anima v2 [证据: #2280]',
+    );
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+
+    expect(rec.calls, contains('PUT /api/ai/memory'));
+    expect(
+      rec.memory,
+      contains('- [2026-09-11] [实测] 出图统一用 Anima v2 [证据: #2280]'),
+    );
+    expect(
+      rec.memory,
+      contains('- [2026-09-10] [偏好] 画幅一律 4:3'),
+      reason: '只改选中的那一条，其它条目要原样保留',
+    );
   });
 
   testWidgets('(b) tool.requested / tool.completed 事件生成可见的工具卡（预览默认折叠）', (

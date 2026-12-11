@@ -317,6 +317,8 @@ void main() {
     expect(find.textContaining('待审批接口挂了'), findsOneWidget);
     // 不把整页搞得像坏了：右侧栏别的块照旧
     expect(find.text('模型能力'), findsOneWidget);
+    // Skills / 长期记忆各一张卡片（2026-12-08 起列表搬进独立窗口）
+    expect(find.text('Skills'), findsOneWidget);
     expect(find.text('长期记忆'), findsOneWidget);
   });
 

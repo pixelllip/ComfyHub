@@ -95,6 +95,7 @@ List<Widget> menuChildrenOf<T>(
   BuildContext context, {
   required MenuSpec<T> spec,
   required void Function(T value) onSelected,
+  bool closeOnActivate = true,
 }) {
   final theme = Theme.of(context);
   final children = <Widget>[];
@@ -110,6 +111,10 @@ List<Widget> menuChildrenOf<T>(
     children.add(
       MenuItemButton(
         style: MenuItemButton.styleFrom(foregroundColor: color),
+        // ⚠ `MenuItemButton` 自己也会在点按时关菜单（`closeOnActivate` 默认真）。
+        // 多选菜单要让用户接着点下一项，必须连这一层也关掉，否则
+        // 点完第一项菜单就没了。
+        closeOnActivate: closeOnActivate,
         onPressed: option.enabled ? () => onSelected(option.value as T) : null,
         leadingIcon:
             option.leading ??
@@ -167,6 +172,10 @@ class AppMenuButton<T> extends StatefulWidget {
   final void Function(T value) onSelected;
   final String? tooltip;
 
+  /// 点一项之后要不要关掉菜单。多选菜单（例如「状态」里的两个开关）传 `false`，
+  /// 这样点一下另一项不需要重新展开。
+  final bool closeOnSelect;
+
   /// 相对锚点的偏移（`MenuAnchor.alignmentOffset`）。
   final Offset alignmentOffset;
 
@@ -176,6 +185,7 @@ class AppMenuButton<T> extends StatefulWidget {
     required this.button,
     required this.onSelected,
     this.tooltip,
+    this.closeOnSelect = true,
     this.alignmentOffset = Offset.zero,
   });
 
@@ -198,8 +208,9 @@ class _AppMenuButtonState<T> extends State<AppMenuButton<T>> {
       menuChildren: menuChildrenOf<T>(
         context,
         spec: widget.options,
+        closeOnActivate: widget.closeOnSelect,
         onSelected: (v) {
-          _controller.close();
+          if (widget.closeOnSelect) _controller.close();
           widget.onSelected(v);
         },
       ),

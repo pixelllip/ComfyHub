@@ -1423,6 +1423,13 @@ async fn finishing_a_run_sediments_artifact_pointers_into_the_session_state() {
         .find(|fact| fact.key == "最近产出")
         .expect("成功产出要沉淀成可复核指针");
     assert_eq!(fact.value, "#7，promptId 42", "只记第一条产物指针");
+    // 来源与时间：自动沉淀不该跟"模型确认过的结论"长得一样。
+    assert!(
+        fact.source.contains("自动沉淀 Run"),
+        "沉淀的事实要标来源：{:?}",
+        fact.source
+    );
+    assert!(fact.at.ends_with('Z'), "沉淀的事实要带时间：{:?}", fact.at);
 
     // 失败 / 取消不沉淀（避免把"没跑成"写进状态）
     let failed = runs::create(
@@ -1459,5 +1466,18 @@ async fn finishing_a_run_sediments_artifact_pointers_into_the_session_state() {
             .filter(|f| f.key == "最近产出")
             .count(),
         1
+    );
+    // 累计计数：成功与失败的跑都算一轮；工具调用只数真的落库的那几条。
+    assert_eq!(
+        snapshot.counters.get("runs"),
+        Some(&2),
+        "收了两跑就该是 2：{:?}",
+        snapshot.counters
+    );
+    assert_eq!(
+        snapshot.counters.get("toolCalls"),
+        Some(&1),
+        "这一会话只落了一条工具调用：{:?}",
+        snapshot.counters
     );
 }

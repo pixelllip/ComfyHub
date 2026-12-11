@@ -41,7 +41,7 @@ DSH 暴露给模型的东西分五类。对照结论（`docs/archive/dsh-tool-la
 | `diagnose_provider` | provider | allow | **只读诊断一个 Provider**（2026-11-11）：收集配置事实、凭据是否已配置（不显示值）、模型目录是否为空、模型列表探测的稳定错误码与脱敏原文，以及已配置的请求头 / 查询参数名称（不显示值）。**不写库、不改配置、不生成厂商预设**；解释与可选的修改建议交给当前可用的模型，结合 `web_search` / `web_fetch` 查公开文档后给出。会明确说明"连接测试通过不代表对话可用"。 |
 | `remember` | memory | allow | 把一条跨对话成立的事实写进长期记忆（M6）；写的是应用自己的 `memory.md`，不是用户文件系统。**每条要交代证据等级**（2026-11-28）：`kind=measured`（缺省）必须给 `evidence`（产物 id / seed / promptId），推断或单次观察写 `kind=hypothesis` 并说明什么情况会推翻它，用户偏好写 `kind=preference`；条目落盘形如 `- [日期] [实测] 正文 [证据: …]`。推翻旧结论用 `supersedes`（1 起，与 `#N` 同号）替换旧条目，不要堆出两条相反的记忆 |
 | `recall_memory` | memory | allow | **按需查长期记忆全文**（2026-11-14）：系统提示只注入最新 8000 字符，更早的条目在这里查 —— 给 `query` 按关键词检索（多词取交集），不给就按 `offset` 从最新往回翻；每条带 `#N`（与界面列表行序一致）。只读，出厂 allow。**2026-12-08 起手机也有这件**：走桌面只读端点 `GET /api/ai/memory/search`，与桌面共用 `memory::search` 的语义与措辞；桌面不在线如实失败 `MEMORY_OFFLINE` |
-| `session_state` | state | allow | **读写这个会话的状态**（S2，2026-12-08）：当前任务 / 计划 / 已确认的事实 / 未决问题，落在 `<storage>\ai\sessions\<会话 id>.json`，跨 Run 保留，下一次回复注入系统提示。`action="read"` 读；`action="update"` 只改给的字段（`plan` 与 `openQuestions` 整段替换、`facts` 按 key 合并、`removeFacts` 删除）。每轮最多写 20 次；超限 / 非法字段一律报错，不截断。它只作用于**这个会话**，跨对话成立的偏好用 `remember`。桌面专属；界面只读（右侧栏「会话状态」卡） |
+| `session_state` | state | allow | **读写这个会话的状态**（S2，2026-12-08）：当前任务 / 计划 / 已确认的事实 / 未决问题，落在 `<storage>\ai\sessions\<会话 id>.json`，跨 Run 保留，下一次回复注入系统提示。`action="read"` 读；`action="update"` 只改给的字段（`plan` 与 `openQuestions` 整段替换、`facts` 按 key 合并、`removeFacts` 删除）。每轮最多写 20 次；超限 / 非法字段一律报错，不截断。**非模型字段**：`facts` 的 `source` / `at` 由写入方填（模型写的标「模型」，收尾沉淀标「自动沉淀 Run xxxxxxxx」），`loadedSkills`（`load_skill` 时自动记名称 + digest + 时间，满 24 条挤出最旧一条并说明）与 `counters`（`runs` / `toolCalls`，只给界面、不进提示词）都由系统维护。它只作用于**这个会话**，跨对话成立的偏好用 `remember`。桌面专属；界面只读（右侧栏「会话状态」卡） |
 | `list_dir` | files | allow | 列目录（默认 ComfyUI 目录，深度 ≤2） |
 | `read_file` | files | allow | 读文本，单次上限 2MB（2026-09-19 由 256KB 上调）；没读完会给出 `nextOffset`，按 `offset=` 接着读 |
 | `write_file` | files | allow | **只能写 ComfyUI 目录**（越界直接拒绝）；单次上限 4MB，超了用 `mode="append"` 分多次写 |
@@ -592,7 +592,8 @@ TTL / 有界 / 超长 / 非对象负载 / 写后清空）+ `tools/tools/tests.rs
   （`name` 取文件名 kebab-case，`description` 取正文第一行），**正文一字不改**；
   已经有 frontmatter 的文件一律不碰（哪怕它不合法，仍然按 §4.2 的规矩"列出来 + 带诊断"）；
   中文文件名转不出 kebab-case 时会在 `errors` 里如实说明，不静默忽略。
-- 应用开着的时候点右侧栏的刷新（`POST /api/ai/skills/rescan`）即可，不用重启。
+- 应用开着的时候点侧栏 `Skills` 卡片右上角的跳转按钮，在管理窗口里点刷新
+  （`POST /api/ai/skills/rescan`）即可，不用重启。
 - 界面显示**后端算好的绝对路径**（源码树 `<项目根>\storage\ai\skills`，
   发布包 `<根>\storage\ai\skills`，便携式）并提供「打开文件夹 / 复制路径」。
 

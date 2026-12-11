@@ -298,7 +298,15 @@ pub const VERSION: &str = "nsfw-v3";
 ///   由 `session_state` 工具维护，跨轮次保留）。规则变了 → bump。
 /// - **Rust v92**（2026-12-08）：手机工具清单新增 `recall_memory`（只读查桌面长期记忆），
 ///   系统提示的工具列表跟着变 → bump。
-pub const PROMPT_VERSION: &str = "v92";
+/// - **Rust v93**（2026-12-08）：会话状态为空时也给一段开工引导（先写任务与计划、每完成
+///   一步改状态、把跨轮事实记进 facts），不再"空状态整段不出现"。现场：新会话里模型
+///   只从工具描述知道有这件工具，21 次工具调用一次都没建过计划。同一版还改了
+///   `session_state` 的工具描述（`loadedSkills` / `counters` 由系统自记，模型不用写）。→ bump。
+/// - **Rust v94**（2026-12-11）：审计 R1 修正。开工引导改看"有没有任务与计划"
+///   （`SessionState::needs_kickoff()`），不再看状态正文空不空 —— `load_skill` 会自动写
+///   `loadedSkills`，旧判据从第二跑起就把引导顶掉了。同一版把未决问题排到事实之前
+///   （截断从尾部删，必须回答的那段不许最先丢）。→ bump。
+pub const PROMPT_VERSION: &str = "v94";
 
 /// 第一问时按轮追加的起标题指令（`SystemPrompt.TITLE_INSTRUCTION`）。
 pub const TITLE_INSTRUCTION: &str = r#"【本次附加任务：为这个对话起标题】

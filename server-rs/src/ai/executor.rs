@@ -444,6 +444,7 @@ async fn run_once(
             &policy,
             &memory,
             &state_block,
+            state_snapshot.needs_kickoff(),
             has_inlined,
             // 与附件计划**分开**：模型能不能收图，与这一轮有没有图是两件事。
             model.input_modalities.iter().any(|m| m == "image"),
@@ -1147,10 +1148,30 @@ async fn run_once(
                     reference_batches.push(batch);
                 }
             }
-            // 工具结果作为下一轮的 `role = tool`
+            // 工具结果作为下一轮的 `role = tool`。
+            // 成功的结果后面附一行**计划进度**：系统提示整个 Run 只渲染一次，
+            // 模型改完状态在本轮看不到任何回报，它就没有动机去改。附在工具结果上
+            // 是"本轮内可见"的唯一不破前缀缓存的挂点（2026-12-11 审计 R2）。
+            // `session_state` 自己已经回读整份状态、`ask_follow_up` 自带收尾摘要，不重复。
+            let mut tool_content = outcome.content;
+            if outcome.ok && call.name != "session_state" && call.name != "ask_follow_up" {
+                let (snapshot, warning) = crate::ai::session_state::read(
+                    &crate::ai::session_state::dir(&storage.join("ai")),
+                    &conversation_id,
+                );
+                if let Some(warning) = warning {
+                    eprintln!("[ai] {warning}");
+                }
+                let line = crate::ai::session_state::progress_line(&snapshot);
+                if !line.is_empty() {
+                    tool_content.push_str(&format!(
+                        "\n\n（{line}；做完就用 `session_state` 把状态改掉）"
+                    ));
+                }
+            }
             trailing.push(ChatTurn {
                 role: "tool".into(),
-                content: outcome.content,
+                content: tool_content,
                 tool_calls: Vec::new(),
                 tool_call_id: Some(call_id.clone()),
                 images: Vec::new(),

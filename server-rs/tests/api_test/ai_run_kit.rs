@@ -73,7 +73,9 @@ async fn run_kit_ships_every_rule_the_phone_needs() {
     // v90（2026-12-08）：上下文超出 `context_window` 时系统提示新增「上下文窗口」一段。
     // v91（2026-12-08）：新增「会话状态」一段（手机 kit 里为空）。
     // v92（2026-12-08）：手机工具清单新增 recall_memory。
-    assert_eq!(body["promptVersion"], "v92");
+    // v93（2026-12-08）：会话状态为空时也注入开工引导（先写任务与计划）。
+    // v94（2026-12-11）：开工引导改看"有没有任务与计划"，自动字段不再顶掉它；未决问题提前。
+    assert_eq!(body["promptVersion"], "v94");
     assert_eq!(body["nsfwEnabled"], false, "夹具里没开 NSFW");
     assert_eq!(body["inlineBudget"]["perImageBytes"], 8388608, "单图 8MB");
     assert_eq!(body["inlineBudget"]["totalBytes"], 20971520, "合计 20MB");

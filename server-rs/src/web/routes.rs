@@ -1083,6 +1083,10 @@ async fn ai_conversation_state(
         "task": snapshot.task,
         "plan": snapshot.plan,
         "facts": snapshot.facts,
+        // 这个会话里加载过的 Skill（名称 + 正文指纹 + 时间）与本会话累计计数：
+        // 界面把它们画在状态卡里，用户能看到"AI 用的是哪份 skill、这场对话多重"。
+        "loadedSkills": snapshot.loaded_skills,
+        "counters": snapshot.counters,
         "openQuestions": snapshot.open_questions,
         "updatedAt": snapshot.updated_at,
         "doneSteps": snapshot.done_steps(),

@@ -308,16 +308,8 @@ class GalleryPageState extends State<GalleryPage> {
           ),
           // 上传产物在 AppBar，导出产物在搜索栏下方：不再有悬浮按钮压住最后一排
           // 缩略图，自动每页数量也不必为它留出底部空间。
-          bottomNavigationBar: _selectionMode && _picked.isNotEmpty
-              ? _SelectionBar(
-                  count: _pickedCount,
-                  onLink: _bulkLink,
-                  onFavorite: _bulkFavorite,
-                  onMove: _bulkMove,
-                  onDetach: _bulkDetach,
-                  onDelete: _bulkDelete,
-                )
-              : null,
+          // 多选操作带与翻页条**并到同一条底栏**（见 `_libraryBody` 的 pager）：
+          // 两行底栏会把网格挤矮一截，进多选时每页数量跟着变，页面当场重排。
           body: Column(
             children: [
               if (!_selectionMode && phone)
@@ -411,16 +403,10 @@ class GalleryPageState extends State<GalleryPage> {
               ),
             if (!collapsed) ...[
               const SizedBox(height: 10),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(child: _filterSections(context, store, theme)),
-                  if (_canExport && !_selectionMode) ...[
-                    const SizedBox(width: 12),
-                    _exportButton(),
-                  ],
-                ],
-              ),
+              // 展开时「导出产物」作为最后一个分区跟其它分区同排（见 `_filterSections`
+              // 的「导出」组）。它原来单独挂在行的右侧：下拉筛选组一展开，它就跟
+              // 左边那排容器对不上高度，看着像被挤到角落里的一枚小按钮。
+              _filterSections(context, store, theme),
             ],
           ],
         ),
@@ -434,8 +420,9 @@ class GalleryPageState extends State<GalleryPage> {
   /// 上传回到 AppBar —— 上传是"加东西进来"，属于全局主操作；导出是"把东西带出去"，
   /// 与筛选 / 排序待在同一区更顺手。
   ///
-  /// 样式跟同一行的「清除未关联产物」一致：**文字按钮**，不用填充色。它是这一排
-  /// 里的动作，不是筛选芯片，也不该比旁边的筛选控件更重。
+  /// 展开筛选时它装在最后那个「导出」分区里（与「清理」同一个容器样式）：
+  /// 这样它与同一排的分区**同高**，不再是一枚比旁边容器矮一截、贴顶的小按钮。
+  /// 收起筛选时它仍挨着筛选摘要显示。
   Widget _exportButton() {
     return TextButton.icon(
       onPressed: _exportAll,
@@ -473,6 +460,9 @@ class GalleryPageState extends State<GalleryPage> {
   ///
   /// 为什么分区：这些 chip 原来是一条扁平的流，"一键清除"那种**破坏性**动作
   /// 与"只看收藏"混在一起，扫一眼分不出哪个会改数据。
+  ///
+  /// 类型 / 状态 / 排序都用 [FilterMenuButton]（与弹出菜单同一套控件）：
+  /// 选项平铺会把工具条撑成多行，收进菜单后宽度固定、多选也能一次点完。
   Widget _filterSections(
     BuildContext context,
     LibraryStore store,
@@ -483,45 +473,74 @@ class GalleryPageState extends State<GalleryPage> {
         FilterGroup(
           title: '类型',
           children: [
-            for (final entry in const <(String?, String)>[
-              (null, '全部'),
-              ('IMAGE', '图片'),
-              ('VIDEO', '视频'),
-              ('AUDIO', '音频'),
-            ])
-              ChoiceChip(
-                label: Text(entry.$2),
-                selected: store.mediaKind == entry.$1,
-                onSelected: (_) => store.setMediaKind(entry.$1),
-              ),
+            FilterMenuButton<String?>(
+              tooltip: '按类型筛选',
+              icon: Icons.category_outlined,
+              label: _kindLabel(store.mediaKind),
+              onSelected: store.setMediaKind,
+              options: [
+                MenuOption(
+                  value: null,
+                  icon: Icons.apps,
+                  label: '全部',
+                  trailingIcon: store.mediaKind == null ? Icons.check : null,
+                ),
+                MenuOption(
+                  value: 'IMAGE',
+                  icon: Icons.image_outlined,
+                  label: '图片',
+                  trailingIcon: store.mediaKind == 'IMAGE' ? Icons.check : null,
+                ),
+                MenuOption(
+                  value: 'VIDEO',
+                  icon: Icons.movie_outlined,
+                  label: '视频',
+                  trailingIcon: store.mediaKind == 'VIDEO' ? Icons.check : null,
+                ),
+                MenuOption(
+                  value: 'AUDIO',
+                  icon: Icons.music_note_outlined,
+                  label: '音频',
+                  trailingIcon: store.mediaKind == 'AUDIO' ? Icons.check : null,
+                ),
+              ],
+            ),
           ],
         ),
         FilterGroup(
           title: '状态',
           children: [
-            FilterChip(
-              label: const Text('仅收藏'),
-              avatar: Icon(
-                store.mediaOnlyFavorite ? Icons.star : Icons.star_border,
-                size: 16,
-                // 收藏是"状态"：与缩略图、详情页一样走 tertiary，
-                // 不再写死 amber（浅色白底上只有约 1.6:1）。
-                color: store.mediaOnlyFavorite
-                    ? theme.colorScheme.tertiary
-                    : null,
-              ),
-              selected: store.mediaOnlyFavorite,
-              // 这一档**无视集合**（见 `LibraryStore.mediaFavoritesFlat`）：
-              // 已打开的集合面板不再符合该语义，一并收起，避免出现两个冲突视图。
-              onSelected: (v) {
-                _closeFolder();
-                store.setMediaOnlyFavorite(v);
+            FilterMenuButton<String>(
+              tooltip: '按状态筛选',
+              icon: Icons.filter_alt_outlined,
+              label: _statusLabel(store),
+              // 两个状态互相独立：点一个之后菜单留着，可以接着点另一个。
+              closeOnSelect: false,
+              onSelected: (value) {
+                switch (value) {
+                  case 'favorite':
+                    // 这一档**无视集合**（见 `LibraryStore.mediaFavoritesFlat`）：
+                    // 已打开的集合面板不再符合该语义，一并收起，避免两个冲突视图。
+                    _closeFolder();
+                    store.setMediaOnlyFavorite(!store.mediaOnlyFavorite);
+                  case 'untagged':
+                    store.setMediaUntagged(!store.mediaUntagged);
+                }
               },
-            ),
-            FilterChip(
-              label: const Text('未关联'),
-              selected: store.mediaUntagged,
-              onSelected: store.setMediaUntagged,
+              options: [
+                MenuOption(
+                  value: 'favorite',
+                  icon: Icons.star_border,
+                  label: '仅收藏',
+                  trailingIcon: store.mediaOnlyFavorite ? Icons.check : null,
+                ),
+                MenuOption(
+                  value: 'untagged',
+                  icon: Icons.link_off,
+                  label: '未关联',
+                  trailingIcon: store.mediaUntagged ? Icons.check : null,
+                ),
+              ],
             ),
           ],
         ),
@@ -555,41 +574,51 @@ class GalleryPageState extends State<GalleryPage> {
         FilterGroup(
           title: '排序',
           children: [
-            AppMenuButton<String>(
+            FilterMenuButton<String>(
               tooltip: '排序',
+              icon: Icons.sort,
+              label: _sortLabel(store.mediaSort),
               onSelected: store.setMediaSort,
-              options: const [
+              options: [
                 MenuOption(
                   value: 'newest',
                   icon: Icons.schedule,
                   label: '最新加入',
+                  trailingIcon: store.mediaSort == 'newest'
+                      ? Icons.check
+                      : null,
                 ),
-                MenuOption(value: 'oldest', icon: Icons.history, label: '最旧加入'),
+                MenuOption(
+                  value: 'oldest',
+                  icon: Icons.history,
+                  label: '最旧加入',
+                  trailingIcon: store.mediaSort == 'oldest'
+                      ? Icons.check
+                      : null,
+                ),
                 MenuOption(
                   value: 'name',
                   icon: Icons.sort_by_alpha,
                   label: '按文件名',
+                  trailingIcon: store.mediaSort == 'name' ? Icons.check : null,
                 ),
                 MenuOption(
                   value: 'largest',
                   icon: Icons.data_usage,
                   label: '按体积',
+                  trailingIcon: store.mediaSort == 'largest'
+                      ? Icons.check
+                      : null,
                 ),
                 MenuOption(
                   value: 'favorite',
                   icon: Icons.star_border,
                   label: '收藏优先',
+                  trailingIcon: store.mediaSort == 'favorite'
+                      ? Icons.check
+                      : null,
                 ),
               ],
-              button: (context, controller, isOpen) => InkWell(
-                borderRadius: BorderRadius.circular(8),
-                onTap: () =>
-                    controller.isOpen ? controller.close() : controller.open(),
-                child: Chip(
-                  avatar: const Icon(Icons.sort, size: 16),
-                  label: Text(_sortLabel(store.mediaSort)),
-                ),
-              ),
             ),
             Text(
               '共 ${store.media.total} 个',
@@ -599,6 +628,11 @@ class GalleryPageState extends State<GalleryPage> {
             ),
           ],
         ),
+        // 导出是"把内容带出去"，与筛选 / 排序同一区；放进分区容器后与
+        // 同一排的控件同一个高度（见 `_exportButton` 的说明）。
+        // 多选态不出现：那时 AppBar 上的是「导出选中的产物」，两者同时出现会混淆。
+        if (_canExport && !_selectionMode)
+          FilterGroup(title: '导出', children: [_exportButton()]),
         // 清理是**破坏性**动作：单独一组，别跟筛选混在一起
         FilterGroup(
           title: '清理',
@@ -615,6 +649,23 @@ class GalleryPageState extends State<GalleryPage> {
         ),
       ],
     );
+  }
+
+  /// 「类型」当前值。
+  String _kindLabel(String? kind) => switch (kind) {
+    'IMAGE' => '图片',
+    'VIDEO' => '视频',
+    'AUDIO' => '音频',
+    _ => '全部',
+  };
+
+  /// 「状态」当前值：两个独立开关合成一个标签，都没开时是「全部」。
+  String _statusLabel(LibraryStore store) {
+    final parts = <String>[
+      if (store.mediaOnlyFavorite) '仅收藏',
+      if (store.mediaUntagged) '未关联',
+    ];
+    return parts.isEmpty ? '全部' : parts.join('、');
   }
 
   String _sortLabel(String s) => switch (s) {
@@ -794,15 +845,30 @@ class GalleryPageState extends State<GalleryPage> {
       swipeEnabled: !_mouseFirst,
     );
 
-    // 翻页条只是一条紧凑的控制条（上一页 / 页码 / 下一页），不铺满整行；
-    // 上传产物已经移到搜索栏下方，不再占这里的右侧。
-    final pager = PageBar(
-      page: store.mediaPage,
-      pages: store.media.pages,
-      busy: pageBusy,
-      showSwipeHint: !_mouseFirst,
-      onChanged: store.setMediaPage,
-    );
+    // 底部只占**一条**状态栏：平时是翻页条；多选时同一条栏里并排放
+    // 翻页胶囊与批量操作。两个状态的外高都是 [kPageBarOuterHeight]，
+    // 网格的可用高度不变 —— 进多选不会触发"每页数量重算 → 少一行"。
+    final pager = _selectionMode
+        ? _SelectionBar(
+            count: _pickedCount,
+            page: store.mediaPage,
+            pages: store.media.pages,
+            busy: pageBusy,
+            desktop: _mouseFirst,
+            onPageChanged: store.setMediaPage,
+            onLink: _bulkLink,
+            onFavorite: _bulkFavorite,
+            onMove: _bulkMove,
+            onDetach: _bulkDetach,
+            onDelete: _bulkDelete,
+          )
+        : PageBar(
+            page: store.mediaPage,
+            pages: store.media.pages,
+            busy: pageBusy,
+            showSwipeHint: !_mouseFirst,
+            onChanged: store.setMediaPage,
+          );
 
     final open = _openFolder != null;
     // ⚠ 两件事**分工**，别混：
@@ -2091,6 +2157,14 @@ class _FilterSummary extends StatelessWidget {
 
 class _SelectionBar extends StatelessWidget {
   final int count;
+  final int page;
+  final int pages;
+  final bool busy;
+
+  /// 鼠标优先（桌面）：那里没有滑动手势，**任何宽度都必须能翻页**。
+  final bool desktop;
+
+  final ValueChanged<int> onPageChanged;
   final Future<void> Function() onLink;
   final Future<void> Function() onFavorite;
   final Future<void> Function() onMove;
@@ -2099,6 +2173,11 @@ class _SelectionBar extends StatelessWidget {
 
   const _SelectionBar({
     required this.count,
+    required this.page,
+    required this.pages,
+    required this.busy,
+    required this.desktop,
+    required this.onPageChanged,
     required this.onLink,
     required this.onFavorite,
     required this.onMove,
@@ -2111,82 +2190,198 @@ class _SelectionBar extends StatelessWidget {
   /// 够宽给文字，不够宽退回图标 + tooltip —— 不是"缩字号"，那样中文会挤成两行。
   static const double _kTextMinWidth = 520;
 
+  /// 多选底栏的翻页胶囊只留上一页 / 页码 / 下一页，宽度约 150；
+  /// 它和五个图标按钮同时放得下的下限。
+  static const double _kPagerMinWidth = 500;
+
+  /// 翻页胶囊与"带文字的五个按钮"同时放得下的宽度。
+  static const double _kPagerWithTextMinWidth = 800;
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    // 与 `PageBar` 完全一致的外高：上间距 + 胶囊高 + 下间距 + 系统底栏内边距。
+    // 网格的每页数量按这个高度算，两种状态一样高才不会"进多选就少一行"。
+    final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      key: const Key('selection-bar'),
+      padding: EdgeInsets.fromLTRB(
+        16,
+        kPageBarTopGap,
+        16,
+        kPageBarBottomGap + bottomInset,
+      ),
       decoration: BoxDecoration(
         // 多选操作带：贴底的工具条，走 band 角色（与顶部工具条同一档）。
         // 以前写死 `High`，与 `PageBar`（Low）不是同一档，同一页里两条带子两种灰。
         color: AppSurfaces.band(theme.colorScheme),
+      ),
+      // 顶边线画在前景：`BoxDecoration.border` 会被 `Container` 当成布局内边距，
+      // 整条栏会高 1px，网格底边跟着挪，与翻页条不等高。
+      foregroundDecoration: BoxDecoration(
         border: Border(top: BorderSide(color: theme.dividerColor)),
       ),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final withText = constraints.maxWidth >= _kTextMinWidth;
-          Widget action({
-            required IconData icon,
-            required String label,
-            required Future<void> Function() onPressed,
-            Color? color,
-          }) {
-            if (withText) {
-              return TextButton.icon(
-                onPressed: onPressed,
-                icon: Icon(icon),
-                label: Text(label),
-                style: TextButton.styleFrom(foregroundColor: color),
+      child: SizedBox(
+        height: kPageBarHeight,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            // 桌面端没有滑动手势：翻页胶囊**始终保留**，宽度不够也要留。
+            // 手机窄屏仍可靠左右滑动，只有宽度够时才把胶囊塞进来。
+            final showPager =
+                pages > 1 &&
+                (desktop || constraints.maxWidth >= _kPagerMinWidth);
+            final withText =
+                constraints.maxWidth >=
+                (showPager ? _kPagerWithTextMinWidth : _kTextMinWidth);
+            // 极端窄的桌面窗口（< 500）：胶囊 + 五个图标也放不下，操作收进
+            // 「更多操作」菜单，翻页仍然看得见。
+            final overflowActions =
+                desktop &&
+                showPager &&
+                !withText &&
+                constraints.maxWidth < _kPagerMinWidth;
+            Widget action({
+              required IconData icon,
+              required String label,
+              required Future<void> Function() onPressed,
+              Color? color,
+            }) {
+              // 只进了多选模式、还没勾中任何东西时按钮不可点（高度保持不变，
+              // 所以底栏照样占位）。
+              final enabled = count > 0;
+              if (withText) {
+                return TextButton.icon(
+                  onPressed: enabled ? onPressed : null,
+                  icon: Icon(icon),
+                  label: Text(label),
+                  style: TextButton.styleFrom(foregroundColor: color),
+                );
+              }
+              // 窄屏只要图标：`Tooltip` 保住可读性，语义上也仍然有名字。
+              // ⚠ 还必须把按钮自己的最小宽度压下来：M3 的 `TextButton` 默认
+              // `minimumSize: Size(64, 40)`，光去掉文字仍是 64dp 一个 —— 五个就是 320dp，
+              // 加计数与内边距在 360dp 上照样溢出（2026-11-09 真机 + 用例同时抓到）。
+              return Tooltip(
+                message: label,
+                child: TextButton(
+                  onPressed: enabled ? onPressed : null,
+                  style: TextButton.styleFrom(
+                    foregroundColor: color,
+                    minimumSize: const Size(44, 40),
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                  ),
+                  child: Icon(icon),
+                ),
               );
             }
-            // 窄屏只要图标：`Tooltip` 保住可读性，语义上也仍然有名字。
-            // ⚠ 还必须把按钮自己的最小宽度压下来：M3 的 `TextButton` 默认
-            // `minimumSize: Size(64, 40)`，光去掉文字仍是 64dp 一个 —— 五个就是 320dp，
-            // 加计数与内边距在 360dp 上照样溢出（2026-11-09 真机 + 用例同时抓到）。
-            return Tooltip(
-              message: label,
-              child: TextButton(
-                onPressed: onPressed,
-                style: TextButton.styleFrom(
-                  foregroundColor: color,
-                  minimumSize: const Size(44, 40),
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                ),
-                child: Icon(icon),
-              ),
-            );
-          }
 
-          return Row(
-            children: [
-              Text('$count 张', style: theme.textTheme.titleSmall),
-              const Spacer(),
-              action(icon: Icons.link, label: '关联提示词', onPressed: onLink),
-              action(
-                icon: Icons.star_border,
-                label: '收藏',
-                onPressed: onFavorite,
-              ),
-              // 归类纠错（2026-10-18）：可以整组拖出去，也可以整批塞进另一个集合
-              action(
-                icon: Icons.drive_file_move_outline,
-                label: '移到集合…',
-                onPressed: onMove,
-              ),
-              action(
-                icon: Icons.call_split,
-                label: '移出集合',
-                onPressed: onDetach,
-              ),
-              action(
-                icon: Icons.delete_outline,
-                label: '删除',
-                onPressed: onDelete,
-                color: theme.colorScheme.error,
-              ),
-            ],
-          );
-        },
+            final enabled = count > 0;
+            Widget overflowMenu() {
+              return AppMenuButton<String>(
+                tooltip: '更多操作',
+                onSelected: (value) {
+                  switch (value) {
+                    case 'link':
+                      unawaited(onLink());
+                    case 'favorite':
+                      unawaited(onFavorite());
+                    case 'move':
+                      unawaited(onMove());
+                    case 'detach':
+                      unawaited(onDetach());
+                    case 'delete':
+                      unawaited(onDelete());
+                  }
+                },
+                options: [
+                  MenuOption(
+                    value: 'link',
+                    icon: Icons.link,
+                    label: '关联提示词',
+                    enabled: enabled,
+                  ),
+                  MenuOption(
+                    value: 'favorite',
+                    icon: Icons.star_border,
+                    label: '收藏',
+                    enabled: enabled,
+                  ),
+                  MenuOption(
+                    value: 'move',
+                    icon: Icons.drive_file_move_outline,
+                    label: '移到集合…',
+                    enabled: enabled,
+                  ),
+                  MenuOption(
+                    value: 'detach',
+                    icon: Icons.call_split,
+                    label: '移出集合',
+                    enabled: enabled,
+                  ),
+                  MenuOption(
+                    value: 'delete',
+                    icon: Icons.delete_outline,
+                    label: '删除',
+                    danger: true,
+                    dividerBefore: true,
+                    enabled: enabled,
+                  ),
+                ],
+                button: (context, controller, isOpen) => IconButton(
+                  icon: const Icon(Icons.more_horiz),
+                  onPressed: controller.isOpen
+                      ? controller.close
+                      : controller.open,
+                ),
+              );
+            }
+
+            return Row(
+              children: [
+                Text('$count 张', style: theme.textTheme.titleSmall),
+                if (showPager) ...[
+                  const SizedBox(width: 12),
+                  PagePill(
+                    page: page,
+                    pages: pages,
+                    busy: busy,
+                    compact: true,
+                    showSwipeHint: false,
+                    onChanged: onPageChanged,
+                  ),
+                ],
+                const Spacer(),
+                if (overflowActions)
+                  overflowMenu()
+                else ...[
+                  action(icon: Icons.link, label: '关联提示词', onPressed: onLink),
+                  action(
+                    icon: Icons.star_border,
+                    label: '收藏',
+                    onPressed: onFavorite,
+                  ),
+                  // 归类纠错（2026-10-18）：可以整组拖出去，也可以整批塞进另一个集合
+                  action(
+                    icon: Icons.drive_file_move_outline,
+                    label: '移到集合…',
+                    onPressed: onMove,
+                  ),
+                  action(
+                    icon: Icons.call_split,
+                    label: '移出集合',
+                    onPressed: onDetach,
+                  ),
+                  action(
+                    icon: Icons.delete_outline,
+                    label: '删除',
+                    onPressed: onDelete,
+                    color: theme.colorScheme.error,
+                  ),
+                ],
+              ],
+            );
+          },
+        ),
       ),
     );
   }

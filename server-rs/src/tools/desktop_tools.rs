@@ -522,7 +522,8 @@ pub const DESKTOP_TOOLS: &[DesktopToolSpec] = &[
         name: "session_state",
         description: r#"读写**这个会话的状态**：跨轮次保留的当前任务、计划、已确认的事实、未决问题。它不是长期记忆 —— 只在一个会话里成立的过程用这里，跨对话仍然成立的偏好 / 结论用 `remember`。
 `action="read"` 读当前状态；`action="update"` 只改你给的那几个字段，没给的保持原样（`plan` 与 `openQuestions` 是**整段替换**，`facts` 按 key 合并，删除旧事实用 `removeFacts`）。
-什么时候写：开工前把当前任务与计划写下来；每完成一步就把那一步的 `status` 改成 done；用户确认了会跨轮次用到的事实（选定底模 / 尺寸 / 画风约束）记进 facts；被卡住或等用户拍板的事记进 openQuestions。状态在**下一次回复**会被注入系统提示，所以写完不必再解释一遍。"#,
+什么时候写：开工前把当前任务与计划写下来；每完成一步就把那一步的 `status` 改成 done；用户确认了会跨轮次用到的事实（选定底模 / 尺寸 / 画风约束）记进 facts；被卡住或等用户拍板的事记进 openQuestions。状态在**下一次回复**会被注入系统提示，所以写完不必再解释一遍。
+有两样东西由系统自己记，你不用也不能写：`loadedSkills`（这个会话加载过哪几份 skill、正文指纹是多少）与 `counters`（累计轮数 / 工具调用次数，只有界面用）。"#,
         input_schema: r#"{"type":"object","properties":{"action":{"type":"string","enum":["read","update"],"description":"read = 读当前状态；update = 合并写入"},"task":{"type":"string","description":"可选（update）：当前任务一句话，≤300 字；空串 = 清空"},"plan":{"type":"array","items":{"type":"object","properties":{"step":{"type":"string","description":"这一步做什么"},"status":{"type":"string","enum":["pending","doing","done","blocked"],"description":"pending 待办 / doing 进行中 / done 已完成 / blocked 被卡住"}},"required":["step","status"],"additionalProperties":false},"description":"可选（update）：整段替换的计划，按执行顺序，最多 20 步"},"facts":{"type":"object","additionalProperties":{"type":"string"},"description":"可选（update）：键 → 值，按 key 合并；值写结论，≤500 字"},"removeFacts":{"type":"array","items":{"type":"string"},"description":"可选（update）：要删掉的事实 key"},"openQuestions":{"type":"array","items":{"type":"string"},"description":"可选（update）：整段替换的未决问题，最多 10 条"}},"required":["action"],"additionalProperties":false}"#,
         scope: "DESKTOP",
         access: "ALLOW",

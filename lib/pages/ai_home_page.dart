@@ -10,7 +10,6 @@ import 'package:flutter/foundation.dart'
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../core/api_client.dart';
 import '../core/file_clipboard.dart';
@@ -39,6 +38,8 @@ import '../widgets/workflow_picker.dart';
 import '../widgets/workflow_viewer.dart';
 import '../widgets/zoomable_image_view.dart';
 import 'media_detail_page.dart';
+import 'ai_memory_page.dart';
+import 'ai_skills_page.dart';
 import 'detail_window_manager.dart';
 import 'skill_detail_dialog.dart';
 import 'train_page.dart';

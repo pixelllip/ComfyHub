@@ -242,7 +242,62 @@ pub fn finish(
     if status == "completed" {
         sediment_artifacts(state, id);
     }
+    // 本会话累计计数：不参与任何额度判定，只让模型 / 界面知道这场对话已经多重。
+    bump_session_counters(state, id);
     Ok(())
+}
+
+/// 会话状态文件所在目录（`<storage>\ai\sessions`）。
+fn session_state_dir(state: &AppState) -> std::path::PathBuf {
+    let ai_dir = state
+        .media_dir()
+        .parent()
+        .unwrap_or(state.media_dir())
+        .join("ai");
+    crate::ai::session_state::dir(&ai_dir)
+}
+
+/// 本会话累计计数（S2 补）：每收一跑 `runs` +1，并把这一跑真的调用了几次工具加进
+/// `toolCalls`。它**只是信息**（额度仍是单 Run 的），用来回答"这场对话试过多少轮"。
+/// best-effort：失败留痕，绝不把已经写完的 Run 改回失败。
+fn bump_session_counters(state: &AppState, run_id: &str) {
+    let found = state
+        .with(|conn| {
+            let conversation_id: Option<String> = conn
+                .query_row(
+                    "SELECT conversation_id FROM ai_runs WHERE id = ?1",
+                    rusqlite::params![run_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let calls: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM ai_tool_calls WHERE run_id = ?1",
+                rusqlite::params![run_id],
+                |row| row.get(0),
+            )?;
+            Ok(conversation_id.map(|id| (id, calls)))
+        })
+        .ok()
+        .flatten();
+    let Some((conversation_id, calls)) = found else {
+        return;
+    };
+
+    let dir = session_state_dir(state);
+    let (mut snapshot, warning) = crate::ai::session_state::read(&dir, &conversation_id);
+    if let Some(warning) = warning {
+        eprintln!("[ai] {warning}");
+    }
+    crate::ai::session_state::bump_counter(&mut snapshot, "runs", 1);
+    crate::ai::session_state::bump_counter(&mut snapshot, "toolCalls", calls.max(0) as u64);
+    if let Err(failure) =
+        crate::ai::session_state::save_keeping_time(&dir, &conversation_id, &snapshot)
+    {
+        eprintln!(
+            "[ai] 会话累计计数没写进去（不影响 Run 终态）：{}",
+            failure.message
+        );
+    }
 }
 
 /// 收尾沉淀（S3c，2026-12-08）：把这一跑真的产出的**可复核指针**（mediaId / promptId）
@@ -313,19 +368,22 @@ fn sediment_artifacts(state: &AppState, run_id: &str) {
         return;
     };
 
-    let ai_dir = state
-        .media_dir()
-        .parent()
-        .unwrap_or(state.media_dir())
-        .join("ai");
-    let dir = crate::ai::session_state::dir(&ai_dir);
+    let dir = session_state_dir(state);
     let (mut snapshot, warning) = crate::ai::session_state::read(&dir, &conversation_id);
     if let Some(warning) = warning {
         eprintln!("[ai] {warning}");
     }
+    // 来源写清"哪一跑自动沉淀的"：界面上与提示词里，自动记的指针不该跟模型确认的
+    // 结论长得一样（2026-11-28 那次"把臆想当实测"就是不分来源的后果）。
+    let source = format!(
+        "自动沉淀 Run {}",
+        &run_id.chars().take(8).collect::<String>()
+    );
+    let at = crate::infra::iso_time::from_system_time(std::time::SystemTime::now());
     let update = serde_json::json!({ "facts": { "最近产出": pointer } });
-    if let Err(failure) = crate::ai::session_state::apply_update(&mut snapshot, &update)
-        .and_then(|()| crate::ai::session_state::save(&dir, &conversation_id, &snapshot))
+    if let Err(failure) =
+        crate::ai::session_state::apply_update_from(&mut snapshot, &update, &source, &at)
+            .and_then(|()| crate::ai::session_state::save(&dir, &conversation_id, &snapshot))
     {
         eprintln!("[ai] 收尾沉淀失败（不影响 Run 终态）：{}", failure.message);
     }

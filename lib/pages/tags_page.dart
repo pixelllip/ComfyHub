@@ -135,58 +135,69 @@ class TagsPageState extends State<TagsPage> {
                     onChanged: (v) => setState(() => _query = v.trim()),
                   ),
                   const SizedBox(height: 10),
-                  // 分类筛选行**折行显示**（一行放不下时使用两行、三行，
-                  // 不要横向滚动）。以前是 `SingleChildScrollView(horizontal)`：
-                  // 分类一多 / 窗口一窄，右侧的分类和排序就被切在屏幕外。
+                  // 分类筛选用可展开菜单（与排序同一个控件）：分类一多 / 名字一长，
+                  // 平铺成 chip 会把这一行撑成好几排。
                   FilterChipRow(
                     spacing: 6,
                     runSpacing: 6,
                     children: [
-                      ChoiceChip(
-                        label: const Text('全部分类'),
-                        selected: _category == null,
-                        onSelected: (_) => setState(() => _category = null),
+                      FilterMenuButton<String?>(
+                        tooltip: '按分类筛选',
+                        icon: Icons.sell_outlined,
+                        label: _category ?? '全部分类',
+                        onSelected: (value) =>
+                            setState(() => _category = value),
+                        options: [
+                          MenuOption(
+                            value: null,
+                            icon: Icons.apps,
+                            label: '全部分类',
+                            trailingIcon: _category == null
+                                ? Icons.check
+                                : null,
+                          ),
+                          for (final c in store.tagCategories)
+                            MenuOption(
+                              value: c,
+                              icon: Icons.label_outline,
+                              label: c,
+                              trailingIcon: _category == c ? Icons.check : null,
+                            ),
+                        ],
                       ),
-                      for (final c in store.tagCategories)
-                        ChoiceChip(
-                          label: Text(c),
-                          selected: _category == c,
-                          onSelected: (_) => setState(() => _category = c),
-                        ),
-                      AppMenuButton<String>(
+                      FilterMenuButton<String>(
                         tooltip: '排序',
+                        icon: Icons.sort,
+                        label: switch (_sort) {
+                          'name' => '按名称',
+                          'newest' => '按创建时间',
+                          _ => '按使用频率',
+                        },
                         onSelected: (v) => setState(() => _sort = v),
-                        options: const [
+                        options: [
                           MenuOption(
                             value: 'popular',
                             icon: Icons.trending_up,
                             label: '按使用频率',
+                            trailingIcon: _sort == 'popular'
+                                ? Icons.check
+                                : null,
                           ),
                           MenuOption(
                             value: 'name',
                             icon: Icons.sort_by_alpha,
                             label: '按名称',
+                            trailingIcon: _sort == 'name' ? Icons.check : null,
                           ),
                           MenuOption(
                             value: 'newest',
                             icon: Icons.schedule,
                             label: '按创建时间',
+                            trailingIcon: _sort == 'newest'
+                                ? Icons.check
+                                : null,
                           ),
                         ],
-                        button: (context, controller, isOpen) => InkWell(
-                          borderRadius: BorderRadius.circular(8),
-                          onTap: () => controller.isOpen
-                              ? controller.close()
-                              : controller.open(),
-                          child: Chip(
-                            avatar: const Icon(Icons.sort, size: 16),
-                            label: Text(switch (_sort) {
-                              'name' => '按名称',
-                              'newest' => '按创建时间',
-                              _ => '按使用频率',
-                            }),
-                          ),
-                        ),
                       ),
                     ],
                   ),

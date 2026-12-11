@@ -114,6 +114,8 @@ void main() {
       'lib/pages/prompt_detail_page.dart': 'openMediaDetail',
       'lib/pages/prompts_page.dart': 'openPromptDetail',
       'lib/widgets/workflow_blueprint_page.dart': 'openWorkflowBlueprint',
+      // AI 工作台：Skills 与长期记忆的管理窗口（2026-12-08）
+      'lib/pages/ai_home_context_panel.dart': 'openAiResources',
     };
 
     for (final e in entries.entries) {

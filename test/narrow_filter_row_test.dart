@@ -17,6 +17,8 @@
 import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride, TargetPlatform;
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -215,26 +217,20 @@ void main() {
     addTearDown(store.dispose);
     await _pump(tester, const GalleryPage(), store);
 
-    // 前提：这一排确实放不下一行（否则用例没测到折行）
-    final firstRow = tester.getRect(find.text('全部')).top;
+    // 前提：这一排确实放不下一行（否则用例没测到折行）。
+    // 「全部」有两处（类型 / 状态），取第一个即可 —— 它们在同一组里。
+    final firstRow = tester.getRect(find.text('全部').first).top;
     expect(
       tester.getRect(find.text('清除未关联产物')).top,
       greaterThan(firstRow),
       reason: '「清除未关联产物」被挤到后面的行 = 真的折行了',
     );
 
-    await _expectAllVisible(tester, const [
-      '全部',
-      '图片',
-      '视频',
-      '音频',
-      '仅收藏',
-      '未关联',
-      '清除未关联产物',
-      '最新加入',
-    ]);
+    await _expectAllVisible(tester, const ['全部', '最新加入', '导出产物', '清除未关联产物']);
 
-    // 排序按钮 + 统计也在
+    // 筛选选项收进菜单：按钮上只显示**当前值**，选项在展开后才出现。
+    expect(find.byTooltip('按类型筛选'), findsOneWidget);
+    expect(find.byTooltip('按状态筛选'), findsOneWidget);
     expect(find.byTooltip('排序'), findsWidgets);
     expect(find.textContaining('共 1 个'), findsOneWidget);
   });
@@ -246,24 +242,16 @@ void main() {
 
     // 2026-10-11 起筛选栏是"**组**"（`FilterGroupRow`）：组内联排、放不下整组换行。
     // 「清理」那一组在最右边，窄屏必然被挤到后面的行。
-    final firstRow = tester.getRect(find.text('全部')).top;
+    final firstRow = tester.getRect(find.text('全部').first).top;
     expect(
       tester.getRect(find.text('一键清除未关联')).top,
       greaterThan(firstRow),
       reason: '「一键清除未关联」被挤到后面的行 = 真的折行了',
     );
 
-    await _expectAllVisible(tester, const [
-      '全部',
-      '生图',
-      '生视频',
-      '生音频',
-      '混合',
-      '仅收藏',
-      '未关联产物',
-      '一键清除未关联',
-      '最新创建',
-    ]);
+    await _expectAllVisible(tester, const ['全部', '最新创建', '一键清除未关联']);
+    expect(find.byTooltip('按用途筛选'), findsOneWidget);
+    expect(find.byTooltip('按状态筛选'), findsOneWidget);
     expect(find.textContaining('共 1 条'), findsOneWidget);
   });
 
@@ -272,20 +260,23 @@ void main() {
     addTearDown(store.dispose);
     await _pump(tester, const TagsPage(), store);
 
-    final firstRow = tester.getRect(find.text('全部分类')).top;
-    // 分类名在**卡片**里也会出现（同一个分类），所以取第一个（筛选行那个）
-    expect(
-      tester.getRect(find.text(_categories.last).first).top,
-      greaterThan(firstRow),
-      reason: '最后一个分类被挤到后面的行 = 真的折行了',
-    );
+    await _expectAllVisible(tester, ['全部分类', '按使用频率']);
 
-    await _expectAllVisible(tester, ['全部分类', ..._categories, '按使用频率']);
+    // 分类收进菜单：长分类名只在展开后出现，按钮上仍是「全部分类」。
+    await tester.tap(find.byTooltip('按分类筛选'));
+    await tester.pumpAndSettle();
+    for (final category in _categories) {
+      expect(find.text(category), findsWidgets, reason: '「$category」必须在菜单里');
+    }
   });
 
-  // 宽窗口：**分区各占一行**（2026-10-11 起筛选选项按功能分区显示，
+  // 宽窗口：**分区按功能分区显示**（2026-10-11 起筛选选项按功能分区显示，
   // 不再是"所有 chip 挤一行"）。分区标题就是分区的证据。
-  testWidgets('画廊：宽窗口下筛选选项按功能分区，各占一行', (tester) async {
+  testWidgets('画廊：宽窗口下筛选分区排在同一行', (tester) async {
+    // 「导出产物」只在桌面出现（`_canExport` 判据是 Windows），连同它的
+    // 尺寸一起按桌面密度验证。
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
     final store = await _store();
     addTearDown(store.dispose);
     tester.view.physicalSize = const Size(1600, 1200);
@@ -303,24 +294,43 @@ void main() {
     await tester.pumpAndSettle();
 
     // 分区标题都在
-    for (final title in ['类型', '状态', '排序', '清理']) {
+    for (final title in ['类型', '状态', '排序', '导出', '清理']) {
       expect(find.text(title), findsOneWidget, reason: '「$title」分区标题必须在');
     }
-    // 同一分区里的选项**仍然一行**（宽窗口放得下就不该折）
-    final typeTop = tester.getRect(find.text('全部')).top;
+    // 菜单化之后每个分区只占一个控件，1600 宽足够全部排在同一行。
+    // 分区容器高度不一定相同（菜单组是 Chip，动作组是文字按钮；不同平台的
+    // `VisualDensity` 还会再差一档），`Wrap` 按垂直中心对齐，所以比中心线。
+    final centers = <double>[
+      for (var i = 0; i < find.byType(FilterGroup).evaluate().length; i++)
+        tester.getRect(find.byType(FilterGroup).at(i)).center.dy,
+    ]..sort();
     expect(
-      tester.getRect(find.text('图片')).top,
-      closeTo(typeTop, 1),
-      reason: '「类型」分区里几个选项该在同一行',
+      centers.last - centers.first,
+      lessThanOrEqualTo(1),
+      reason: '宽窗口下各分区应排在同一行',
     );
-
-    // 不同分区**分属不同的行**（清理是破坏性动作，刻意与筛选分开）
     expect(
-      tester.getRect(find.text('清理')).top,
-      greaterThan(typeTop),
-      reason: '「清理」是单独一区，不与类型同排',
+      centers.last - centers.first,
+      lessThanOrEqualTo(2),
+      reason: '宽窗口下各分区应排在同一行',
     );
+    expect(find.text('最新加入'), findsOneWidget);
+    expect(find.byTooltip('按类型筛选'), findsOneWidget);
     expect(find.text('清除未关联产物'), findsOneWidget);
+
+    // 「导出产物」与同一排的「清除未关联产物」同高，并且各自装在一个分区容器里：
+    // 以前它是挂在行右侧的独立小按钮，展开筛选后比旁边的容器矮一截、还贴着顶。
+    final export = find.widgetWithText(TextButton, '导出产物');
+    final clean = find.widgetWithText(TextButton, '清除未关联产物');
+    expect(
+      tester.getRect(export).height,
+      closeTo(tester.getRect(clean).height, 0.01),
+      reason: '同一排的控制条必须同高',
+    );
+    expect(
+      find.ancestor(of: export, matching: find.byType(FilterGroup)),
+      findsOneWidget,
+    );
   });
 
   // 收起筛选栏：按钮在搜索栏右侧，收起后**露出生效筛选摘要**

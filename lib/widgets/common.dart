@@ -232,6 +232,58 @@ class FilterGroup extends StatelessWidget {
   }
 }
 
+/// 筛选栏里的**下拉筛选按钮**：外观是一枚 `Chip`，点开是同一套 `AppMenuButton` 菜单。
+///
+/// 筛选选项超过一两个之后，把选项平铺成 chips 会把工具条撑成好几行；改成
+/// 「当前值 + 可展开菜单」后，筛选项再多也只占一个控件的宽度。多选类筛选
+/// （例如「状态」里的仅收藏 / 未关联）传 `closeOnSelect: false`：点一下勾上，
+/// 菜单留着，可以接着勾第二项。
+class FilterMenuButton<T> extends StatelessWidget {
+  final IconData icon;
+
+  /// 按钮上显示的**当前值**（不是筛选项名字），形如「全部 / 仅收藏 / 最新加入」。
+  final String label;
+
+  final String tooltip;
+  final MenuSpec<T> options;
+  final ValueChanged<T> onSelected;
+
+  /// 见 [AppMenuButton.closeOnSelect]。
+  final bool closeOnSelect;
+
+  const FilterMenuButton({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.tooltip,
+    required this.options,
+    required this.onSelected,
+    this.closeOnSelect = true,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return AppMenuButton<T>(
+      tooltip: tooltip,
+      options: options,
+      onSelected: onSelected,
+      closeOnSelect: closeOnSelect,
+      button: (context, controller, isOpen) => InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: () => controller.isOpen ? controller.close() : controller.open(),
+        child: Chip(
+          avatar: Icon(icon, size: 16),
+          // 当前值可能是长分类名；给一个上限，别把工具条撑破。
+          label: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 220),
+            child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// 一排**分区**：放不下就**整组**换行。
 ///
 /// 用 `Wrap` 而不是 `Row`：窄窗口下"一组"自己换行，而不是把某一组切在屏幕外

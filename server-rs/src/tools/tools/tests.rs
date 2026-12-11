@@ -960,6 +960,22 @@ fn ask_follow_up_是收尾提问_不阻塞也不随_run_失效() {
         })
         .unwrap();
 
+    // 计划里还有一步没做完：结尾提问的工具结果必须**确定性**地带一行摘要，
+    // 不依赖用户点不点卡片（2026-12-11 审计 R3）。
+    let state_dir = crate::ai::session_state::dir(&dir.join("ai"));
+    let mut snapshot = crate::ai::session_state::SessionState::default();
+    snapshot.plan = vec![
+        crate::ai::session_state::PlanStep {
+            step: "定风格".into(),
+            status: "done".into(),
+        },
+        crate::ai::session_state::PlanStep {
+            step: "写提示词".into(),
+            status: "doing".into(),
+        },
+    ];
+    crate::ai::session_state::save(&state_dir, "c1", &snapshot).unwrap();
+
     let out = ask_follow_up(
         &state,
         "r1",
@@ -974,6 +990,16 @@ fn ask_follow_up_是收尾提问_不阻塞也不随_run_失效() {
     )
     .unwrap();
     assert!(out.ends_turn, "结尾提问必须结束这一轮");
+    assert!(
+        out.content.contains("计划进度：1/2 完成"),
+        "收尾必须报计划进度：{}",
+        out.content
+    );
+    assert!(
+        out.content.contains("还有 1 步没标完成") && out.content.contains("[进行中] 写提示词"),
+        "未完成的步骤要逐条点名：{}",
+        out.content
+    );
     assert_eq!(out.payload["pending"], true);
     assert_eq!(out.payload["submitText"], "请按这个继续");
     assert_eq!(out.payload["askedAll"].as_array().unwrap().len(), 2);
@@ -1064,6 +1090,64 @@ fn ask_follow_up_是收尾提问_不阻塞也不随_run_失效() {
     let payload: serde_json::Value = serde_json::from_str(&payload_text).unwrap();
     assert_eq!(payload["askedAll"][0]["answered"], true);
     assert_eq!(payload["askedAll"][0]["answer"], "应用内提交的那份");
+
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// 写会话状态失败时，错误里必须带**磁盘上的当前状态**与一条**合法示例**。
+///
+/// 2026-12-11 审计 R4 的现场：模型把 `status` 写成 `in_progress`，报错之后整场会话
+/// 再没写过状态。只回一句"只能 pending/doing/done/blocked"没有下一步的抓手。
+#[test]
+fn 写会话状态失败时回读当前状态并给合法示例() {
+    use crate::web::routes::AppState;
+
+    let dir = crate::infra::testpaths::scratch("state-write-failure");
+    std::fs::create_dir_all(dir.join("media")).unwrap();
+    let conn = crate::infra::db::open_memory().unwrap();
+    let state = AppState::new(conn, ":memory:", dir.join("media"));
+
+    let state_dir = crate::ai::session_state::dir(&dir.join("ai"));
+    let mut snapshot = crate::ai::session_state::SessionState::default();
+    snapshot.task = "旧任务：整理风格".into();
+    snapshot.plan = vec![crate::ai::session_state::PlanStep {
+        step: "读出参考图".into(),
+        status: "done".into(),
+    }];
+    crate::ai::session_state::save(&state_dir, "c1", &snapshot).unwrap();
+
+    let failure = session_state_tool(
+        &state,
+        "c1",
+        &json!({
+            "action": "update",
+            "plan": [{"step": "写提示词", "status": "in_progress"}],
+        }),
+        &mut ToolSession::default(),
+    )
+    .unwrap_err();
+    assert_eq!(failure.code, "INVALID_ARGUMENT");
+    assert!(
+        failure.message.contains("当前任务：旧任务：整理风格"),
+        "要回读磁盘上的当前状态：{}",
+        failure.message
+    );
+    assert!(
+        failure.message.contains("1. [已完成] 读出参考图"),
+        "回读要包含计划：{}",
+        failure.message
+    );
+    assert!(
+        failure.message.contains("合法写法示例")
+            && failure.message.contains("\"status\":\"doing\""),
+        "要给一条能直接照着改的合法示例：{}",
+        failure.message
+    );
+
+    // 失败的写入不许落盘（当前状态还是旧的那份）。
+    let (after, _) = crate::ai::session_state::read(&state_dir, "c1");
+    assert_eq!(after.plan.len(), 1);
+    assert_eq!(after.plan[0].status, "done");
 
     std::fs::remove_dir_all(dir).ok();
 }
@@ -1477,7 +1561,7 @@ fn 内置的美学两份_能被_load_skill_读到() {
     let result = (|| -> Result<(), String> {
         for name in ["aesthetic-direction", "style-reverse"] {
             let mut session = ToolSession::default();
-            let out = load_skill(&state, &json!({ "name": name }), &mut session)
+            let out = load_skill(&state, "conv-test", &json!({ "name": name }), &mut session)
                 .map_err(|e| format!("{name} 加载失败：{}", e.message))?;
             let content = out.content;
             if !content.starts_with(&format!("<skill_content name=\"{name}\"")) {
@@ -1531,6 +1615,30 @@ fn 内置的美学两份_能被_load_skill_读到() {
                 return Err(format!("list_skills 里没有 {name}：{text}"));
             }
         }
+        // 会话状态（S2 补）：两个 skill 都被记进 `loadedSkills`，且带正文 digest ——
+        // 下一个 Run 的模型靠它知道"这份正文已经读过、是哪一版"，不必重复加载。
+        let (snapshot, warning) = crate::ai::session_state::read(
+            &crate::ai::session_state::dir(&scratch.join("ai")),
+            "conv-test",
+        );
+        if let Some(warning) = warning {
+            return Err(format!("会话状态读不了：{warning}"));
+        }
+        for name in ["aesthetic-direction", "style-reverse"] {
+            let Some(skill) = snapshot
+                .loaded_skills
+                .iter()
+                .find(|skill| skill.name == name)
+            else {
+                return Err(format!(
+                    "加载 {name} 之后会话状态里没有它：{:?}",
+                    snapshot.loaded_skills
+                ));
+            };
+            if skill.digest.len() != 16 {
+                return Err(format!("{name} 的 digest 不是 16 位：{:?}", skill.digest));
+            }
+        }
         Ok(())
     })();
 
@@ -1575,7 +1683,7 @@ fn load_skill_的正文整份回给模型_别的工具照旧截断() {
     );
     let result = (|| -> Result<(), String> {
         let mut session = ToolSession::default();
-        let out = load_skill(&state, &json!({ "name": "long-skill" }), &mut session)
+        let out = load_skill(&state, "conv-test", &json!({ "name": "long-skill" }), &mut session)
             .map_err(|e| format!("加载失败：{}", e.message))?;
         if !out.keep_whole {
             return Err("load_skill 没有声明\"整份回给模型\"".to_string());
@@ -1679,7 +1787,7 @@ fn load_skill_正文带附件清单_但只列不载() {
     );
     let result = (|| -> Result<(), String> {
         let mut session = ToolSession::default();
-        let out = load_skill(&state, &json!({ "name": "with-refs" }), &mut session)
+        let out = load_skill(&state, "conv-test", &json!({ "name": "with-refs" }), &mut session)
             .map_err(|e| format!("加载失败：{}", e.message))?;
 
         // ① 清单在正文里，路径与用途都在
@@ -1707,7 +1815,7 @@ fn load_skill_正文带附件清单_但只列不载() {
 
         // ③ 平铺 skill 不挂空清单
         let mut session2 = ToolSession::default();
-        let flat = load_skill(&state, &json!({ "name": "flat-one" }), &mut session2)
+        let flat = load_skill(&state, "conv-test", &json!({ "name": "flat-one" }), &mut session2)
             .map_err(|e| format!("加载平铺 skill 失败：{}", e.message))?;
         if flat.content.contains("read_skill_file") {
             return Err("平铺 skill 不该拼附件清单".to_string());

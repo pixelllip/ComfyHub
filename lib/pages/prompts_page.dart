@@ -437,39 +437,96 @@ class PromptsPageState extends State<PromptsPage>
 
   /// 筛选选项**按功能分区**，但**不"一种一行"**：
   /// 组内联排、组与组之间一条竖线，宽窗口一行塞得下两三组，窄窗口整组换行。
+  ///
+  /// 用途 / 状态 / 排序都收进 [FilterMenuButton]：选项平铺会把工具条撑成多行，
+  /// 而且同一页里"类型"这种单选和"仅收藏"这种多选长得一样，看不出区别。
   Widget _filterSections(LibraryStore store, ThemeData theme) {
     return FilterGroupRow(
       groups: [
-        FilterGroup(title: '用途', children: _kindFilter(store)),
+        FilterGroup(
+          title: '用途',
+          children: [
+            FilterMenuButton<String?>(
+              tooltip: '按用途筛选',
+              icon: Icons.category_outlined,
+              label: _kindLabel(store.promptKind),
+              onSelected: store.setPromptKind,
+              options: [
+                MenuOption(
+                  value: null,
+                  icon: Icons.apps,
+                  label: '全部',
+                  trailingIcon: store.promptKind == null ? Icons.check : null,
+                ),
+                MenuOption(
+                  value: 'IMAGE',
+                  icon: Icons.image_outlined,
+                  label: '生图',
+                  trailingIcon: store.promptKind == 'IMAGE'
+                      ? Icons.check
+                      : null,
+                ),
+                MenuOption(
+                  value: 'VIDEO',
+                  icon: Icons.movie_outlined,
+                  label: '生视频',
+                  trailingIcon: store.promptKind == 'VIDEO'
+                      ? Icons.check
+                      : null,
+                ),
+                MenuOption(
+                  value: 'AUDIO',
+                  icon: Icons.music_note_outlined,
+                  label: '生音频',
+                  trailingIcon: store.promptKind == 'AUDIO'
+                      ? Icons.check
+                      : null,
+                ),
+                MenuOption(
+                  value: 'MIXED',
+                  icon: Icons.auto_awesome_mosaic_outlined,
+                  label: '混合',
+                  trailingIcon: store.promptKind == 'MIXED'
+                      ? Icons.check
+                      : null,
+                ),
+              ],
+            ),
+          ],
+        ),
         FilterGroup(
           title: '状态',
           children: [
-            FilterChip(
-              label: const Text('仅收藏'),
-              avatar: Icon(
-                store.onlyFavorite ? Icons.star : Icons.star_border,
-                size: 17,
-                // 收藏是"状态"：与缩略图、详情页统一走 tertiary
-                // （写死 amber 在浅色白底上只有约 1.6:1）。
-                color: store.onlyFavorite ? theme.colorScheme.tertiary : null,
-              ),
-              selected: store.onlyFavorite,
-              onSelected: (v) => store.setOnlyFavorite(v),
-            ),
-            // 「未关联产物」：产物被删掉之后提示词会变成未关联，
-            // 在此筛出，配合「一键清除未关联」使用
-            FilterChip(
-              label: const Text('未关联产物'),
-              avatar: Icon(
-                Icons.link_off,
-                size: 16,
-                // "未关联"是警告语义：走主题的 warning，不再写死 orange。
-                color: store.onlyUnlinked
-                    ? AppColors.of(context).warning
-                    : null,
-              ),
-              selected: store.onlyUnlinked,
-              onSelected: (v) => store.setOnlyUnlinked(v),
+            FilterMenuButton<String>(
+              tooltip: '按状态筛选',
+              icon: Icons.filter_alt_outlined,
+              label: _statusLabel(store),
+              // 两个状态互相独立：点一个之后菜单留着，可以接着点另一个。
+              closeOnSelect: false,
+              onSelected: (value) {
+                switch (value) {
+                  case 'favorite':
+                    store.setOnlyFavorite(!store.onlyFavorite);
+                  case 'unlinked':
+                    store.setOnlyUnlinked(!store.onlyUnlinked);
+                }
+              },
+              options: [
+                MenuOption(
+                  value: 'favorite',
+                  icon: Icons.star_border,
+                  label: '仅收藏',
+                  trailingIcon: store.onlyFavorite ? Icons.check : null,
+                ),
+                // 「未关联产物」：产物被删掉之后提示词会变成未关联，
+                // 在此筛出，配合「一键清除未关联」使用
+                MenuOption(
+                  value: 'unlinked',
+                  icon: Icons.link_off,
+                  label: '未关联产物',
+                  trailingIcon: store.onlyUnlinked ? Icons.check : null,
+                ),
+              ],
             ),
           ],
         ),
@@ -503,37 +560,53 @@ class PromptsPageState extends State<PromptsPage>
         FilterGroup(
           title: '排序',
           children: [
-            AppMenuButton<String>(
+            FilterMenuButton<String>(
               tooltip: '排序',
+              icon: Icons.sort,
+              label: _sortLabel(store.promptSort),
               onSelected: store.setPromptSort,
-              options: const [
+              options: [
                 MenuOption(
                   value: 'newest',
                   icon: Icons.schedule,
                   label: '最新创建',
+                  trailingIcon: store.promptSort == 'newest'
+                      ? Icons.check
+                      : null,
                 ),
-                MenuOption(value: 'oldest', icon: Icons.history, label: '最旧创建'),
-                MenuOption(value: 'updated', icon: Icons.update, label: '最近修改'),
+                MenuOption(
+                  value: 'oldest',
+                  icon: Icons.history,
+                  label: '最旧创建',
+                  trailingIcon: store.promptSort == 'oldest'
+                      ? Icons.check
+                      : null,
+                ),
+                MenuOption(
+                  value: 'updated',
+                  icon: Icons.update,
+                  label: '最近修改',
+                  trailingIcon: store.promptSort == 'updated'
+                      ? Icons.check
+                      : null,
+                ),
                 MenuOption(
                   value: 'title',
                   icon: Icons.sort_by_alpha,
                   label: '按标题',
+                  trailingIcon: store.promptSort == 'title'
+                      ? Icons.check
+                      : null,
                 ),
                 MenuOption(
                   value: 'favorite',
                   icon: Icons.star_border,
                   label: '收藏优先',
+                  trailingIcon: store.promptSort == 'favorite'
+                      ? Icons.check
+                      : null,
                 ),
               ],
-              button: (context, controller, isOpen) => InkWell(
-                borderRadius: BorderRadius.circular(8),
-                onTap: () =>
-                    controller.isOpen ? controller.close() : controller.open(),
-                child: Chip(
-                  avatar: const Icon(Icons.sort, size: 16),
-                  label: Text(_sortLabel(store.promptSort)),
-                ),
-              ),
             ),
             Text(
               '共 ${store.prompts.total} 条',
@@ -569,26 +642,22 @@ class PromptsPageState extends State<PromptsPage>
     _ => '最新创建',
   };
 
-  /// 提示词类型筛选（"全部 / 生图 / 生视频 / 生音频 / 混合"）。
-  ///
-  /// 返回**列表**而不是 `Row`：外层的筛选行是 `FilterChipRow`（`Wrap`），
-  /// 这些 chip 作为独立项参与折行（放不下时换行）。
-  List<Widget> _kindFilter(LibraryStore store) {
-    const kinds = <(String?, String)>[
-      (null, '全部'),
-      ('IMAGE', '生图'),
-      ('VIDEO', '生视频'),
-      ('AUDIO', '生音频'),
-      ('MIXED', '混合'),
+  /// 「用途」当前值。
+  String _kindLabel(String? kind) => switch (kind) {
+    'IMAGE' => '生图',
+    'VIDEO' => '生视频',
+    'AUDIO' => '生音频',
+    'MIXED' => '混合',
+    _ => '全部',
+  };
+
+  /// 「状态」当前值：两个独立开关合成一个标签，都没开时是「全部」。
+  String _statusLabel(LibraryStore store) {
+    final parts = <String>[
+      if (store.onlyFavorite) '仅收藏',
+      if (store.onlyUnlinked) '未关联产物',
     ];
-    return [
-      for (final k in kinds)
-        ChoiceChip(
-          label: Text(k.$2),
-          selected: store.promptKind == k.$1,
-          onSelected: (_) => store.setPromptKind(k.$1),
-        ),
-    ];
+    return parts.isEmpty ? '全部' : parts.join('、');
   }
 
   Widget _buildBody(BuildContext context, LibraryStore store) {

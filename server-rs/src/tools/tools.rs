@@ -807,7 +807,7 @@ pub async fn execute(
 ) -> Result<ToolOutcome, ToolFailure> {
     match name {
         "list_skills" => list_skills(state),
-        "load_skill" => load_skill(state, arguments, session),
+        "load_skill" => load_skill(state, conversation_id, arguments, session),
         "remember" => remember(state, arguments, session),
         // 长期记忆的**读侧**：提示词里只放最新一截，更早的按关键词 / 翻页在这里查
         "recall_memory" => recall_memory(state, arguments),
@@ -1245,8 +1245,14 @@ fn attachment_catalog(name: &str, files: &[Value]) -> String {
 }
 
 /// `load_skill`：正文从**本地磁盘**读（不缓存），同一个技能一轮只返回一次。
+///
+/// 成功之后顺手把这个 skill 记进**会话状态**（`loadedSkills`：名称 + 正文 digest +
+/// 时间）。下一个 Run 的模型就看得见"这场对话已经读过哪几份正文、是哪一版"，
+/// 不必重复 `load_skill`，也不会拿旧版口径写。记失败**不影响这次加载**，
+/// 但要在工具结果里如实说（状态文件写不进去时用户要能查）。
 fn load_skill(
     state: &AppState,
+    conversation_id: &str,
     arguments: &Value,
     session: &mut ToolSession,
 ) -> Result<ToolOutcome, ToolFailure> {
@@ -1319,8 +1325,37 @@ fn load_skill(
     // 于是附件等于不存在（`aesthetic-direction` 的 8 份 references 就一直没人读）。
     // 清单只报"有什么、多长、干什么用"，**不预加载**——真读仍由模型调 `read_skill_file`。
     let catalog = attachment_catalog(&entry.name, &files);
-    let content = format!("{open}{}{catalog}\n</skill_content>", found.body);
     session.loaded_skills.insert(name.clone());
+
+    // 会话状态：跨 Run 记住"这场对话读过哪份正文、是哪一版"（digest 与快照卡同口径）。
+    // 这一步失败**不影响加载**，但要在结果里说出来 —— 状态是下一次回复的上下文，
+    // 悄悄没记上等于让模型以为自己记住了。
+    let mut state_note = String::new();
+    let state_dir = crate::ai::session_state::dir(&memory_dir(state));
+    let (mut state_snapshot, warning) = crate::ai::session_state::read(&state_dir, conversation_id);
+    if let Some(warning) = warning {
+        eprintln!("[ai] {warning}");
+    }
+    if let Some(note) = crate::ai::session_state::remember_loaded_skill(
+        &mut state_snapshot,
+        &entry.name,
+        &found.digest,
+        &crate::tools::danbooru::now_iso(),
+    ) {
+        state_note.push_str(&format!("\n\n{note}"));
+    }
+    if let Err(failure) =
+        crate::ai::session_state::save(&state_dir, conversation_id, &state_snapshot)
+    {
+        state_note.push_str(&format!(
+            "\n\n（会话状态的「已加载 Skill」没记上：{}）",
+            failure.message
+        ));
+    }
+    let content = format!(
+        "{open}{}{catalog}\n</skill_content>{state_note}",
+        found.body
+    );
 
     // `whole()`：正文整份回给模型（2026-12-05）。Skill 正文是用户授权执行的规则，
     // 截掉下半份等于让模型拿半套规则干活，而且它没有任何办法把下半份取回来
@@ -1593,10 +1628,16 @@ fn session_state_tool(
                     ),
                 ));
             }
-            crate::ai::session_state::apply_update(&mut current, arguments)
-                .map_err(|failure| ToolFailure::new(failure.code, failure.message))?;
-            crate::ai::session_state::save(&dir, conversation_id, &current)
-                .map_err(|failure| ToolFailure::new(failure.code, failure.message))?;
+            // 失败时**回读磁盘上的当前状态**再给一条合法示例：只回一句错误时，模型
+            // 往往就此放弃维护状态（2026-12-11 审计 R4 的现场：一次失败后整场再没写过）。
+            // 回读的是 apply 之前的快照 —— 半途失败时内存里可能已经改了一半，不能拿它当事实。
+            let before = current.clone();
+            if let Err(failure) = crate::ai::session_state::apply_update(&mut current, arguments) {
+                return Err(state_write_failure(failure, &before));
+            }
+            if let Err(failure) = crate::ai::session_state::save(&dir, conversation_id, &current) {
+                return Err(state_write_failure(failure, &before));
+            }
             session.state_writes += 1;
             let body = crate::ai::session_state::render_for_tool(&current);
             Ok(ToolOutcome::new(
@@ -1613,6 +1654,27 @@ fn session_state_tool(
             format!("action 只能是 read / update，收到：{other}"),
         )),
     }
+}
+
+/// 写会话状态失败时给模型看的那段：原因 + 磁盘上的当前状态 + 一条合法示例。
+///
+/// 只回一句错误时，模型没有"下一步怎么改"的抓手；状态又只在这一轮之后才注入，
+/// 它连自己写到了哪儿都看不见。示例里刻意同时给出 doing 与 facts，覆盖最常写错的两处。
+fn state_write_failure(
+    failure: crate::ai::session_state::StateFailure,
+    before: &crate::ai::session_state::SessionState,
+) -> ToolFailure {
+    let example = r#"{"action":"update","task":"整理这组图的风格","plan":[{"step":"读出参考图","status":"done"},{"step":"写提示词","status":"doing"}],"facts":{"底模":"krea2"}}"#;
+    ToolFailure::new(
+        failure.code,
+        format!(
+            "{}\n\n磁盘上现在的状态（这次写入没有生效）：\n{}\n\n\
+             合法写法示例（plan 的 status 只能是 pending / doing / done / blocked）：\n{example}\n\n\
+             按当前状态改一处再写一次；不要因为一次失败就放弃维护状态。",
+            failure.message,
+            crate::ai::session_state::render_for_tool(before),
+        ),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -3708,10 +3770,56 @@ fn ask_follow_up(
     );
 
     // 这段是给**下一轮**的模型看的（本轮已经收尾）：它会在历史里看到自己问过什么。
-    let content = "问题已经放到回复末尾，**这一轮到此结束**。用户提交后会把选择作为\
-                   下一条用户消息发来，你在下一轮看到；本轮不要再调用工具、也不要再输出正文。"
-        .to_string();
+    // 计划摘要与"还有几步没标完成"是**确定性**的：不依赖用户点不点这张卡，
+    // 也不依赖模型主动想起来去读状态（2026-12-11 审计 R3：85 张卡里 78 张永久 pending，
+    // 挂在这条路上才是主路径）。只报账，不改语义字段 —— 自动把 doing 改成 done
+    // 等于把"我以为完成了"写成事实。
+    let plan_note = plan_progress_note(state, conversation_id);
+    let content = format!(
+        "问题已经放到回复末尾，**这一轮到此结束**。用户提交后会把选择作为\
+         下一条用户消息发来，你在下一轮看到；本轮不要再调用工具、也不要再输出正文。{plan_note}"
+    );
     Ok(ToolOutcome::new(content, Value::Object(payload)).end_turn())
+}
+
+/// 收尾时的计划摘要（没有计划 → 空串）。
+///
+/// 读的是磁盘上的状态：本 Run 里模型可能刚写过，内存里的快照已经过时。
+fn plan_progress_note(state: &AppState, conversation_id: &str) -> String {
+    let dir = crate::ai::session_state::dir(&memory_dir(state));
+    let (snapshot, warning) = crate::ai::session_state::read(&dir, conversation_id);
+    if let Some(warning) = warning {
+        eprintln!("[ai] {warning}");
+    }
+    if snapshot.plan.is_empty() {
+        return String::new();
+    }
+    let done = snapshot.done_steps();
+    let unfinished: Vec<(usize, &crate::ai::session_state::PlanStep)> = snapshot
+        .plan
+        .iter()
+        .enumerate()
+        .filter(|(_, step)| step.status != "done")
+        .collect();
+    let mut note = format!("\n\n计划进度：{done}/{} 完成。", snapshot.plan.len());
+    if unfinished.is_empty() {
+        note.push_str("所有步骤都已标完成。");
+        return note;
+    }
+    note.push_str(&format!(
+        "还有 {} 步没标完成：",
+        unfinished.len()
+    ));
+    for (index, step) in &unfinished {
+        note.push_str(&format!(
+            "\n{}. [{}] {}",
+            index + 1,
+            crate::ai::session_state::status_marker(&step.status),
+            step.step
+        ));
+    }
+    note.push_str("\n下一轮开工时先看这段：做完的改 done、卡住的改 blocked，别让计划停在 doing。");
+    note
 }
 
 /// 把 `ApiError` 折成工具失败（工具层的任何异常都只该让**这一次调用**失败，

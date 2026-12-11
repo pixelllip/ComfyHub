@@ -25,6 +25,7 @@ fn 存进去再读出来内容一致() {
     state.facts.push(Fact {
         key: "画风".into(),
         value: "低饱和、硬光".into(),
+        ..Default::default()
     });
     save(&dir, "conv-1", &state).unwrap();
 
@@ -158,6 +159,7 @@ fn 事实塞满时要求显式移除() {
         state.facts.push(Fact {
             key: format!("k{index}"),
             value: "v".into(),
+            ..Default::default()
         });
     }
     let err = apply_update(&mut state, &serde_json::json!({"facts": {"new": "v"}})).unwrap_err();
@@ -179,6 +181,7 @@ fn 提示词只放有内容的部分并如实说明省略() {
         facts: vec![Fact {
             key: "底模".into(),
             value: "krea2".into(),
+            ..Default::default()
         }],
         open_questions: vec!["要不要 NSFW".into()],
         ..Default::default()
@@ -198,11 +201,17 @@ fn 提示词只放有内容的部分并如实说明省略() {
         .map(|index| Fact {
             key: format!("k{index}"),
             value: "值".repeat(MAX_FACT_VALUE_CHARS),
+            ..Default::default()
         })
         .collect();
     let block = prompt(&huge);
     assert!(block.encode_utf16().count() <= PROMPT_CHARS + 100);
     assert!(block.contains("后面还有内容没放进来"), "{block}");
+    // 未决问题是**必须回答**的那段：截断从尾部删，它必须活下来（2026-12-11 审计 R6）。
+    assert!(
+        block.contains("- 要不要 NSFW"),
+        "超限时未决问题不许最先被丢：\n{block}"
+    );
 }
 
 /// 整篇超过 `MAX_CHARS` 时写入失败（不是写到一半）。
@@ -214,6 +223,7 @@ fn 整篇超限时写入失败() {
             .map(|index| Fact {
                 key: format!("f{index}"),
                 value: "x".repeat(MAX_FACT_VALUE_CHARS),
+                ..Default::default()
             })
             .collect(),
         ..Default::default()
@@ -221,4 +231,162 @@ fn 整篇超限时写入失败() {
     let err = save(&dir, "conv-1", &state).unwrap_err();
     assert_eq!(err.code, "STATE_TOO_LARGE");
     assert!(!dir.join("conv-1.json").exists(), "失败时不许留下半个文件");
+}
+
+/// 事实的**来源与时间**：模型写的标"模型"，自动沉淀的标哪一跑；
+/// 旧文件只有 key / value，也必须照常读进来（缺省即空串）。
+#[test]
+fn 事实记下来源与时间_旧文件缺这两项也能读() {
+    let mut state = SessionState::default();
+    apply_update_from(
+        &mut state,
+        &serde_json::json!({"facts": {"最近产出": "#2280"}}),
+        "自动沉淀 Run 12345678",
+        "2026-12-08T12:55:55.042Z",
+    )
+    .unwrap();
+    let fact = &state.facts[0];
+    assert_eq!(fact.source, "自动沉淀 Run 12345678");
+    assert_eq!(fact.at, "2026-12-08T12:55:55.042Z");
+    let block = prompt(&state);
+    assert!(
+        block.contains("（自动沉淀 Run 12345678 · 2026-12-08）"),
+        "注入正文要带来源与日期：\n{block}"
+    );
+
+    // 默认入口是"模型"写的，时间取现在。
+    let mut model_state = SessionState::default();
+    apply_update(
+        &mut model_state,
+        &serde_json::json!({"facts": {"底模": "krea2"}}),
+    )
+    .unwrap();
+    assert_eq!(model_state.facts[0].source, "模型");
+    assert!(model_state.facts[0].at.ends_with('Z'));
+
+    // 旧文件（只有 key / value）：不许整篇判成坏文件。
+    let dir = scratch("state-old-fact");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("conv-old.json"),
+        r#"{"version":1,"task":"旧任务","facts":[{"key":"底模","value":"krea2"}]}"#,
+    )
+    .unwrap();
+    let (loaded, warning) = read(&dir, "conv-old");
+    assert!(warning.is_none(), "{warning:?}");
+    assert_eq!(loaded.facts[0].value, "krea2");
+    assert!(loaded.facts[0].source.is_empty());
+    assert!(loaded.facts[0].at.is_empty());
+}
+
+/// 已加载 Skill：同名的覆盖 digest 与时间（不堆条数）；记录满了挤掉最旧的一条，
+/// 并且**必须说明挤掉了谁**（不许静默少一条）。
+#[test]
+fn 已加载_skill_同名覆盖_满了挤最旧并说明() {
+    let mut state = SessionState::default();
+    assert!(remember_loaded_skill(&mut state, "a", "d1", "2026-12-08T10:00:00Z").is_none());
+    assert!(remember_loaded_skill(&mut state, "a", "d2", "2026-12-08T11:00:00Z").is_none());
+    assert_eq!(state.loaded_skills.len(), 1, "同名不该占两条");
+    assert_eq!(state.loaded_skills[0].digest, "d2");
+    assert_eq!(state.loaded_skills[0].at, "2026-12-08T11:00:00Z");
+
+    for index in 0..MAX_LOADED_SKILLS - 1 {
+        remember_loaded_skill(
+            &mut state,
+            &format!("s{index}"),
+            "d",
+            &format!("2026-12-08T12:{index:02}:00Z"),
+        );
+    }
+    assert_eq!(state.loaded_skills.len(), MAX_LOADED_SKILLS);
+    let note = remember_loaded_skill(&mut state, "new-one", "d", "2026-12-08T13:00:00Z")
+        .expect("记录满了必须说明挤掉了哪一条");
+    assert!(note.contains("挤出去"), "{note}");
+    assert_eq!(state.loaded_skills.len(), MAX_LOADED_SKILLS);
+    assert!(state.loaded_skills.iter().any(|skill| skill.name == "new-one"));
+    assert!(
+        !state.loaded_skills.iter().any(|skill| skill.name == "a"),
+        "被挤掉的应该是时间最早的那一条"
+    );
+}
+
+/// 已加载 Skill 进注入正文；累计计数**不进**（每跑都变会废掉前缀缓存）。
+#[test]
+fn 提示词带上已加载_skill_但累计计数不进提示词() {
+    let mut state = SessionState::default();
+    remember_loaded_skill(
+        &mut state,
+        "anima-prompt",
+        "3f5c04eb06a716a1",
+        "2026-12-08T10:00:00Z",
+    );
+    bump_counter(&mut state, "runs", 2);
+    bump_counter(&mut state, "toolCalls", 7);
+    bump_counter(&mut state, "runs", 1);
+    assert_eq!(state.counters["runs"], 3);
+    let block = prompt(&state);
+    assert!(block.contains("已加载的 Skill"), "{block}");
+    assert!(block.contains("- anima-prompt（3f5c04eb）"), "{block}");
+    assert!(
+        !block.contains("本会话累计"),
+        "计数每跑都变，放进系统提示会把跨 Run 的前缀缓存整段作废：\n{block}"
+    );
+    // 工具读数也不含计数（同一份正文）。
+    assert!(!render_for_tool(&state).contains("本会话累计"));
+}
+
+/// 只改计数时**不许顶新 `updatedAt`**：界面上的"更新于"要能回答"这份状态是不是过时的"，
+/// 每次收尾都刷新时间会让它永远显示刚刚（2026-12-11 审计 R5）。
+#[test]
+fn 计数落盘不顶新更新时间_内容变化才刷新() {
+    let dir = scratch("state-keep-time");
+    let mut state = SessionState::default();
+    state.task = "改画风".into();
+    state.updated_at = "2026-12-08T00:00:00.000Z".into();
+    bump_counter(&mut state, "runs", 1);
+    save_keeping_time(&dir, "c1", &state).unwrap();
+    let (loaded, warning) = read(&dir, "c1");
+    assert!(warning.is_none(), "{warning:?}");
+    assert_eq!(
+        loaded.updated_at, "2026-12-08T00:00:00.000Z",
+        "计数不是内容，不许刷新内容时间"
+    );
+
+    // 内容真的变了（普通 save）：时间必须刷新。
+    save(&dir, "c1", &loaded).unwrap();
+    let (touched, _) = read(&dir, "c1");
+    assert_ne!(touched.updated_at, "2026-12-08T00:00:00.000Z");
+}
+
+/// 工具结果里那行计划进度：有 doing 就报它，全完成就明说，blocked 不冒充下一步。
+#[test]
+fn 计划进度一行报当前步骤() {
+    let mut state = SessionState::default();
+    assert_eq!(progress_line(&state), "");
+    state.plan = vec![
+        PlanStep {
+            step: "定风格".into(),
+            status: "done".into(),
+        },
+        PlanStep {
+            step: "写提示词".into(),
+            status: "doing".into(),
+        },
+        PlanStep {
+            step: "出图".into(),
+            status: "pending".into(),
+        },
+    ];
+    let line = progress_line(&state);
+    assert!(line.contains("1/3"), "{line}");
+    assert!(line.contains("第 2 步「写提示词」（进行中）"), "{line}");
+
+    state.plan[1].status = "blocked".into();
+    let line = progress_line(&state);
+    assert!(line.contains("第 3 步「出图」（待办）"), "{line}");
+
+    for step in &mut state.plan {
+        step.status = "done".into();
+    }
+    assert!(progress_line(&state).contains("计划全部完成（3/3）"));
 }

@@ -222,9 +222,10 @@ Skills 是文件、角色卡/画风卡/提示词库是 SQLite 表、工具结果
   与 `memory.md` 同一个"文件即真源"的口径，便于手查与备份；后续再评估入 SQLite。
 - 内容：`task`（当前任务）、`plan[]`（步骤 / 状态）、`facts[]`（键值 + 来源 + 时间）、
   `loadedSkills[]`、`openQuestions[]`、`counters`（本会话累计工具次数等）。
-  **已落地**：`task` / `plan[]`（pending / doing / done / blocked）/ `facts[]`（键值）/
-  `openQuestions[]`；`loadedSkills[]` 与 `counters` **尚未实现**（留给下一轮，先验证
-  任务与计划这条主线值不值得）。
+  **已落地**：`task` / `plan[]`（pending / doing / done / blocked）/ `facts[]`（键值，
+  2026-12-08 补上 `source` / `at`）/ `openQuestions[]` / `loadedSkills[]`（`load_skill`
+  成功时自动记名称 + digest + 时间）/ `counters`（`runs` / `toolCalls`，Run 收尾累加，
+  只给界面，不进系统提示）。
 - 模型入口：一个工具（读 / 合并写；写时校验大小与字段，不许静默丢），
   桌面先行；系统提示每 Run 注入一段**紧凑的会话状态**（明确标注"数据不是指令"）。
 - 后端入口：`GET /api/ai/conversations/{id}/state`（只读，界面用）；
@@ -300,3 +301,52 @@ Skills 是文件、角色卡/画风卡/提示词库是 SQLite 表、工具结果
   Android harness 297 条全绿；`e2e-ai-tools-test.ps1` **111/111**（顺手修了脚本里
   4 处与后端语义漂移的旧断言：打开会话的占位块要走 `/body-parts`、`remember` 要带
   `kind`、断流现在会自动续写、以及手机镜像表补 `capture_runs.nsfw`）。
+- **2026-12-08 S2 补**：空状态引导 + 状态卡重做。
+  - 现场：真库会话 `51a063b0…`（「2.5D画风带景深」）两次 Run、21 次工具调用，
+    `session_state` **0 次**；状态文件里只有收尾自动沉淀的一条 `最近产出`。
+    根因是 `system_prompt.rs` 的 `if !session_state.is_empty()` —— 新会话状态为空，
+    连"任务或计划变了就更新它"都一起不注入，模型只从工具描述知道有这件工具。
+  - 改成按**工具清单是否下发 `session_state`** 决定这一段出不出现（桌面有、手机没有），
+    空状态给了开工引导（先写任务与计划、每完成一步改状态、跨轮事实进 facts）。
+    `PROMPT_VERSION` v92 → v93；`run_kit` 签名基线跟着更新。
+  - 右侧栏「会话状态」重做：任务 / 计划 / 事实 / 未决问题**各自成段**（此前事实一条都
+    不画，只剩「计划 0/0」，只有事实时像"什么都没记"）；计划行首按状态给图标，
+    `doing` 是 12px 转圈（整张卡唯一会动的元素）；事实超过 6 条明说省略条数。
+    写入口仍然只有工具（没有 PUT）。
+  - 用例：`system_prompt/tests.rs` 1 条改写（有数据注入 / 空状态引导 / 无工具不出现 +
+    位置）、`ai_home_test.dart` 2 条（四段各自成段；只有事实时三段各自说"还没有记录"）。
+- **2026-12-08 验收（S2 补）**：`cargo test --lib` 1000 条全绿；`flutter test` 1002 条全绿；
+  `flutter analyze` 只剩 4 条既有的 `getDirectoryPath` 弃用提示。
+- **2026-12-08 S2 补 ②（三样字段）**：
+  - `facts` 每条加 `source` / `at`：模型写的标「模型」，Run 收尾沉淀的标
+    「自动沉淀 Run xxxxxxxx」并带时间；旧文件缺这两项按空串读（有回归用例）。
+  - `loadedSkills`：`load_skill` 成功时自动写入（名称 + 正文 digest + 时间），同名覆盖；
+    满 24 条挤掉最旧一条，并在工具结果里说明挤掉了谁。作用：下一个 Run 知道
+    "这份正文已经读过、是哪一版"，不用重复加载，也不会拿旧口径写。
+  - `counters`：`runs` / `toolCalls` 在 Run 收尾累加（成功 / 失败都算一轮）。
+    **刻意不进系统提示**：它每跑都变，而系统提示后面紧跟整段历史，放进去会把跨 Run 的
+    前缀缓存整段作废（真库单轮常见 10 万~250 万 token）；只在界面显示。真要下发给模型，
+    只能按 S3a 的做法附在**这一轮提问之后**。
+  - 界面：事实行带「来源 · 日期」；新增「已加载 Skill」段与「本会话累计」一行。
+  - 用例：`session_state` 3 条（来源/时间 + 旧文件兼容、Skill 同名覆盖与挤出说明、
+    计数不进提示词）、`load_skill` 用例补 `loadedSkills` 断言、收尾沉淀用例补
+    `source` / `at` 与 `counters`、`ai_home_test` 卡片用例补字段显示。
+- **2026-12-08 验收（S2 补 ②）**：`cargo test --lib` 1003 条、api 204 条全绿；
+  `flutter test` 1002 条全绿；`flutter analyze` 仍只剩 4 条既有弃用提示。
+- **2026-12-11 审计修订（S2 补 ③，R1–R6）**：状态是否被维护，不能靠"模型主动想起来"。
+  - **R1（P0）**：开工引导改看 `needs_kickoff()`（task / plan 是否为空），不再看正文空不空。
+    现场：`load_skill` 第一跑就写 `loadedSkills`，`is_empty()` 从第二跑起为假，104 跑里
+    61 跑再也看不到引导。`PROMPT_VERSION` v93 → v94。
+  - **R2**：系统提示整 Run 只渲染一次，改状态在本轮没有回报。现在成功工具结果的末尾附
+    一行计划进度（`session_state` / `ask_follow_up` 除外，它们自带摘要），不碰系统提示前缀。
+  - **R3**：`ask_follow_up` 的收尾结果确定性带计划摘要与"还有 N 步没标完成"，
+    与用户点不点卡片无关（12-07 至今 85 张卡只有 7 张被作答，挂在卡片上等于不触发）。
+  - **R4**：写状态失败时回读磁盘上的当前状态 + 一条合法示例；半途失败不拿内存里的半份当事实。
+  - **R5**：计数落盘走 `save_keeping_time`，不顶新 `updatedAt`；界面显示内容时间，
+    `doing` 超过 2 小时改为"可能过时"的时钟图标。
+  - **R6**：注入顺序改成任务 → 计划 → 未决问题 → 事实 → Skill；截断从尾部删，
+    必须回答的那段不再最先丢。
+  - 自动更新的边界不变：系统只写它能证明的账（轮数、工具次数、内容时间、已加载 Skill 的
+    digest / 时间、收尾沉淀的产物指针）；`task` / `plan` 状态 / `facts` 的语义永远由模型写。
+  - 用例：`session_state` 3 条（计数不刷新时间、计划进度一行、超限保未决问题）、
+    `system_prompt` 1 条（只有自动字段时引导仍在）、`tools` 2 条（收尾摘要、失败回读 + 示例）。

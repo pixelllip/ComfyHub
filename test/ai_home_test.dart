@@ -447,7 +447,7 @@ void main() {
     await tester.pumpWidget(await buildAiHomePage());
     await tester.pumpAndSettle();
 
-    // 四块各有一张卡（Skills 那张是 `DecoratedSliver`：条目要懒构建，见页面里的注释）
+    // 每块各有一张卡（Skills / 长期记忆各一张，卡上只有跳转按钮，列表在独立窗口）
     for (final key in const [
       'ai-panel-card-model',
       'ai-panel-card-comfy',
@@ -457,16 +457,16 @@ void main() {
       expect(find.byKey(Key(key)), findsOneWidget, reason: '$key 这块要有自己的容器');
     }
 
-    // 三张能取到矩形的卡自上而下依次排开、互不重叠
+    // 四张能取到矩形的卡自上而下依次排开、互不重叠
     final model = tester.getRect(find.byKey(const Key('ai-panel-card-model')));
     final comfy = tester.getRect(find.byKey(const Key('ai-panel-card-comfy')));
-    final memory = tester.getRect(
-      find.byKey(const Key('ai-panel-card-memory')),
-    );
+    final skills = tester.getRect(find.byKey(const Key('ai-panel-card-skills')));
+    final memory = tester.getRect(find.byKey(const Key('ai-panel-card-memory')));
     expect(comfy.top, greaterThan(model.bottom), reason: '两块之间要断开');
-    expect(memory.top, greaterThan(comfy.bottom), reason: '两块之间要断开');
+    expect(skills.top, greaterThan(comfy.bottom), reason: '两块之间要断开');
+    expect(memory.top, greaterThan(skills.bottom), reason: '两块之间要断开');
 
-    // 卡片外观统一：Skills 那张（sliver）与其余几张必须是同一套底色 / 圆角
+    // 卡片外观统一：两张资料入口卡与其余几张必须是同一套底色 / 圆角
     final modelCard =
         tester
                 .widget<DecoratedBox>(
@@ -479,20 +479,30 @@ void main() {
                 )
                 .decoration
             as BoxDecoration;
-    final skillsCard =
-        tester
-                .widget<DecoratedSliver>(
-                  find.byKey(const Key('ai-panel-card-skills')),
-                )
-                .decoration
-            as BoxDecoration;
-    expect(skillsCard.color, modelCard.color, reason: 'Skills 那张卡的底色要跟别的卡一样');
-    expect(skillsCard.borderRadius, modelCard.borderRadius);
+    for (final key in const ['ai-panel-card-skills', 'ai-panel-card-memory']) {
+      final card =
+          tester
+                  .widget<DecoratedBox>(
+                    find
+                        .descendant(
+                          of: find.byKey(Key(key)),
+                          matching: find.byType(DecoratedBox),
+                        )
+                        .first,
+                  )
+                  .decoration
+              as BoxDecoration;
+      expect(card.color, modelCard.color, reason: '$key 的底色要跟别的卡一样');
+      expect(card.borderRadius, modelCard.borderRadius);
+    }
   });
 
-  /// 会话状态（S2）：右侧栏能看到当前任务与计划进度；它只有刷新，没有编辑 ——
-  /// 写入只走模型的 `session_state` 工具（两条写路径会互相覆盖）。
-  testWidgets('会话状态：右侧栏显示任务与计划进度（只读）', (tester) async {
+  /// 会话状态（S2）：右侧栏把任务 / 计划 / 事实 / 未决问题**各自成段**画出来
+  /// （此前只画任务与计划，事实一条都不画 —— 只有事实时卡片像"什么都没记"）。
+  /// 它只有刷新，没有编辑：写入只走模型的 `session_state` 工具（两条写路径会互相覆盖）。
+  ///
+  /// 计划里 `doing` 那一行是转圈（无限动画），所以这里**不能** `pumpAndSettle`。
+  testWidgets('会话状态：任务 / 计划 / 事实 / 未决问题各自成段显示（只读）', (tester) async {
     tester.view.physicalSize = const Size(1600, 1000);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -506,33 +516,103 @@ void main() {
             {'step': '出图', 'status': 'doing'},
           ],
           'facts': [
-            {'key': '底模', 'value': 'krea2'},
+            {
+              'key': '底模',
+              'value': 'krea2',
+              'source': '模型',
+              'at': '2026-12-08T10:00:00Z',
+            },
           ],
+          'loadedSkills': [
+            {
+              'name': 'anima-prompt',
+              'digest': '3f5c04eb06a716a1',
+              'at': '2026-12-08T10:00:00Z',
+            },
+          ],
+          'counters': {'runs': 3, 'toolCalls': 21},
           'openQuestions': ['要不要 NSFW'],
           'doneSteps': 1,
           'updatedAt': '2026-12-08T00:00:00Z',
         },
       ),
     );
-    await tester.pumpAndSettle();
+    // 「执行中」是一枚转圈：pumpAndSettle 永远等不到静止，只能按固定节奏泵几帧。
+    for (var i = 0; i < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
 
-    expect(
-      find.byKey(const Key('ai-panel-card-session-state')),
-      findsOneWidget,
-    );
-    expect(find.text('把发色调成冷银'), findsOneWidget);
-    expect(find.text('· 确认角色卡（已完成）'), findsOneWidget);
-    expect(find.text('· 出图（进行中）'), findsOneWidget);
-    expect(find.text('还有 1 个问题等你决定'), findsOneWidget);
+    final card = find.byKey(const Key('ai-panel-card-session-state'));
+    expect(card, findsOneWidget);
+
+    Finder inCard(Finder matching) =>
+        find.descendant(of: card, matching: matching);
+
+    // 四段各自有标题；事实段带条数。
+    expect(inCard(find.text('任务')), findsOneWidget);
+    expect(inCard(find.text('计划')), findsOneWidget);
+    expect(inCard(find.text('事实（1）')), findsOneWidget);
+    expect(inCard(find.text('未决问题')), findsOneWidget);
+
+    // 各段内容各归各的（不再拼成"· xx（已完成）"这一行）。
+    expect(inCard(find.text('把发色调成冷银')), findsOneWidget);
+    expect(inCard(find.text('确认角色卡')), findsOneWidget);
+    expect(inCard(find.text('出图')), findsOneWidget);
+    // 事实带来源与日期（模型写的 vs 自动沉淀的，用户要分得清）。
+    expect(inCard(find.text('底模：krea2（模型 · 12-08）')), findsOneWidget);
+    // 已加载 Skill 与累计计数：这场对话用过哪份正文、试过多少轮。
+    expect(inCard(find.text('已加载 Skill（1）')), findsOneWidget);
+    expect(inCard(find.text('anima-prompt（3f5c04eb）')), findsOneWidget);
+    expect(inCard(find.text('本会话累计：3 轮 · 21 次工具调用。')), findsOneWidget);
+    expect(inCard(find.text('要不要 NSFW')), findsOneWidget);
+    // 计划行首是图标：已完成打勾。
+    expect(inCard(find.byIcon(Icons.check_circle)), findsOneWidget);
+    // 内容时间与"过时"判定（2026-12-11 审计 R5）：这份状态是 12-08 的，
+    // 两天多以前的 `doing` 不再转圈，改画时钟并明说可能过时。
+    expect(inCard(find.textContaining('更新于')), findsOneWidget);
+    expect(inCard(find.textContaining('可能已经过时')), findsOneWidget);
+    expect(inCard(find.byIcon(Icons.schedule)), findsOneWidget);
+    expect(inCard(find.byType(CircularProgressIndicator)), findsNothing);
+    // 标题行的摘要只报计划进度（事实 / 未决的条数挂在各自段标题上，
+    // 全塞进标题行会在 216 逻辑像素的侧栏里横向溢出）。
+    expect(inCard(find.text('计划 1/2')), findsOneWidget);
+
     // 只读：这张卡里没有编辑入口，只有刷新（写入口只在模型那一侧）。
     expect(find.byTooltip('刷新会话状态'), findsOneWidget);
-    expect(
-      find.descendant(
-        of: find.byKey(const Key('ai-panel-card-session-state')),
-        matching: find.byIcon(Icons.edit_note),
+    expect(inCard(find.byIcon(Icons.edit_note)), findsNothing);
+  });
+
+  /// 只有事实、没有任务与计划时：三段**各自**说"还没有记录"，事实照常显示。
+  /// 现场（2026-12-08）：自动沉淀只写了一条「最近产出」，卡片只剩「计划 0/0」。
+  testWidgets('会话状态：只有事实时，任务与计划各自说还没有记录', (tester) async {
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      await buildAiHomePage(
+        sessionState: {
+          'task': '',
+          'plan': const [],
+          'facts': [
+            {'key': '最近产出', 'value': '#2280，promptId 2576'},
+          ],
+          'openQuestions': const [],
+          'doneSteps': 0,
+          'updatedAt': '2026-12-08T00:00:00Z',
+        },
       ),
-      findsNothing,
     );
+    await tester.pumpAndSettle();
+
+    final card = find.byKey(const Key('ai-panel-card-session-state'));
+    Finder inCard(Finder matching) =>
+        find.descendant(of: card, matching: matching);
+
+    // 任务 / 计划 / 未决问题三段各自为空 → 各自一句，不是合并成一句。
+    expect(inCard(find.text('还没有记录')), findsNWidgets(3));
+    expect(inCard(find.text('最近产出：#2280，promptId 2576')), findsOneWidget);
+    expect(inCard(find.text('事实（1）')), findsOneWidget);
   });
 
   // 聊天主体与两侧边栏之间存在大片空白，空间利用率低；

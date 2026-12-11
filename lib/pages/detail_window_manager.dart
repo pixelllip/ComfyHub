@@ -5,13 +5,17 @@ import 'dart:io' show Directory, File, FileMode, Platform;
 import 'package:flutter/src/widgets/_window.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
+import 'package:provider/single_child_widget.dart';
 
 import '../core/settings_store.dart';
 import '../core/system_accent.dart';
 import '../core/theme.dart';
 import '../models/models.dart';
+import '../state/ai_workspace_store.dart';
 import '../state/library_store.dart';
 import '../state/nsfw_store.dart';
+import 'ai_memory_page.dart';
+import 'ai_skills_page.dart';
 import 'media_detail_page.dart';
 import 'prompt_detail_page.dart';
 import 'prompt_edit_page.dart';
@@ -31,6 +35,9 @@ import '../widgets/workflow_blueprint_page.dart';
 ///   · 提示词/预设详情（PromptDetailPage）
 ///   · 新建/编辑预设（PromptEditPage）
 ///   · 工作流蓝图（WorkflowBlueprintPage）
+/// AI 工作台里可以独立开窗的两份资料（各一张侧栏卡片、各一个窗口）。
+enum AiResourceSection { skills, memory }
+
 class DetailWindowManager {
   DetailWindowManager._();
 
@@ -154,6 +161,44 @@ class DetailWindowManager {
   }
 
   // ---------------------------------------------------------------------------
+  //  AI 工作台：Skills / 长期记忆（各一个独立窗口）
+  // ---------------------------------------------------------------------------
+
+  /// 在新窗口中打开「Skills」或「长期记忆」。
+  ///
+  /// 右侧栏各留一张卡片、卡上一个跳转按钮（2026-12-08 用户定稿）：这两份都不是
+  /// 实时信息，铺在侧栏会把实时进度与会话状态挤下去。窗口与主窗口共享同一个
+  /// `AiWorkspaceStore`，在窗口里改完，侧栏的计数当场跟上。
+  static void openAiResources(
+    BuildContext context, {
+    required AiWorkspaceStore store,
+    required AiResourceSection section,
+  }) {
+    final (key, title, child) = switch (section) {
+      AiResourceSection.skills => (
+        'ai-skills',
+        'Skills',
+        const AiSkillsPage(),
+      ),
+      AiResourceSection.memory => (
+        'ai-memory',
+        '长期记忆',
+        const AiMemoryPage(),
+      ),
+    };
+    if (_focusExisting(key)) return;
+
+    _openWindow(
+      context,
+      key: key,
+      title: title,
+      size: const Size(980, 760),
+      child: child,
+      extraProviders: [ChangeNotifierProvider.value(value: store)],
+    );
+  }
+
+  // ---------------------------------------------------------------------------
   //  通用窗口管理
   // ---------------------------------------------------------------------------
 
@@ -181,6 +226,7 @@ class DetailWindowManager {
     required String title,
     required Size size,
     required Widget child,
+    List<SingleChildWidget> extraProviders = const [],
   }) {
     final libraryStore = context.read<LibraryStore>();
     final nsfwStore = context.read<NsfwStore>();
@@ -215,6 +261,7 @@ class DetailWindowManager {
               ChangeNotifierProvider.value(value: libraryStore),
               ChangeNotifierProvider.value(value: nsfwStore),
               ChangeNotifierProvider.value(value: settingsStore),
+              ...extraProviders,
             ],
             child: child,
           ),
@@ -242,6 +289,7 @@ class DetailWindowManager {
           ChangeNotifierProvider.value(value: libraryStore),
           ChangeNotifierProvider.value(value: nsfwStore),
           ChangeNotifierProvider.value(value: settingsStore),
+          ...extraProviders,
         ],
         child: MaterialApp(
           debugShowCheckedModeBanner: false,
