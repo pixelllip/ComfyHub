@@ -804,27 +804,28 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
         final wide = constraints.maxWidth >= kWideLayoutMinWidth;
         final canvas = _canvasArea();
         final panel = _panel(theme, blueprint);
+        // 分栏**不画分隔线**：右侧（窄屏是下侧）是"与正文并排的二级面板"，
+        // 走 `sidebar` 角色，与画布靠底色差分开（`ui-conventions.md` §10）。
+        final panelSurface = Material(
+          color: AppSurfaces.sidebar(theme.colorScheme),
+          child: panel,
+        );
         if (wide) {
           return Row(
             children: [
               Expanded(child: canvas),
-              if (_panelOpen) ...[
-                const VerticalDivider(width: 1),
-                SizedBox(width: 380, child: panel),
-              ],
+              if (_panelOpen) SizedBox(width: 380, child: panelSurface),
             ],
           );
         }
         return Column(
           children: [
             Expanded(child: canvas),
-            if (_panelOpen) ...[
-              const Divider(height: 1),
+            if (_panelOpen)
               SizedBox(
                 height: (constraints.maxHeight * 0.42).clamp(200.0, 420.0),
-                child: panel,
+                child: panelSurface,
               ),
-            ],
           ],
         );
       },
@@ -974,7 +975,9 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
             showSelectedIcon: false,
           ),
         ),
-        const Divider(height: 1),
+        // 页签与下面的内容之间**不画线**：这块面板整体是 `sidebar` 底色，
+        // 分段靠留白与页签自己的选中态（`ui-conventions.md` §10）。
+        const SizedBox(height: 6),
         Expanded(
           child: _showIssues
               ? _issuesList(theme, blueprint, notes)

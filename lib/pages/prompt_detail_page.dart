@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../core/formatting.dart';
+import '../core/theme.dart';
 import '../models/models.dart';
 import '../state/library_store.dart';
 import '../widgets/common.dart';
@@ -339,9 +340,11 @@ class _PromptDetailPageState extends State<PromptDetailPage> {
               Container(
                 padding: const EdgeInsets.symmetric(vertical: 28),
                 alignment: Alignment.center,
+                // 空状态用 `fill`（嵌在页面里的凹槽），不画描边：
+                // 描边在这里只会画出一个"空盒子"（`ui-conventions.md` §10）。
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: theme.dividerColor),
+                  borderRadius: AppShapes.of(context).mediumRadius,
+                  color: AppSurfaces.fill(theme.colorScheme),
                 ),
                 child: Column(
                   children: [

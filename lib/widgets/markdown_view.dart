@@ -225,10 +225,10 @@ class MarkdownText extends StatelessWidget {
       out = out.copyWith(
         fontFamily: 'Consolas',
         fontFamilyFallback: const ['Courier New', 'monospace'],
-        // 行内代码也保留透明度：纯色底色会覆盖选中高亮。
-        backgroundColor: theme.colorScheme.surfaceContainerHighest.withValues(
-          alpha: 0.65,
-        ),
+        // 行内代码的底色走 `fill` 角色（**实色**）：`Highest` 叠 alpha 在浅色白卡上
+        // 只差两三个 tone，等于没底；而纯色块又会盖住选中高亮 —— 所以取的是
+        // "比正文远一步、又不与选中色重合"的那一档（`ui-conventions.md` §10）。
+        backgroundColor: AppSurfaces.fill(theme.colorScheme),
       );
     }
     if (s.link != null) {

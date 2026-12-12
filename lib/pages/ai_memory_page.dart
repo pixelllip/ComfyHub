@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../state/ai_workspace_store.dart';
+import '../widgets/m3.dart';
 
 /// 「长期记忆」管理页 —— 在**独立窗口**里打开（2026-12-08）。
 ///
@@ -309,25 +310,24 @@ class _AiMemoryPageState extends State<AiMemoryPage> {
               : () => setState(() {
                   if (!_selected.remove(index)) _selected.add(index);
                 }),
+          // 触控区按平台给足（桌面 40、触屏 48）：以前是 28×16 的小图标按钮，
+          // 触屏上几乎点不中（`ui-conventions.md` §3）。
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              IconButton(
+              M3IconAction(
+                icon: Icons.edit_outlined,
+                iconSize: 18,
                 tooltip: '编辑这条记忆',
-                icon: const Icon(Icons.edit_outlined, size: 16),
-                visualDensity: VisualDensity.compact,
-                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                padding: EdgeInsets.zero,
                 onPressed: store.memoryBusy
                     ? null
                     : () => _edit(store, index),
               ),
-              IconButton(
+              M3IconAction(
+                icon: Icons.delete_outline,
+                iconSize: 18,
+                danger: true,
                 tooltip: '删掉这一条',
-                icon: const Icon(Icons.delete_outline, size: 16),
-                visualDensity: VisualDensity.compact,
-                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                padding: EdgeInsets.zero,
                 onPressed: store.memoryBusy
                     ? null
                     : () => _deleteOne(store, index),

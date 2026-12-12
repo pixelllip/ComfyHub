@@ -22,6 +22,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:viewer/core/api_client.dart';
 import 'package:viewer/core/settings_store.dart';
+import 'package:viewer/widgets/settings_switch_row.dart';
 import 'package:viewer/models/models.dart';
 import 'package:viewer/pages/prompt_edit_page.dart';
 import 'package:viewer/state/library_store.dart';
@@ -318,8 +319,10 @@ void main() {
     Prompt? saved;
     await openEditor(tester, prompt: prompt, onResult: (p) => saved = p);
 
+    // 开关行统一用 `SettingsSwitchRow`（2026-12-12 起不再用贴边的 `SwitchListTile`）：
+    // 按"标题所在的那一行"定位里面的 `Switch`。
     final negativeSwitch = find.descendant(
-      of: find.widgetWithText(SwitchListTile, '只发正面提示词'),
+      of: find.widgetWithText(SettingsSwitchRow, '只发正面提示词'),
       matching: find.byType(Switch),
     );
     expect(tester.widget<Switch>(negativeSwitch).value, isTrue);
@@ -348,7 +351,7 @@ void main() {
     await tester.enterText(field('标题'), 'AI 可以改');
     await tester.enterText(field('正向提示词 *'), 'unlocked prompt');
     final unlockSwitch = find.descendant(
-      of: find.widgetWithText(SwitchListTile, '允许 AI 编辑'),
+      of: find.widgetWithText(SettingsSwitchRow, '允许 AI 编辑'),
       matching: find.byType(Switch),
     );
     expect(

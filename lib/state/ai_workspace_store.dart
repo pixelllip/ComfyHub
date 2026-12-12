@@ -461,6 +461,13 @@ class AiWorkspaceStore extends ChangeNotifier {
     await prefs.remove('$_kDraftAttachPrefix$conversationId');
   }
 
+  /// 某个 Skill 的**详情**（元数据 + 正文）。
+  ///
+  /// 列表只给元数据、正文不在里面（磁盘是真源、刻意不缓存），所以"点开一份技能"
+  /// 必须现读一次。这里只做转发，路径与令牌都跟着 [_api] 那一份走 ——
+  /// 页面不要自己 new 一个客户端（换后端地址后旧实例会打到旧端口）。
+  Future<AiSkillDetail> skillDetail(String name) => _api.skillDetail(name);
+
   AiApiClient get _api {
     final injected = _injected;
     if (injected != null) return injected;

@@ -9,9 +9,11 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../core/file_clipboard.dart';
 import '../core/formatting.dart';
+import '../core/layout_constants.dart';
 import '../core/media_cache.dart';
 import '../core/media_saver.dart';
 import '../core/media_share.dart';
+import '../core/theme.dart';
 import '../core/settings_store.dart';
 import '../models/models.dart';
 import '../state/library_store.dart';
@@ -914,7 +916,7 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
                 autofocus: true,
                 child: LayoutBuilder(
                   builder: (context, constraints) {
-                    final wide = constraints.maxWidth >= 1000;
+                    final wide = constraints.maxWidth >= kWideLayoutMinWidth;
                     // 面板只在 `_media` / `_prompt` 真的换了时重建。`_siblings`、
                     // `_cachedFile` 这些更新复用同一个 widget 实例，整棵面板的
                     // build 与长提示词排版都跳过。
@@ -948,17 +950,23 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
                               file: _cachedFile,
                             ),
                           ),
-                          const VerticalDivider(width: 1),
+                          // 右侧信息面板是"与正文并排的二级面板"：走 `sidebar` 角色，
+                          // 与左边的大图靠**底色差**分界，不画分隔线（`ui-conventions.md` §10）。
                           Expanded(
                             flex: 2,
-                            child: SingleChildScrollView(
-                              padding: const EdgeInsets.fromLTRB(
-                                20,
-                                16,
-                                20,
-                                48,
+                            child: Material(
+                              color: AppSurfaces.sidebar(
+                                Theme.of(context).colorScheme,
                               ),
-                              child: info,
+                              child: SingleChildScrollView(
+                                padding: const EdgeInsets.fromLTRB(
+                                  20,
+                                  16,
+                                  20,
+                                  48,
+                                ),
+                                child: info,
+                              ),
                             ),
                           ),
                         ],

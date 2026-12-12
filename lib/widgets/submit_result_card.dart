@@ -73,11 +73,18 @@ class SubmitResultCard extends StatelessWidget {
             .toList() ??
         const <int>[];
 
+    final colors = AppColors.ofTheme(theme);
     final color = failed
         ? theme.colorScheme.error
         : ok
-        ? theme.colorScheme.primary
-        : theme.colorScheme.outline;
+        ? colors.onSuccessContainer
+        : theme.colorScheme.onSurfaceVariant;
+    // 底色与前景色**成对**取：成功走语义成功容器，失败走 error 容器，未知走凹槽。
+    final background = failed
+        ? theme.colorScheme.errorContainer
+        : ok
+        ? colors.successContainer
+        : AppSurfaces.fill(theme.colorScheme);
     final icon = failed
         ? Icons.error_outline
         : ok
@@ -95,10 +102,11 @@ class SubmitResultCard extends StatelessWidget {
       key: ValueKey('submit-result-${message.id}'),
       width: double.infinity,
       padding: const EdgeInsets.all(10),
+      // 提示条走 MD3 语义容器色：底色与前景色成对取，不叠透明度、不做半透明描边
+      // （`ui-conventions.md` §10）。颜色仍按"成功 / 失败 / 信息"三档。
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: color.withValues(alpha: 0.45)),
+        color: background,
+        borderRadius: AppShapes.of(context).mediumRadius,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

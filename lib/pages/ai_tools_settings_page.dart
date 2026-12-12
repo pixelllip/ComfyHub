@@ -649,6 +649,7 @@ class _AiToolsSettingsPageState extends State<AiToolsSettingsPage> {
         DropdownButton<T>(
           value: value,
           isDense: true,
+          borderRadius: AppShapes.of(context).smallRadius,
           onChanged: _saving
               ? null
               : (v) {

@@ -10,18 +10,20 @@ import 'package:material_ui/material_ui.dart';
 ///
 /// 样式对齐 M3 的 `ListTile`：标题 `bodyLarge` / 说明 `bodyMedium`（次要色），
 /// 开关那一侧留 12 的间距；整行可点 = 切换开关。
+///
+/// [subtitle] 可空（"加入收藏"这类一行就说完的开关不给说明）。
 class SettingsSwitchRow extends StatelessWidget {
   final bool value;
   final ValueChanged<bool>? onChanged;
   final String title;
-  final String subtitle;
+  final String? subtitle;
 
   const SettingsSwitchRow({
     super.key,
     required this.value,
     required this.onChanged,
     required this.title,
-    required this.subtitle,
+    this.subtitle,
   });
 
   @override
@@ -53,12 +55,13 @@ class SettingsSwitchRow extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 2),
-                  Text(
-                    subtitle,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: subtitleColor,
+                  if (subtitle != null)
+                    Text(
+                      subtitle!,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: subtitleColor,
+                      ),
                     ),
-                  ),
                 ],
               ),
             ),

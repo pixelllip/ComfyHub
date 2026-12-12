@@ -8,6 +8,7 @@ import '../core/api_client.dart';
 import '../core/settings_store.dart';
 import '../core/theme.dart';
 import '../models/train_models.dart';
+import '../widgets/app_menu.dart';
 
 /// 本地 LoRA 训练台（anima-lora-next 的自有 WebUI 内嵌）。
 ///
@@ -170,19 +171,32 @@ class _TrainPageState extends State<TrainPage> {
               icon: const Icon(Icons.open_in_new),
               onPressed: _openInBrowser,
             ),
-          PopupMenuButton<String>(
+          AppMenuButton<String>(
             tooltip: '引擎操作',
+            // 2026-12-12：全仓最后一个 `PopupMenuButton` 换成统一菜单 ——
+            // 它铺的 `ModalBarrier` 会把整页滚轮与拖动吃掉（`ui-conventions.md` §6）。
             onSelected: (value) {
               if (value == 'start') _start();
               if (value == 'stop') _stop();
             },
-            itemBuilder: (_) => [
-              const PopupMenuItem(
+            options: const [
+              MenuOption(
                 value: 'start',
-                child: Text('启动训练引擎（守护进程 + WebUI）'),
+                icon: Icons.play_circle_outline,
+                label: '启动训练引擎（守护进程 + WebUI）',
               ),
-              const PopupMenuItem(value: 'stop', child: Text('停止（不打断正在跑的训练）')),
+              MenuOption(
+                value: 'stop',
+                icon: Icons.stop_circle_outlined,
+                label: '停止（不打断正在跑的训练）',
+              ),
             ],
+            button: (context, controller, isOpen) => IconButton(
+              tooltip: '引擎操作',
+              onPressed: () =>
+                  isOpen ? controller.close() : controller.open(),
+              icon: const Icon(Icons.more_vert),
+            ),
           ),
         ],
       ),
@@ -401,11 +415,9 @@ class _StatusStrip extends StatelessWidget {
       width: double.infinity,
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
       decoration: BoxDecoration(
-        // 训练状态条 = 工具条，走 band 角色；底边那条线保留
+        // 训练状态条 = 工具条，走 band 角色；与下面的 WebView 靠色差分界，
+        // **不画底边线**（`ui-conventions.md` §10：层次用底色表达，不画分隔线）。
         color: AppSurfaces.band(theme.colorScheme),
-        border: Border(
-          bottom: BorderSide(color: theme.colorScheme.outlineVariant),
-        ),
       ),
       child: Wrap(
         spacing: 8,

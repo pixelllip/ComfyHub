@@ -29,13 +29,19 @@
 - **列表一律用 `lib/widgets/adaptive_layout.dart` 的多列组件**，别自己写单列 `ListView`：高度接近的用 `AdaptiveColumnList`，高度差几倍的用 `AdaptiveColumns`；列数 = 可用宽度 / 550（最多 4 列）。回归 `test/adaptive_layout_test.dart`。
 - **卡片宽度按"里面装了多少东西"定**，别一律 550：内容少的（标签卡：名字 + 一行说明 + 计数 + 两个按钮）用 `minColumnWidth: kColumnWidth / 2`（275）。回归 `test\tags_layout_test.dart`（宽屏分列与窄屏单列两种形态都钉了）。
 - **长列表必须懒构建**，别用 `children: [for (...) ...]`：模型卡片、聊天气泡这类一律 `ListView.builder`；流式刷新（逐字回包）时每项包 `RepaintBoundary`。`header` 只放**固定几条**，要按状态拼的用 `switch` / `if` 分支 —— 拼回 `children` 懒构建就失效了。
+- **聊天气泡列表（2026-12-12 改回懒构建）**：`_MessageList` 用 `ListView.builder`，每项仍是 `_MessageBubbleSlot`（重建闸门 + `RepaintBoundary`）。代价与对策一并记下：懒构建下 `maxScrollExtent` 是"已建子项平均高度 × 未建条数"估出来的，滑块会抖，所以贴底跟随与滑块稳定由 `_StickyScrollController`（`ai_home_page.dart`）负责 —— 往上翻时按"离末尾多远"记锚点、总长重估时把偏移修正回去；**偏移修正在帧后做**（布局阶段 `jumpTo` 会撞 `RenderViewport was mutated`）。判据见 `test\ai_chat_perf_test.dart`：贴底跟随、往上翻不被拽回、换会话落到底、滑块回跳不超过 4 次、总长摆动 < 25%。**别为了"精确总长"换回 `SingleChildScrollView + Column`**（800 条时同一趟滚动 990ms）。
 - **高矮差大的长列表用「固定行高 + 编辑弹窗」**，别让每行自己撑高：懒构建的 `ListView` / `SliverList` 只能用平均高度估 `maxScrollExtent`，滚动条滑块会越滚越短。正解是 `CustomScrollView` + `SliverFixedExtentList(itemExtent: 常数)`，行的详细编辑搬进 `showDialog`；代价是每行高度恒定，**别在行里塞会换行的 `Wrap`**。回归 `test\model_list_scroll_test.dart`。
 - **大块状态不许占页顶**（用户口径：这块占得太大）：与当前选中项无关的大块内容做成折叠项或详情内的一节，别做常驻横幅。回归 `test\phone_layout_overflow_test.dart`（384 / 320dp 两档都不许溢出）。
 - **工作台的模型选择器按 Provider 分组**：`SliverToBoxAdapter(来源标注)` + `SliverPadding(SliverList(模型))` 一组一组。数据源是 `AiWorkspaceStore.catalogByProvider`（打开选择器时才拉），**不是** `store.models`；换 Provider 走 `selectModelFrom(p, m)` —— 别拆成"先 `selectProvider` 再 `selectModel`"，那两步都是 `await`，中间那次选中会被 `_loadModels()` 收尾时的"取第一个启用的"覆盖。回归 `test\ai_model_picker_test.dart`。
 - **内置模型目录那张卡与它的 Dart 客户端已删**：能力预填改由 **models.dev** 在线目录负责（`capability_refresh.rs`）。后端 `server-rs\src\provider\builtin.rs` 与 `/api/ai/builtin/{status,sync}` 还在（Rust 用例盯着），但界面上**没有任何入口** —— 别再把 `AiBuiltinCatalogStatus` / `builtinStatus()` 加回来。
 - **手机「从电脑同步 Provider」是"用户显式点的一次导入"，不是自动合并**（`lib/core/provider_sync.dart`，契约 [`pairing-design.md`](pairing-design.md) §14.6）：桌面有 / 手机没有 → 新建；同 id → 桌面覆盖（提交的是**本机** `revision`，两端的库各算各的）；只在手机上的 → **保留不删**；模型目录**只在真的拿到时才写**（拉取失败绝不许回落到空目录）；`api` 不在手机那三种协议里的**跳过并如实说**。按钮**只在手机上渲染**。⚠ 这一页**不要自己去读配对令牌**（`PairingTokenStore`）—— `AiApiClient` 默认取进程内缓存即可；硬读法在真机之外的宿主上会悬着不返回（表现是"点了同步永远转圈"，2026-11-01 踩过）。回归 `test\provider_sync_test.dart`。
 - **手机端的落盘缓存必须有上限，而且必须看得见、清得掉**（用户 2026-11-01 问"要不要设缓存上限" → 要）。现在唯一一个是 `lib/core/media_cache.dart`：缩略图 150MB、原件默认 1.5GB（设置页「产物缓存」可调 512MB~4GB），超过按**最久未用**淘汰到 80%；打开详情时**超过 200MB 的视频 / 音频不自动下**，要存到手机是显式动作；保存进相册后大文件在离开页面时回收缓存副本。设置页那一节用 `lib/widgets/media_cache_card.dart`（独立 widget 才测得到，它只在手机上渲染），320 / 384dp 两个宽度都有用例。⚠ 落点在 `files/`（不是 `cacheDir`）：系统不会替你清，所以**预算 + 淘汰 + 清空入口**三件缺一不可；`android/app/src/main/res/xml/data_extraction_rules.xml` 把 `media-cache/` 排除出 Auto Backup（25MB 配额，注定失败）。回归 `test\media_cache_test.dart` + `test\media_cache_card_test.dart`。
-- 开关行别直接 `SwitchListTile(contentPadding: EdgeInsets.zero)` 贴卡片边缘：用 `settings_page.dart` 的 `_SwitchRow`（自带内边距 + Material 底色；底色不能用 `Container` 的 decoration，否则盖掉水波纹并触发断言）。
+- 开关行别直接 `SwitchListTile(contentPadding: EdgeInsets.zero)` 贴卡片边缘：用 `lib/widgets/settings_switch_row.dart` 的 `SettingsSwitchRow`（自带内边距 + Material 底色；底色不能用 `Container` 的 decoration，否则盖掉水波纹并触发断言）。预设编辑页的三个开关也已换成它（2026-12-12；`subtitle` 可空）。
+- **共用骨架只有一份**（`lib/widgets/m3.dart`，2026-12-12）：
+  - 整屏详情 / 编辑页用 `M3DetailScaffold`（标题在 AppBar、正文单列限宽、底部操作栏固定）；
+  - 就地确认 / 小编辑用 `M3DialogFrame`（标题 + 副标题 + 可滚正文 + 动作行，尺寸按屏幕现算，**别在页面里再写 `SizedBox(width: 420/560/720)`**）；
+  - 提示条用 `M3Note`（`info` / `warning` / `error` / `success` 四档，**实色容器 + 成对前景色**，不叠 alpha、不画半透明描边）；
+  - 工具条上的图标动作统一 `M3IconAction`（触控区桌面 40、触屏 48）。
 
 ## 4. 文案
 

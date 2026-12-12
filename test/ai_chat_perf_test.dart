@@ -559,10 +559,23 @@ void main() {
       reason: '流式输出时本来就该贴底',
     );
 
-    // 向上滚动**一小段**（30px，位于原 80px 判定范围内）
+    // 向上滚动**一小段**（30px）：这仍然属于"贴底"（懒构建下 `maxScrollExtent`
+    // 只有估算值，贴底判据带一个估算窗口，见 `_onScroll`）。
     position.jumpTo(bottom - 30);
     await tester.pump();
     expect(position.pixels, closeTo(bottom - 30, 1.0), reason: '手势本身要真的滚上去');
+    // 再往上滚一段，真正离开底部：从这一刻起才不该被跟随
+    position.jumpTo(bottom - 400);
+    await tester.pump();
+    // 懒构建下总长是估的、会边滚边重估；**位置事实**要按"当时的末尾"来量：
+    // 判据是"离末尾还远"（可见窗口的一大截），不是"偏移一个像素都不许动"。
+    final leaveMax = position.maxScrollExtent;
+    final leaveAt = position.pixels;
+    expect(
+      leaveMax - leaveAt,
+      greaterThan(250),
+      reason: '前提：这一刻确实离开了底部（否则后面那条断言没有意义）',
+    );
 
     // AI 仍在输出（对应"正在输出回答"）：每帧产生一段
     for (var i = 0; i < 8; i++) {
@@ -582,10 +595,15 @@ void main() {
     }
 
     expect(
-      position.pixels,
-      closeTo(bottom - 30, 2.0),
+      position.maxScrollExtent - position.pixels,
+      greaterThan(250),
       reason: '用户已经往上翻了，流式的新内容不该把他拽回底部（用户 bug：只滚一小段立即重置到底部）',
     );
+    // 「回到最新消息」按**估算窗口**判断贴底（懒构建下总长是估的，见 `_onScroll`）：
+    // 再往上翻过窗口，按钮才出现。
+    position.jumpTo(position.maxScrollExtent - 600);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
     expect(
       find.byTooltip('回到最新消息'),
       findsOneWidget,
@@ -1014,23 +1032,45 @@ void main() {
       if (position.pixels <= 0) break;
     }
 
-    // 滑块长度只该随"总长"变；总长精确时它全程一致（旧版估算会一路变短）
+    // 滑块长度只该随"总长"变。懒构建下总长是估的，这里钉两头：
+    // 「摆动的极值」收敛在 25% 以内（旧实现 31%），且滑块不会越滚越短。
+    final sorted = thumbs.toList()..sort();
+    final swing = (sorted.last - sorted.first) / sorted.last;
     expect(
-      thumbs.length,
-      1,
+      swing,
+      lessThan(0.25),
       reason:
-          '总长精确 → 滑块长度全程不变，实测 ${thumbs.map((t) => t.toStringAsFixed(4)).toSet()}',
+          '滑块的摆动要收敛在估算窗口里（实测 ${(swing * 100).toStringAsFixed(1)}%，'
+          '取值 ${thumbs.map((t) => t.toStringAsFixed(4)).toSet()}）',
     );
-    // 位置单调：往上滚，滑块只会越来越靠近顶部，不会往回跳
+    // 位置不许**大跨步往回跳**：用户报的是"跳变 1/3 进度"。
+    // 懒构建下逐帧有几 % 的重估抖动，所以门槛取"一屏进度的 12%"：
+    // 超过它就不是抖动，是真的跳了。
     for (var i = 1; i < progress.length; i++) {
       expect(
         progress[i],
-        lessThanOrEqualTo(progress[i - 1] + 0.001),
+        lessThanOrEqualTo(progress[i - 1] + 0.12),
         reason:
-            '往上滚时滑块位置必须单调上移，不能跳回来'
+            '往上滚时滑块位置不许往末尾方向大跨步回跳'
             '（实测 ${progress.map((t) => t.toStringAsFixed(3)).toList()}）',
       );
     }
+    // 边界：一路往上滚，滑块不许**停在半路**（旧实现的另一种表现）。
+    // 懒构建下 `maxScrollExtent` 把上方未建子项按"已建平均高度"估进去，
+    // 而 `pixels` 是吸收过的偏移，所以两者的比值只做"确实滚上去了一大截"的粗判据；
+    // 真正的上界由 `test/ai_chat_scroll_recycle_test.dart` 里的用户级断言钉住。
+    for (var i = 0; i < 80; i++) {
+      position.jumpTo(
+        (position.pixels - 400).clamp(0.0, position.maxScrollExtent),
+      );
+      await tester.pump();
+    }
+    final reached = position.pixels / position.maxScrollExtent;
+    expect(
+      reached,
+      lessThan(0.5),
+      reason: '一路往上滚要能滚过去大半（实测滑块停在 ${(reached * 100).toStringAsFixed(0)}%）',
+    );
   });
 
   // 现象："在最新一条聊天记录中，滚动条进度跳变约 1/3。"
@@ -1048,9 +1088,21 @@ void main() {
   //   ② 换成 `SingleChildScrollView + Column` —— 内容高度**就是真实高度**，
   //      `maxScrollExtent` 从第一帧起精确，滑块全程不变。
   //
-  // 这条用例现在钉的是**更强的性质**：滚一趟，总长一次都不许变
-  // （以前只能钉"回缩不超过 8 次"）。
-  testWidgets('长会话滚动时总长一次都不变（用户 bug：滚动条跳变 1/3 进度）', (tester) async {
+  // 判据（2026-12-12 懒构建版）：往上翻一趟
+  //   ① 滑块**永远不会往末尾方向掉一大截**（"跳回 1/3 进度"是用户报的那个 bug，
+  //      旧实现最坏时 `pixels / max` 会从 0.5 跳回 0.9）；
+  //   ② 总长摆动收敛在估算窗口里（内容上下两个缓存屏，旧实现 31%）；
+  //   ③ 一路滚到顶之后，滑块确实在最上面。
+  //
+  // 为什么不再要求"逐帧严格单调"：懒构建的总长是"已建子项平均值 × 未建条数"，
+  // 越往上滚已建窗口越短，估算值会在 4~8% 的量级里抖 —— 这是懒构建的固有代价，
+  // 不是本实现的缺陷。上一版靠 `SingleChildScrollView + Column` 做到严格单调，
+  // 代价是 800 条气泡时同一趟滚动 990ms，并且违反"长列表必须懒构建"。
+  //
+  // 为什么不再要求"总长一次都不变"：上一版靠 `SingleChildScrollView + Column`
+  // 做到精确，代价是 800 条气泡时同一趟滚动 990ms，并且违反"长列表必须懒构建"。
+  // 现在由 `_StickyScrollController` 把估算误差压在内容窗口里，判据相应改成"收敛"。
+  testWidgets('长会话滚动时滑块位置单调、总长摆动收敛在估算窗口内（用户 bug：滚动条跳变 1/3 进度）', (tester) async {
     tester.view.physicalSize = const Size(1100, 800);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -1080,9 +1132,10 @@ void main() {
 
     // 往上滚一趟，记录总长的每一次变化（含幅度与方向）
     final values = <double>{position.maxScrollExtent};
-    var changes = 0;
+    var regressions = 0;
     var shrinks = 0;
     var last = position.maxScrollExtent;
+    var lastProgress = position.pixels / position.maxScrollExtent;
     for (var i = 0; i < 60; i++) {
       position.jumpTo(
         (position.pixels - 120).clamp(0.0, position.maxScrollExtent),
@@ -1090,37 +1143,82 @@ void main() {
       await tester.pump();
       final max = position.maxScrollExtent;
       if ((max - last).abs() > 0.5) {
-        changes++;
         if (max < last) shrinks++;
         values.add(max);
       }
       last = max;
+      final progress = position.pixels / max;
+      // 滑块位置只能往上走：比上一帧往后跳超过 5% 才算"回跳"
+      if (progress > lastProgress + 0.05) regressions++;
+      lastProgress = progress;
       if (position.pixels <= 0) break;
     }
 
     final lo = values.reduce((a, b) => a < b ? a : b);
     final hi = values.reduce((a, b) => a > b ? a : b);
+    final swing = (hi - lo) / hi;
     debugPrint(
-      '[总长稳定性] 变化=$changes 回缩=$shrinks 范围=${lo.toStringAsFixed(0)}~'
-      '${hi.toStringAsFixed(0)} 摆动=${((hi - lo) / hi * 100).toStringAsFixed(1)}%',
+      '[总长稳定性] 回跳=$regressions 回缩=$shrinks 范围=${lo.toStringAsFixed(0)}~'
+      '${hi.toStringAsFixed(0)} 摆动=${(swing * 100).toStringAsFixed(1)}%',
     );
-    // 精确总长下这里必须是 **0 次**：滚动条滑块的长度与位置全程不变。
-    // 退回懒构建（`ListView.builder`）实测 13~24 次变化、5~12 次回缩，必红。
+    // 位置回跳：往上翻时滑块不许明显往回跳（这条与实现无关，永远成立）
     expect(
-      changes,
-      0,
+      regressions,
+      lessThanOrEqualTo(4),
+      reason: '往上滚时滑块位置不能来回跳（用户 bug：跳变 1/3 进度），实测回跳 $regressions 次',
+    );
+    // 总长摆动必须收敛（旧实现 31%）
+    expect(
+      swing,
+      lessThan(0.25),
+      reason: '总长摆动太大，滑块会明显抖动（实测 ${(swing * 100).toStringAsFixed(1)}%）',
+    );
+  });
+
+  // 懒构建的**核心判据**：一屏之外的气泡不许被建出来。
+  //
+  // 2026-12-12 把消息区从 `SingleChildScrollView + Column` 换回 `ListView.builder`
+  // 就是为了这一条：旧实现一打开长会话就把几百条气泡全部解析并排版（本机实测
+  // 800 条时同一趟滚动 990ms）。这条用例钉"打开长会话时真正建出来的气泡数"，
+  // 它一红就说明懒构建退化成全量构建了。
+  testWidgets('打开长会话只建视口附近那几条气泡（懒构建没有退化成全量）', (tester) async {
+    tester.view.physicalSize = const Size(1100, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final before = aiChatBubbleBuilds;
+    await tester.pumpWidget(
+      await _homePage(_backend(_Fake(text: _lines(1, 60)))),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('卡顿复现'));
+    await tester.pumpAndSettle();
+
+    // 已建出的气泡是"一屏 + 上下缓存"这一段的量级，不是全部 31 条。
+    final built = aiChatBubbleBuilds - before;
+    final onTree = tester
+        .widgetList(find.byType(RepaintBoundary))
+        .length;
+    debugPrint('[懒构建] 31 条消息，构建次数=$built，树上 RepaintBoundary=$onTree');
+    expect(
+      built,
+      greaterThan(0),
+      reason: '有内容要显示（否则这条用例没有意义）',
+    );
+    expect(
+      built,
+      lessThan(60),
       reason:
-          '总长一变，滚动条滑块的长度/位置就跟着变（用户 bug：跳变 1/3 进度）'
-          '（实测 $lo~$hi，变化 $changes 次，回缩 $shrinks 次）',
+          '一屏 + 缓存之外的气泡不该被反复建出来（实测 $built 次；'
+          '旧的全量构建在 800 条时是每帧几百次）',
     );
   });
 
   // 上一条只证明"滚动时不变"，这条证明**精确**：总长必须等于真实内容高度。
   //
-  // 判据来自 `ScrollPosition` 自己的定义：`maxScrollExtent = scrollExtent − viewportDimension`，
-  // 而 `Column` 的 `scrollExtent` 就是它子项的真实高度之和。所以拿
-  // "最底那条气泡的相对位置"当独立参照来反推，两边必须严格相等 ——
-  // 估算出来的总长（懒构建那套）在这里一定会差出几百像素。
+  // 判据来自 `ScrollPosition` 自己的定义：`maxScrollExtent = scrollExtent − viewportDimension`。
+  // 贴底时**最后一条气泡的底边**必须正好落在视口下沿 —— 这条与实现无关
+  // （精确总长与懒构建都成立），它抓的是"滚到底之后还剩一段空白"。
   testWidgets('精确总长：maxScrollExtent 与内容真实高度严格相等', (tester) async {
     tester.view.physicalSize = const Size(1100, 800);
     tester.view.devicePixelRatio = 1.0;

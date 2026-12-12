@@ -41,7 +41,9 @@ class AiPendingBanner extends StatelessWidget {
 
     return Material(
       key: const Key('ai-pending-banner'),
-      color: theme.colorScheme.errorContainer.withValues(alpha: 0.55),
+      // 待审批是"要出错"的语义，走 error 容器色：**实色，不叠透明度**
+      // （`ui-conventions.md` §10：叠出来的值在浅色里几乎看不出边界）。
+      color: theme.colorScheme.errorContainer,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
         child: Row(

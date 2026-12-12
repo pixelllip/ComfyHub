@@ -1458,9 +1458,9 @@ class GalleryPageState extends State<GalleryPage> {
                   horizontal: 12,
                   vertical: 6,
                 ),
-                decoration: BoxDecoration(
-                  border: Border(top: BorderSide(color: theme.dividerColor)),
-                ),
+                // 集合内的多选操作带：与页签、筛选条同一档（`band`），
+                // 靠底色与上面的网格分界，**不画分隔线**（`ui-conventions.md` §10）。
+                color: AppSurfaces.band(theme.colorScheme),
                 child: Row(
                   children: [
                     Text('已选 $picked 张', style: theme.textTheme.labelLarge),
@@ -2216,11 +2216,8 @@ class _SelectionBar extends StatelessWidget {
         // 以前写死 `High`，与 `PageBar`（Low）不是同一档，同一页里两条带子两种灰。
         color: AppSurfaces.band(theme.colorScheme),
       ),
-      // 顶边线画在前景：`BoxDecoration.border` 会被 `Container` 当成布局内边距，
-      // 整条栏会高 1px，网格底边跟着挪，与翻页条不等高。
-      foregroundDecoration: BoxDecoration(
-        border: Border(top: BorderSide(color: theme.dividerColor)),
-      ),
+      // 底边**不画线**：层次由 `band` 底色表达（`ui-conventions.md` §10），
+      // 网格与操作带之间靠色差分开即可。
       child: SizedBox(
         height: kPageBarHeight,
         child: LayoutBuilder(

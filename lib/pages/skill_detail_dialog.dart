@@ -3,14 +3,23 @@
 // 从 `ai_home_page.dart` 拆出来的（那个文件已经八千多行）。这里只有两样东西：
 //   · [SkillDetailDialog] —— 外框：标题栏固定、底部操作栏固定、中间整块都是正文；
 //   · [SkillBodyView]     —— 正文：按节拆开，结构性说明那几节行内收着。
-// 元信息的排版口径见 [SkillDetailDialog] 的类注释。
+//
+// 2026-12-12 按 MD3 规范重写（`ui-conventions.md` §10）：
+//   · 键值表原来用 `surfaceContainerHighest.withValues(alpha: 0.35)` 叠出一块底、
+//     再配一条半透明描边 —— 叠出来的值在浅色白底上只差两三个 tone，边界直接消失。
+//     现在走 `AppSurfaces.fill` 的**实色**凹槽，不加 alpha、不画线；
+//   · 三段之间的 `Divider` 去掉：分界由"顶栏 / 正文 / 底栏"三块各自的角色底色表达；
+//   · 正文按节**懒构建**（`SliverList`）。此前是一整列 `Column`：一份技能 4–9 万字、
+//     几十节，打开的那一瞬间全部解析并排版。
 
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import '../core/theme.dart';
 import '../models/ai_models.dart';
+import '../widgets/m3.dart';
 import '../widgets/markdown_view.dart';
 
 /// `load_skill` 回给模型的正文**去掉外层包裹**：`<skill_content …>` / `</skill_content>`。
@@ -149,27 +158,27 @@ class SkillSection {
 
 /// 技能详情的**阅读器弹窗**。
 ///
-/// 用户 2026-12-05 的两条口径，这一版都按它们来（别退回旧样子）：
+/// 用户 2026-12-05 的两条口径仍然有效（别退回旧样子）：
 ///
 /// 1. 「弹窗尽可能占满可用屏幕，标题栏固定，正文独立滚动，底部操作栏固定」；
-/// 2. 「不如改成这样显示」—— 元信息用**一张紧凑的键值表**摊开（名称 / 用途 /
-///    什么时候用 / 版本），正文紧跟着占满剩下的全部高度。
-///
-/// 旧的毛病是元信息按"文章"排版：一排小标题 + 一段段正文 + 一个个文件各占一行，
-/// 一段几百字的说明就把屏幕吃掉了大半，真正要读的规则只剩底下一小条，还得在那一条里
-/// 滑动。现在元信息只占一张表的高度（长值最多两行，可点开看全文），正文是唯一的大块。
+/// 2. 元信息用**一张紧凑的键值表**摊开（名称 / 用途 / 什么时候用 / 版本），
+///    正文紧跟着占满剩下的全部高度。
 ///
 /// # 三段结构
 ///
 /// ```text
 /// 屏幕可用区 → 弹窗边界（SizedBox）→ Column
-///                                    ├─ 键值表（固定，紧凑）
-///                                    ├─ Expanded → 正文自己滚
-///                                    └─ 底部操作栏（固定）
+///                                    ├─ 顶栏（标题 + 关闭，固定）
+///                                    ├─ 键值表（fill 底、固定、最多四成高）
+///                                    ├─ Expanded → 正文懒构建、自己滚
+///                                    └─ 底部操作栏（band 底、固定）
 /// ```
 ///
-/// 内容长短不参与尺寸计算：`Expanded` 拿到的高度就是「弹窗高 − 表 − 底部栏」，
+/// 内容长短不参与尺寸计算：`Expanded` 拿到的高度就是「弹窗高 − 顶栏 − 表 − 底栏」，
 /// 正文多长只影响它自己的滚动范围。这里没有任何测量，也没有第二根滚动条。
+///
+/// 分界**一律靠底色**：顶栏与正文是页面底（content）、键值表是凹槽（fill）、
+/// 底部操作栏是工具条（band）。全篇没有一根 `Divider`。
 class SkillDetailDialog extends StatefulWidget {
   final AiSkillSnapshot skill;
 
@@ -217,11 +226,16 @@ class _SkillDetailDialogState extends State<SkillDetailDialog> {
   /// 已经扣过系统留白，而 `Dialog` 本身又会让出键盘那一条 —— 两处都扣就少了一块。
   static Size _sizeFor(MediaQueryData media, Size viewport) {
     final margin = SkillDetailDialog.horizontalMarginFor(viewport.width);
-    final width = viewport.width - margin * 2;
+    // `Dialog` 的 `insetPadding` 是 `DialogTheme` 下来的左右各 16、上下各 24：
+    // 这里要扣掉**我们自己**再叠的那层 `margin`，还要扣掉外边距，
+    // 否则整块外框会超出"屏幕宽 − 两侧留白"，被夹回来时正文跟着窄一截。
+    const dialogInsets = EdgeInsets.symmetric(horizontal: 16, vertical: 24);
+    final width = viewport.width - margin * 2 - dialogInsets.horizontal;
     final height =
         viewport.height -
         media.viewInsets.bottom -
-        SkillDetailDialog.verticalMargin * 2;
+        SkillDetailDialog.verticalMargin * 2 -
+        dialogInsets.vertical;
     return Size(
       math.max(0, math.min(SkillDetailDialog.maxWidth, width)),
       math.max(0, math.min(height, viewport.height * 0.96)),
@@ -231,97 +245,141 @@ class _SkillDetailDialogState extends State<SkillDetailDialog> {
   @override
   Widget build(BuildContext context) {
     final media = MediaQuery.of(context);
-    final margin = EdgeInsets.symmetric(
-      horizontal: SkillDetailDialog.horizontalMarginFor(media.size.width),
-      vertical: SkillDetailDialog.verticalMargin,
-    );
-    return Dialog(
-      // `Dialog` 默认自带 24 的上下留白，会把我们算好的高度再压掉一截；
-      // 这里把它清零，四周留白只由 `margin` 负责。
-      insetPadding: EdgeInsets.zero,
-      clipBehavior: Clip.antiAlias,
-      child: Padding(
-        padding: margin,
-        // 尺寸按**窗口**而不是按 `MediaQuery.size` 算：窗口被缩矮时屏幕尺寸仍然那么大，
-        // 写死的 `SizedBox` 会把整块内容挤出格子（下面那截被截掉）。
-        child: LayoutBuilder(
-          builder: (context, viewport) {
-            final size = _sizeFor(media, viewport.biggest);
-            return SizedBox(
-              width: size.width,
-              height: size.height,
-              child: _content(context),
-            );
-          },
-        ),
-      ),
+    return LayoutBuilder(
+      builder: (context, viewport) {
+        final margin = EdgeInsets.symmetric(
+          horizontal: SkillDetailDialog.horizontalMarginFor(
+            viewport.maxWidth,
+          ),
+          vertical: SkillDetailDialog.verticalMargin,
+        );
+        return Dialog(
+          // 四周留白只由 `margin` 负责（`Dialog` 自带的那层在这里归零，
+          // 尺寸也按"扣掉 `margin` 与这层留白之后的屏幕"现算）。
+          insetPadding: EdgeInsets.zero,
+          clipBehavior: Clip.antiAlias,
+          child: Padding(
+            // 尺寸按**窗口**而不是按 `MediaQuery.size` 算：窗口被缩矮时屏幕尺寸仍然那么大，
+            // 写死的 `SizedBox` 会把整块内容挤出格子（下面那截被截掉）。
+            padding: margin,
+            child: Builder(
+              builder: (_) {
+                final size = _sizeFor(media, viewport.biggest);
+                return SizedBox(
+                  width: size.width,
+                  height: size.height,
+                  child: _content(context),
+                );
+              },
+            ),
+          ),
+        );
+      },
     );
   }
 
   Widget _content(BuildContext context) {
     final theme = Theme.of(context);
-    final divider = Divider(
-      height: 1,
-      color: theme.colorScheme.outline.withValues(alpha: 0.15),
-    );
     return LayoutBuilder(
       builder: (context, constraints) {
-        // 键值表最多占四成高度：窗口被缩得很矮、又把长说明点开时，表自己滚，
+        // 键值表最多占四成半高度：窗口被缩得很矮、又把长说明点开时，表自己滚，
         // 而不是把正文挤成零高、整块 Column 溢出（溢出就是黄黑条 + 底部按钮看不见）。
         // 正常窗口里表远不到这个高度，这条约束不生效，也就不会出现两根滚动条。
         final maxHeader = constraints.maxHeight * 0.45;
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            // ① 标题 + 键值表：固定。
-            ConstrainedBox(
-              constraints: BoxConstraints(maxHeight: maxHeader),
-              child: SingleChildScrollView(child: _header(context)),
-            ),
-            divider,
+        return ColoredBox(
+          // 整个弹窗是"页"这一层：顶栏、正文共用同一个底，凹槽与工具条压在上面。
+          color: AppSurfaces.content(theme.colorScheme),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // ① 顶栏：标题 + 关闭。固定，不随正文滚。
+              _topBar(context),
 
-            // ② 正文：**唯一**的常规滚动区，占据剩下全部高度。
-            Expanded(
-              child: Scrollbar(
-                controller: _scroll,
-                thumbVisibility: true,
-                child: SelectionArea(
-                  // 整篇共用一个选择域：可以从一节一路拖到另一节。
-                  // 里面的 `MarkdownText` 因此都传 `selectable: false`，
-                  // 否则它自己的选择域会把拖选截在某一节里。
-                  child: SingleChildScrollView(
-                    key: SkillDetailDialog.bodyScrollKey,
-                    controller: _scroll,
-                    padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
-                    child: _bodyView(context),
+              // ② 键值表：固定（内有自己的滚动保险），底色是凹槽。
+              ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: maxHeader),
+                child: SingleChildScrollView(child: _header(context)),
+              ),
+
+              // ③ 正文：**唯一**的常规滚动区，占据剩下全部高度。
+              Expanded(
+                child: Scrollbar(
+                  controller: _scroll,
+                  thumbVisibility: true,
+                  child: SelectionArea(
+                    // 整篇共用一个选择域：可以从一节一路拖到另一节。
+                    // 里面的 `MarkdownText` 因此都传 `selectable: false`，
+                    // 否则它自己的选择域会把拖选截在某一节里。
+                    child: CustomScrollView(
+                      key: SkillDetailDialog.bodyScrollKey,
+                      controller: _scroll,
+                      slivers: [
+                        SliverPadding(
+                          padding: const EdgeInsets.fromLTRB(24, 12, 24, 24),
+                          sliver: _bodySlivers(context),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
-            ),
 
-            // ③ 底部操作栏：固定。整段原文一键复制（粘到别处不用先全选）。
-            divider,
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  TextButton.icon(
-                    onPressed: () => _copyBody(context),
-                    icon: const Icon(Icons.copy, size: 16),
-                    label: const Text('复制正文'),
-                  ),
-                  const SizedBox(width: 8),
-                  TextButton(
-                    onPressed: () => Navigator.of(context).pop(),
-                    child: const Text('关闭'),
-                  ),
-                ],
-              ),
-            ),
-          ],
+              // ④ 底部操作栏：固定。整段原文一键复制（粘到别处不用先全选）。
+              _bottomBar(context),
+            ],
+          ),
         );
       },
+    );
+  }
+
+  Widget _topBar(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 8, 8, 0),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              '技能 · ${widget.skill.name}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.titleLarge,
+            ),
+          ),
+          M3IconAction(
+            icon: Icons.close,
+            tooltip: M3DialogFrame.closeLabel,
+            onPressed: () => Navigator.of(context).pop(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _bottomBar(BuildContext context) {
+    final theme = Theme.of(context);
+    // 底栏走 `band`（工具条）角色：与正文、凹槽都不同档，边界不靠画线。
+    return Material(
+      color: AppSurfaces.band(theme.colorScheme),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 6, 12, 6),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            TextButton.icon(
+              onPressed: () => _copyBody(context),
+              icon: const Icon(Icons.copy, size: 18),
+              label: const Text('复制正文'),
+            ),
+            const SizedBox(width: 8),
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text(M3DialogFrame.closeLabel),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -329,13 +387,15 @@ class _SkillDetailDialogState extends State<SkillDetailDialog> {
   ///
   /// 判据只看一个数：手里这份正文比快照报的（[AiSkillSnapshot.chars]）短。
   /// 短了就是没取全 —— 不静默，也不把"前 400 字"当成整份规则摆在用户面前。
-  Widget _bodyView(BuildContext context) {
+  Widget _bodySlivers(BuildContext context) {
     final theme = Theme.of(context);
     final body = widget.body.trim();
     if (body.isEmpty) {
-      return Padding(
-        padding: const EdgeInsets.only(top: 8),
-        child: Text('（这份技能这次没有带回正文）', style: theme.textTheme.bodySmall),
+      return SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Text('（这份技能这次没有带回正文）', style: theme.textTheme.bodySmall),
+        ),
       );
     }
     final total = widget.skill.chars;
@@ -343,43 +403,38 @@ class _SkillDetailDialogState extends State<SkillDetailDialog> {
     // 而这里手里那份可能已经把首尾空白 trim 掉了（`skillBodyOf` / 下面这行都 trim）。
     // 真截断（流式那 400 字摘要）差的是几千上万字，不会被这条容差放过。
     const whitespaceSlack = 16;
-    if (total <= 0 || body.length + whitespaceSlack >= total) {
-      return SkillBodyView(text: body);
-    }
-    final scheme = theme.colorScheme;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Container(
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-          decoration: BoxDecoration(
-            color: scheme.tertiaryContainer.withValues(alpha: 0.35),
-            borderRadius: BorderRadius.circular(8),
-          ),
-          child: Text(
-            '这次只拿到正文的前 ${body.length} 字（全文 $total 字）。'
-            '这是一份摘要，不是整段规则；等这一轮结束后重新点开这张卡就能读到全文。',
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: scheme.onTertiaryContainer,
+    final whole = total <= 0 || body.length + whitespaceSlack >= total;
+    return SliverMainAxisGroup(
+      slivers: [
+        if (!whole)
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: M3Note(
+                kind: M3NoteKind.warning,
+                clampLines: false,
+                text:
+                    '这次只拿到正文的前 ${body.length} 字（全文 $total 字）。'
+                    '这是一份摘要，不是整段规则；等这一轮结束后重新点开这张卡就能读到全文。',
+              ),
             ),
           ),
-        ),
-        const SizedBox(height: 8),
-        SkillBodyView(text: body),
+        ...const SkillBodyView().slivers(body),
       ],
     );
   }
 
-  /// 标题栏 + 元信息的键值表。
+  /// 标题 + 元信息的键值表。
   ///
-  /// 表的排版照用户给的样张：左边一列窄标签，右边一列值；整体一块浅底、圆角描边。
-  /// 值太长时最多两行（点一下展开全文），于是**整块高度有上限**，正文拿到剩下的全部。
+  /// 左边一列窄标签，右边一列值；整体一块**实色凹槽**（`fill`），不加 alpha、
+  /// 不画半透明描边。值太长时最多两行（点一下展开全文），于是**整块高度有上限**，
+  /// 正文拿到剩下的全部。
   Widget _header(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final skill = widget.skill;
     final detailStyle = theme.textTheme.bodySmall?.copyWith(
-      color: scheme.outline,
+      color: scheme.onSurfaceVariant,
     );
 
     final version = [
@@ -394,86 +449,60 @@ class _SkillDetailDialogState extends State<SkillDetailDialog> {
     final files = skill.files.map((f) => f.path).join('、');
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 12, 12, 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  '技能 · ${skill.name}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.titleLarge,
-                ),
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
+      child: Container(
+        decoration: BoxDecoration(
+          color: AppSurfaces.fill(scheme),
+          borderRadius: AppShapes.of(context).mediumRadius,
+        ),
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (skill.description.isNotEmpty)
+              _MetaRow(
+                label: '用途',
+                value: skill.description,
+                expanded: _expandedRows.contains('description'),
+                onToggle: () => _toggleRow('description'),
+                labelStyle: detailStyle,
+                valueStyle: theme.textTheme.bodyMedium,
               ),
-              IconButton(
-                tooltip: '关闭',
-                onPressed: () => Navigator.of(context).pop(),
-                icon: const Icon(Icons.close),
+            if (skill.whenToUse != null)
+              _MetaRow(
+                label: '什么时候用',
+                value: skill.whenToUse!,
+                expanded: _expandedRows.contains('whenToUse'),
+                onToggle: () => _toggleRow('whenToUse'),
+                labelStyle: detailStyle,
+                valueStyle: theme.textTheme.bodyMedium,
               ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          Container(
-            decoration: BoxDecoration(
-              color: scheme.surfaceContainerHighest.withValues(alpha: 0.35),
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(
-                color: scheme.outlineVariant.withValues(alpha: 0.6),
-              ),
+            _MetaRow(
+              label: '版本',
+              value: version.isEmpty ? '（没写版本）' : version,
+              labelStyle: detailStyle,
+              valueStyle: theme.textTheme.bodySmall,
             ),
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (skill.description.isNotEmpty)
-                  _MetaRow(
-                    label: '用途',
-                    value: skill.description,
-                    expanded: _expandedRows.contains('description'),
-                    onToggle: () => _toggleRow('description'),
-                    labelStyle: detailStyle,
-                    valueStyle: theme.textTheme.bodyMedium,
-                  ),
-                if (skill.whenToUse != null)
-                  _MetaRow(
-                    label: '什么时候用',
-                    value: skill.whenToUse!,
-                    expanded: _expandedRows.contains('whenToUse'),
-                    onToggle: () => _toggleRow('whenToUse'),
-                    labelStyle: detailStyle,
-                    valueStyle: theme.textTheme.bodyMedium,
-                  ),
-                _MetaRow(
-                  label: '版本',
-                  value: version.isEmpty ? '（没写版本）' : version,
-                  labelStyle: detailStyle,
-                  valueStyle: theme.textTheme.bodySmall,
-                ),
-                _MetaRow(
-                  label: '规模',
-                  value: scale,
-                  labelStyle: detailStyle,
-                  valueStyle: theme.textTheme.bodySmall,
-                ),
-                if (files.isNotEmpty)
-                  _MetaRow(
-                    label: '附带文件',
-                    value: files,
-                    expanded: _expandedRows.contains('files'),
-                    onToggle: () => _toggleRow('files'),
-                    labelStyle: detailStyle,
-                    valueStyle: theme.textTheme.bodySmall,
-                    // 文件清单默认只占一行（长的话省略号 + 可点开），
-                    // 不为了七个 `.md` 把正文挤下去。
-                    collapsedLines: 1,
-                  ),
-              ],
+            _MetaRow(
+              label: '规模',
+              value: scale,
+              labelStyle: detailStyle,
+              valueStyle: theme.textTheme.bodySmall,
             ),
-          ),
-        ],
+            if (files.isNotEmpty)
+              _MetaRow(
+                label: '附带文件',
+                value: files,
+                expanded: _expandedRows.contains('files'),
+                onToggle: () => _toggleRow('files'),
+                labelStyle: detailStyle,
+                valueStyle: theme.textTheme.bodySmall,
+                // 文件清单默认只占一行（长的话省略号 + 可点开），
+                // 不为了七个 `.md` 把正文挤下去。
+                collapsedLines: 1,
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -549,7 +578,7 @@ class _MetaRow extends StatelessWidget {
               waitDuration: const Duration(milliseconds: 500),
               child: InkWell(
                 onTap: onToggle,
-                borderRadius: BorderRadius.circular(4),
+                borderRadius: AppShapes.of(context).extraSmallRadius,
                 child: row,
               ),
             ),
@@ -561,66 +590,113 @@ class _MetaRow extends StatelessWidget {
 ///
 /// 为什么不直接把整段丢给 [MarkdownText]：一份技能 4–9 万字，整段解析 + 整列渲染
 /// 既慢又读不完。这里按节拆开，结构性那几节默认收起 —— 打开就看到规则本身，
-/// 想知道"这份还该配合谁"再点开。**收起不是删掉**：满份正文仍在，标题行也都在。
+/// 想知道"这份还配合谁"再点开。**收起不是删掉**：满份正文仍在，标题行也都在。
+///
+/// 2026-12-12 起两处变化：
+///   · 正文由 `Column` 改成 **sliver 懒构建**（[slivers]）：打开一份 40 节的技能时
+///     只建视口里那几节；
+///   · [build] 仍然保留（供不在滚动区的场景，例如设置页里的短正文预览）。
 class SkillBodyView extends StatefulWidget {
   final String text;
 
-  const SkillBodyView({super.key, required this.text});
+  const SkillBodyView({super.key, this.text = ''});
+
+  /// 把正文拆成可放进 `CustomScrollView` 的 sliver。
+  ///
+  /// 每一节单独一个 `SliverToBoxAdapter`：展开 / 收起只重建那一节，
+  /// 滚动时只建视口附近那几节。
+  List<Widget> slivers(String markdown) {
+    final sections = SkillSection.split(markdown);
+    if (sections.isEmpty) {
+      return [
+        SliverToBoxAdapter(
+          child: _EmptyBody(),
+        ),
+      ];
+    }
+    return [
+      for (var i = 0; i < sections.length; i++)
+        SliverToBoxAdapter(
+          child: SkillSectionView(
+            key: ValueKey('skill-section-$i'),
+            section: sections[i],
+            last: i == sections.length - 1,
+          ),
+        ),
+    ];
+  }
 
   @override
   State<SkillBodyView> createState() => _SkillBodyViewState();
 }
 
+class _EmptyBody extends StatelessWidget {
+  @override
+  Widget build(BuildContext context) =>
+      Text('（这份正文是空的）', style: Theme.of(context).textTheme.bodySmall);
+}
+
 class _SkillBodyViewState extends State<SkillBodyView> {
-  /// 用户手动改过的节（下标 → 展开与否）。没改过的按 `structural` 的默认值走。
-  final Map<int, bool> _toggled = {};
+  @override
+  Widget build(BuildContext context) {
+    final sections = SkillSection.split(widget.text);
+    if (sections.isEmpty) return _EmptyBody();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (var i = 0; i < sections.length; i++)
+          SkillSectionView(
+            key: ValueKey('skill-section-$i'),
+            section: sections[i],
+            last: i == sections.length - 1,
+          ),
+      ],
+    );
+  }
+}
+
+/// **一节**：标题行（可点开 / 收起）+ 正文。
+///
+/// 独立成 `StatefulWidget` 是为了让收起状态跟着这一节走：以前整份正文共用一个
+/// `Map<int, bool>`，懒构建下某一节被回收再建出来时状态就丢了。
+class SkillSectionView extends StatefulWidget {
+  final SkillSection section;
+
+  /// 是不是最后一节（最后一节后面不加段间距）。
+  final bool last;
+
+  const SkillSectionView({
+    super.key,
+    required this.section,
+    this.last = false,
+  });
 
   @override
-  void didUpdateWidget(SkillBodyView oldWidget) {
+  State<SkillSectionView> createState() => _SkillSectionViewState();
+}
+
+class _SkillSectionViewState extends State<SkillSectionView> {
+  /// 用户手动改过没有。null = 按 [SkillSection.structural] 的默认值走。
+  bool? _toggled;
+
+  @override
+  void didUpdateWidget(SkillSectionView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // 换了另一份正文（连开两次不同技能）：上一份的折叠状态不该带过来
-    if (oldWidget.text != widget.text) _toggled.clear();
+    // 换了另一份正文 / 另一节：手动状态不该带过来
+    if (oldWidget.section != widget.section) _toggled = null;
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final sections = SkillSection.split(widget.text);
-    if (sections.isEmpty) {
-      return Text('（这份正文是空的）', style: theme.textTheme.bodySmall);
-    }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        for (var i = 0; i < sections.length; i++)
-          _section(context, i, sections[i], sections),
-      ],
-    );
-  }
-
-  /// 一次渲染**一整节**（标题 + 正文 + 分隔线）。
-  ///
-  /// [sections] 只用长度：最后一节后面不画分隔线。
-  Widget _section(
-    BuildContext context,
-    int index,
-    SkillSection section,
-    List<SkillSection> sections,
-  ) {
-    final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final expanded = _toggled[index] ?? !section.structural;
-    // 阶梯字号：一级最大，三级以下统一按正文排，别让标题比规则还抢眼
-    final headingStyle = switch (section.level) {
-      1 => theme.textTheme.titleMedium,
-      2 => theme.textTheme.titleSmall,
-      _ => theme.textTheme.labelLarge,
-    }?.copyWith(fontWeight: FontWeight.w600);
+    final section = widget.section;
+    final expanded = _toggled ?? !section.structural;
 
-    if (section.preamble && !section.structural) {
+    if (section.preamble) {
       // 开头没有标题的那一段：不折、不加壳，按正文排
       return Padding(
-        padding: const EdgeInsets.only(bottom: 10),
+        padding: EdgeInsets.only(bottom: widget.last ? 10 : 22),
         child: MarkdownText(
           section.body,
           style: theme.textTheme.bodyMedium,
@@ -630,6 +706,13 @@ class _SkillBodyViewState extends State<SkillBodyView> {
       );
     }
 
+    // 阶梯字号：一级最大，三级以下统一按正文排，别让标题比规则还抢眼
+    final headingStyle = switch (section.level) {
+      1 => theme.textTheme.titleMedium,
+      2 => theme.textTheme.titleSmall,
+      _ => theme.textTheme.labelLarge,
+    }?.copyWith(fontWeight: FontWeight.w600);
+
     final header = Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
       child: Row(
@@ -637,8 +720,8 @@ class _SkillBodyViewState extends State<SkillBodyView> {
         children: [
           Icon(
             expanded ? Icons.expand_more : Icons.chevron_right,
-            size: 18,
-            color: scheme.outline,
+            size: 20,
+            color: scheme.onSurfaceVariant,
           ),
           const SizedBox(width: 2),
           Expanded(
@@ -653,7 +736,7 @@ class _SkillBodyViewState extends State<SkillBodyView> {
               child: Text(
                 '怎么用这份',
                 style: theme.textTheme.labelSmall?.copyWith(
-                  color: scheme.outline,
+                  color: scheme.onSurfaceVariant,
                 ),
               ),
             ),
@@ -661,43 +744,42 @@ class _SkillBodyViewState extends State<SkillBodyView> {
       ),
     );
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Material(
-          type: MaterialType.transparency,
-          child: InkWell(
-            onTap: () => setState(() => _toggled[index] = !expanded),
-            borderRadius: BorderRadius.circular(6),
-            child: header,
-          ),
-        ),
-        if (expanded)
-          Padding(
-            // 标题行有展开箭头，正文缩进对齐文字（不是对齐箭头）
-            padding: const EdgeInsets.only(left: 20, bottom: 10),
-            child: MarkdownText(
-              section.body,
-              style: theme.textTheme.bodyMedium,
-              selectable: false,
+    return Padding(
+      // 非最后一节留一段间距：靠留白分节，不画分隔线（§10）。
+      padding: EdgeInsets.only(bottom: widget.last ? 0 : 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Material(
+            type: MaterialType.transparency,
+            child: InkWell(
+              onTap: () => setState(() => _toggled = !expanded),
+              borderRadius: AppShapes.of(context).smallRadius,
+              child: header,
             ),
-          )
-        else
-          Padding(
-            padding: const EdgeInsets.only(left: 20, bottom: 8),
-            child: Text(
-              '已收起（点标题展开）',
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: scheme.outline,
+          ),
+          if (expanded)
+            Padding(
+              // 标题行有展开箭头，正文缩进对齐文字（不是对齐箭头）
+              padding: const EdgeInsets.only(left: 22, bottom: 10),
+              child: MarkdownText(
+                section.body,
+                style: theme.textTheme.bodyMedium,
+                selectable: false,
+              ),
+            )
+          else
+            Padding(
+              padding: const EdgeInsets.only(left: 22, bottom: 8),
+              child: Text(
+                '已收起（点标题展开）',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
               ),
             ),
-          ),
-        if (section.level <= 2 && index < sections.length - 1)
-          Divider(
-            height: 1,
-            color: theme.colorScheme.outline.withValues(alpha: 0.15),
-          ),
-      ],
+        ],
+      ),
     );
   }
 }

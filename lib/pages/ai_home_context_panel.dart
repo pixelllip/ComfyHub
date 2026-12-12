@@ -155,16 +155,10 @@ class _ContextPanelState extends State<_ContextPanel> {
               _PanelCard(
                 key: const Key('ai-panel-card-comfy'),
                 title: 'ComfyUI',
-                trailing: IconButton(
+                trailing: M3IconAction(
+                  icon: Icons.refresh,
                   tooltip: '刷新 ComfyUI 状态',
-                  visualDensity: VisualDensity.compact,
-                  constraints: const BoxConstraints(
-                    minWidth: 28,
-                    minHeight: 28,
-                  ),
-                  padding: EdgeInsets.zero,
                   onPressed: _loading ? null : _refresh,
-                  icon: const Icon(Icons.refresh, size: 16),
                 ),
                 children: [
                   if (_loading)
@@ -325,14 +319,11 @@ class _ResourceCard extends StatelessWidget {
             ),
           ),
         const Spacer(),
-        IconButton(
+        M3IconAction(
           key: buttonKey,
+          icon: Icons.open_in_new,
           tooltip: tooltip,
-          visualDensity: VisualDensity.compact,
-          constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-          padding: EdgeInsets.zero,
           onPressed: onOpen,
-          icon: const Icon(Icons.open_in_new, size: 16),
         ),
       ],
     );
@@ -537,13 +528,10 @@ class _SessionStatePanelState extends State<_SessionStatePanel> {
                 child: CircularProgressIndicator(strokeWidth: 2),
               )
             else
-              IconButton(
+              M3IconAction(
+                icon: Icons.refresh,
                 tooltip: '刷新会话状态',
-                visualDensity: VisualDensity.compact,
-                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                padding: EdgeInsets.zero,
                 onPressed: () => store.loadSessionState(),
-                icon: const Icon(Icons.refresh, size: 16),
               ),
           ],
         ),

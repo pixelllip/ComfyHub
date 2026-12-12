@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../core/ai_api_client.dart';
 import '../core/credential_store.dart';
 import '../core/inbound_auth_api.dart';
+import '../core/layout_constants.dart';
 import '../core/provider_store.dart';
 import '../core/provider_sync.dart';
 import '../core/settings_store.dart';
@@ -339,7 +340,7 @@ class _AiProviderSettingsPageState extends State<AiProviderSettingsPage> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final wide = MediaQuery.sizeOf(context).width >= 900;
+    final wide = MediaQuery.sizeOf(context).width >= kWideLayoutMinWidth;
     // 手机上**不做上下分屏**（上下分屏在手机上体验不佳，部分内容应作为子界面）
     if (!wide) return _buildNarrow(theme);
 
@@ -411,8 +412,12 @@ class _AiProviderSettingsPageState extends State<AiProviderSettingsPage> {
           Expanded(
             child: Row(
               children: [
-                SizedBox(width: 280, child: list),
-                const VerticalDivider(width: 1),
+                // 列表是"与正文并排的二级面板"：走 `sidebar` 角色，
+                // 与右侧正文靠**底色差**分界，不画分隔线（`ui-conventions.md` §10）。
+                Material(
+                  color: AppSurfaces.sidebar(theme.colorScheme),
+                  child: SizedBox(width: 280, child: list),
+                ),
                 Expanded(child: detail),
               ],
             ),
@@ -621,7 +626,7 @@ class _AiProviderSettingsPageState extends State<AiProviderSettingsPage> {
       await _reload();
       await _select(created);
       // 手机上创建后直接进入详情（否则需要在列表中再次查找新建条目）
-      if (mounted && MediaQuery.sizeOf(context).width < 900) {
+      if (mounted && MediaQuery.sizeOf(context).width < kWideLayoutMinWidth) {
         setState(() => _pane = _NarrowPane.detail);
       }
       _notify(

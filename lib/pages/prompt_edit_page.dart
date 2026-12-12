@@ -7,8 +7,10 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../core/file_drop.dart';
+import '../core/layout_constants.dart';
 import '../models/models.dart';
 import '../state/library_store.dart';
+import '../widgets/settings_switch_row.dart';
 import '../widgets/tag_editor.dart';
 import '../widgets/workflow_viewer.dart';
 
@@ -345,20 +347,19 @@ class _PromptEditPageState extends State<PromptEditPage> {
             // 因此需要表达"只发正面"。这是**预设自身的属性**（写提示词时的意图）——
             // "目标工作流是否接受负面"属于另一件事，提交路径另有兜底检查。
             //
-            // 需说明后果（"提交到 ComfyUI 时会去掉"），不只显示开关名称：
-            // 开启开关时需明确负面提示词**不会**被发送。
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              dense: true,
-              value: _negativeMode == 'positive_only',
-              onChanged: (v) =>
-                  setState(() => _negativeMode = v ? 'positive_only' : 'keep'),
-              title: const Text('只发正面提示词'),
-              subtitle: Text(
-                '目标模型不认负面提示词时打开。发给 Comfy 执行时会去掉下面的负向提示词，'
-                '内容本身不受影响。',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.outline,
+            // 2026-12-12：换成 `SettingsSwitchRow`（自带内边距与 Material 底色）：
+            // `SwitchListTile(contentPadding: EdgeInsets.zero)` 贴边既难看、水波纹也出格
+            // （`ui-conventions.md` §3）。
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: SettingsSwitchRow(
+                title: '只发正面提示词',
+                subtitle:
+                    '目标模型不认负面提示词时打开。发给 Comfy 执行时会去掉下面的负向提示词，'
+                    '内容本身不受影响。',
+                value: _negativeMode == 'positive_only',
+                onChanged: (v) => setState(
+                  () => _negativeMode = v ? 'positive_only' : 'keep',
                 ),
               ),
             ),
@@ -376,44 +377,16 @@ class _PromptEditPageState extends State<PromptEditPage> {
               decoration: const InputDecoration(labelText: '模型 / Checkpoint'),
             ),
             const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: TextFormField(
-                    controller: _sampler,
-                    decoration: const InputDecoration(labelText: '采样器 Sampler'),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: TextFormField(
-                    controller: _scheduler,
-                    decoration: const InputDecoration(
-                      labelText: '调度器 Scheduler',
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(child: _numField(_steps, '步数 Steps', integer: true)),
-                const SizedBox(width: 12),
-                Expanded(child: _numField(_cfg, 'CFG')),
-                const SizedBox(width: 12),
-                Expanded(child: _numField(_seed, 'Seed', integer: true)),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(child: _numField(_width, '宽', integer: true)),
-                const SizedBox(width: 12),
-                Expanded(child: _numField(_height, '高', integer: true)),
-                const SizedBox(width: 12),
-                Expanded(child: _numField(_batch, '批量', integer: true)),
-              ],
+            // 参数格按**本页可用宽度**排：窄窗口（360~899）两列、宽窗口三列。
+            // 以前是固定的三列 Row，320/360 宽下三个输入框各只剩 ~90px，
+            // 标签直接压到边框上（`ui-conventions.md` §2：窄了退回单列 / 两列）。
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final columns = constraints.maxWidth >= kWideLayoutMinWidth
+                    ? 3
+                    : (constraints.maxWidth >= 520 ? 2 : 1);
+                return _paramGrid(columns);
+              },
             ),
             const SizedBox(height: 20),
 
@@ -440,29 +413,19 @@ class _PromptEditPageState extends State<PromptEditPage> {
               ),
             ),
             const SizedBox(height: 12),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
+            SettingsSwitchRow(
+              title: '允许 AI 编辑',
+              subtitle: _locked
+                  ? '已锁定：AI 只能读取这条预设。需要它在对话里改这一条时再打开。'
+                  : '已解锁：AI 可以在对话里修改这条预设。',
               value: !_locked,
               onChanged: (v) => setState(() => _locked = !v),
-              title: const Text('允许 AI 编辑'),
-              subtitle: Text(
-                _locked
-                    ? '已锁定：AI 只能读取这条预设。需要它在对话里改这一条时再打开。'
-                    : '已解锁：AI 可以在对话里修改这条预设。',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.outline,
-                ),
-              ),
-              secondary: Icon(
-                _locked ? Icons.lock_outline : Icons.lock_open_outlined,
-              ),
             ),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
+            const SizedBox(height: 8),
+            SettingsSwitchRow(
+              title: '加入收藏',
               value: _favorite,
               onChanged: (v) => setState(() => _favorite = v),
-              title: const Text('加入收藏'),
-              secondary: const Icon(Icons.star_outline),
             ),
             const SizedBox(height: 12),
             FilledButton.icon(
@@ -612,6 +575,48 @@ class _PromptEditPageState extends State<PromptEditPage> {
       Expanded(child: Divider(color: theme.dividerColor)),
     ],
   );
+
+  /// 生成参数的格子：按 [columns] 列铺开，放不下就整格换行。
+  ///
+  /// 每一格都是 `Expanded` 的等宽单元（`Wrap` 里用固定宽度会让最后一行参差），
+  /// 所以这里用手工分行而不是 `Wrap`：列数由调用方按可用宽度算好。
+  Widget _paramGrid(int columns) {
+    final fields = <Widget>[
+      TextFormField(
+        controller: _sampler,
+        decoration: const InputDecoration(labelText: '采样器 Sampler'),
+      ),
+      TextFormField(
+        controller: _scheduler,
+        decoration: const InputDecoration(labelText: '调度器 Scheduler'),
+      ),
+      _numField(_steps, '步数 Steps', integer: true),
+      _numField(_cfg, 'CFG'),
+      _numField(_seed, 'Seed', integer: true),
+      _numField(_width, '宽', integer: true),
+      _numField(_height, '高', integer: true),
+      _numField(_batch, '批量', integer: true),
+    ];
+    final rows = <Widget>[];
+    for (var i = 0; i < fields.length; i += columns) {
+      final end = (i + columns).clamp(0, fields.length);
+      final row = fields.sublist(i, end);
+      if (rows.isNotEmpty) rows.add(const SizedBox(height: 12));
+      rows.add(
+        Row(
+          children: [
+            for (var j = 0; j < columns; j++) ...[
+              if (j > 0) const SizedBox(width: 12),
+              Expanded(
+                child: j < row.length ? row[j] : const SizedBox.shrink(),
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: rows);
+  }
 
   Widget _numField(
     TextEditingController controller,

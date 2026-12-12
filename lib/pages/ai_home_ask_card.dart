@@ -178,10 +178,11 @@ class _AskCardState extends State<_AskCard> {
     return Container(
       margin: const EdgeInsets.only(bottom: 6),
       padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: color.withValues(alpha: 0.55)),
-        color: theme.colorScheme.surface,
+      // 提问卡与工具卡同一档：`raised` 角色（卡片 / 浮层），**不画半透明描边**
+      // （`ui-conventions.md` §10）。"等你回答"由首行图标与标题颜色表达。
+      decoration: AppSurfaces.raisedBox(
+        theme,
+        borderRadius: AppShapes.of(context).smallRadius,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -738,10 +739,10 @@ class _AskFollowUpCardState extends State<_AskFollowUpCard> {
     final color = theme.colorScheme.primary;
     return Container(
       margin: const EdgeInsets.only(bottom: 6),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: color.withValues(alpha: 0.55)),
-        color: theme.colorScheme.surface,
+      // 已回答的记录卡与工具卡、提问卡同一档：`raised` 角色，不画描边。
+      decoration: AppSurfaces.raisedBox(
+        theme,
+        borderRadius: AppShapes.of(context).smallRadius,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

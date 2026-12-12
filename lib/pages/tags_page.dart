@@ -441,43 +441,60 @@ class TagsPageState extends State<TagsPage> {
                   decoration: const InputDecoration(labelText: '说明（可选）'),
                 ),
                 const SizedBox(height: 12),
-                Row(
-                  children: [
-                    const Text('颜色'),
-                    const SizedBox(width: 12),
-                    for (final c in const [
-                      '#7C5CFF',
-                      '#4CAF50',
-                      '#2196F3',
-                      '#E91E63',
-                      '#FF9800',
-                      '#00BCD4',
-                      '#F44336',
-                      '#795548',
-                    ])
-                      Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: GestureDetector(
-                          onTap: () => setState(() => colorHex = c),
-                          child: Container(
-                            width: 22,
-                            height: 22,
-                            decoration: BoxDecoration(
-                              color: parseHexColor(c),
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                // 选中圈不能用白色：它画在白弹窗上，
-                                // 浅色主题里正好和底色一样，等于没有选中提示。
-                                color: colorHex == c
-                                    ? Theme.of(context).colorScheme.onSurface
-                                    : Colors.transparent,
-                                width: 2,
+                // 颜色选择：每个色点都是 **48×48 的命中区**（图标只占 24）。
+                // 以前是 8 个 22px 的 `GestureDetector` 挤在 `Row` 里 ——
+                // 触屏点不中、360 宽还容易溢出（`ui-conventions.md` §3）。
+                SizedBox(
+                  width: double.infinity,
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final c in const [
+                        '#7C5CFF',
+                        '#4CAF50',
+                        '#2196F3',
+                        '#E91E63',
+                        '#FF9800',
+                        '#00BCD4',
+                        '#F44336',
+                        '#795548',
+                      ])
+                        Semantics(
+                          label: '颜色 $c',
+                          selected: colorHex == c,
+                          button: true,
+                          child: InkResponse(
+                            radius: 24,
+                            onTap: () => setState(() => colorHex = c),
+                            child: SizedBox(
+                              width: 48,
+                              height: 48,
+                              child: Center(
+                                child: Container(
+                                  width: 24,
+                                  height: 24,
+                                  decoration: BoxDecoration(
+                                    color: parseHexColor(c),
+                                    shape: BoxShape.circle,
+                                    border: Border.all(
+                                      // 选中圈不能用白色：它画在白弹窗上，
+                                      // 浅色主题里正好和底色一样，等于没有选中提示。
+                                      color: colorHex == c
+                                          ? Theme.of(context)
+                                                .colorScheme
+                                                .onSurface
+                                          : Colors.transparent,
+                                      width: 2,
+                                    ),
+                                  ),
+                                ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
               ],
             ),

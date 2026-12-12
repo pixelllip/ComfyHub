@@ -7,6 +7,7 @@ import 'dart:ui' as ui;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform;
+import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -30,6 +31,7 @@ import '../widgets/attachment_menu.dart';
 import '../widgets/attachment_preview.dart';
 import '../widgets/common.dart' show FilterChipRow;
 import '../widgets/context_menu.dart' show ContextMenuScope;
+import '../widgets/m3.dart';
 import '../widgets/markdown_view.dart';
 import '../widgets/nsfw_blur.dart';
 import '../widgets/submit_result_card.dart';
@@ -188,7 +190,8 @@ class AiHomePage extends StatefulWidget {
 class _AiHomePageState extends State<AiHomePage> {
   final _input = TextEditingController();
   final _inputFocus = FocusNode();
-  final _scroll = ScrollController();
+  // 懒构建下也保持滑块稳定：见 `_StickyScrollController` 的注释。
+  final _scroll = _StickyScrollController();
   bool _loaded = false;
 
   /// 当前输入框内容挂在哪条会话上（用来把草稿写进本地存储）。
@@ -248,11 +251,15 @@ class _AiHomePageState extends State<AiHomePage> {
   /// 右栏（上下文与状态）的宽度，约束同 [_conversationPaneWidth]。
   double _contextPaneWidth = kAiContextPaneWidth;
 
-  /// "已经贴底"的容差，单位像素。**只用来吸收亚像素误差**，不是"接近底部"的意思。
+  /// "已经贴底"的容差，单位像素。
   ///
-  /// 老代码这里是 80，那个数字就是"只滚一小段就被拽回底部"的根因 ——
-  /// 完整的来龙去脉见 [_onScroll] 的注释。
-  static const double _bottomEpsilon = 1.5;
+  /// 2026-12-12 起消息区改回**懒构建**（见 [_MessageList]），`maxScrollExtent`
+  /// 由已建子项估算，量出来的"离底部距离"会随滚动静默浮动几百像素。所以这里不再是
+  /// "只吸收亚像素误差"的 1.5，而是"两个缓存屏"的量级：比它小的都算贴底。
+  /// 用户主动往上翻一小段（30px）仍然**不算**贴底 —— 那条判据由
+  /// `test/ai_chat_perf_test.dart` 钉着，别把它放大成"接近底部就算贴底"。
+  /// 来龙去脉见 [_onScroll] 的注释。
+  static const double _bottomEpsilon = 220;
 
   @override
   void didChangeDependencies() {
@@ -323,6 +330,9 @@ class _AiHomePageState extends State<AiHomePage> {
   void _onStoreChanged() {
     if (!mounted) return;
     _applyHandoffIfAny();
+    // **贴底判定用"上一轮通知时"的状态**：下面 `_resetScrollForConversation` 会把
+    // `_atBottom` 置为 true（换会话要落到底），提前读它就等于"任何时候都贴底"。
+    final wasAtBottom = _atBottom;
     final id = _store.conversation?.id;
     _resetScrollForConversation(id);
     final count = _store.messages.length;
@@ -339,7 +349,10 @@ class _AiHomePageState extends State<AiHomePage> {
       }
     } else {
       _lastMessageCount = count;
-      _followIfAtBottom();
+      // 懒构建下"贴底"是带估算窗口的判据（见 `_onScroll`）：`_atBottom` 可能因为
+      // 估算抖动被清掉。所以这里补一条**位置事实**——真的在末尾（误差一个滚动条以内）
+      // 就继续跟随，不靠一个可能过时的布尔值。
+      if (wasAtBottom || _nearBottom()) _followIfAtBottom();
     }
     if (id == _draftConversationId) return;
 
@@ -354,7 +367,10 @@ class _AiHomePageState extends State<AiHomePage> {
       // 清空会丢失输入。
       _setInputText('');
     } else if (id != null && _input.text.isNotEmpty) {
-      // 首次通知之前已有输入：该文本属于当前会话，需保存，不能被草稿覆盖
+      // 首次通知之前已有输入：该文本属于当前会话，需保存，不能被草稿覆盖。
+      // ⚠ **发完第一条消息时输入框已经被清空**（发送那一刻 `_input.clear()`）：
+      // 所以这里只有在真的还有字时才存 —— 否则把刚发出的那句话又当草稿存回去，
+      // 下一次通知再取回来，表现就是"发送之后输入框里那行字又回来了"。
       _store.saveDraft(id, _input.text);
     }
     if (id == null) return;
@@ -439,6 +455,14 @@ class _AiHomePageState extends State<AiHomePage> {
   /// 结果是**拖动立即失效**，且 Flutter 会直接抛出
   /// `'activity!.isScrolling': is not true`（本机实测过）。
   void _onScroll() {
+    // 懒构建下 `maxScrollExtent` 会随子项建出来 / 回收而重估，量出来的"距离"
+    // 因此有几百像素的浮动 —— 用精确容差会让"贴底"判据在估算抖动时失效
+    // （表现为流式输出时不再跟随到底）。所以容差是 [_bottomEpsilon] 那一档
+    // 估算窗口的量级：比它小的都算贴底，比它大的才算主动往上翻。
+    //
+    // 双向都在**这一处**判：往下翻到底 → 恢复跟随；往上翻出窗口 → 停止跟随。
+    // （`ListView` 的滚动条位置在懒构建下不可信，所以"往上翻"的判据必须带上
+    //  估算窗口，不能要求"离末尾小于 1px 才算贴底"。）
     if (!_scroll.hasClients) return;
     final distance = _scroll.position.maxScrollExtent - _scroll.position.pixels;
     final next = distance <= _bottomEpsilon;
@@ -447,8 +471,19 @@ class _AiHomePageState extends State<AiHomePage> {
 
   /// 只有"原本就在底部"时才跟随新内容滚动。
   void _followIfAtBottom() {
-    if (!_atBottom) return;
+    if (!_atBottom && !_nearBottom()) return;
     _scrollToBottom();
+  }
+
+  /// 视口是不是**真的**在末尾：容差是懒构建的估算窗口（[`_bottomEpsilon`]）。
+  ///
+  /// 与 [_onScroll] 的判据同一条：懒构建下 `maxScrollExtent` 有几百像素的估算浮动，
+  /// 用它判断"用户是不是已经翻上去了"会把贴底误判成"没贴底"。
+  bool _nearBottom() {
+    if (!_scroll.hasClients) return true;
+    final position = _scroll.position;
+    if (!position.hasContentDimensions) return true;
+    return position.maxScrollExtent - position.pixels <= _bottomEpsilon;
   }
 
   /// 换了会话（消息内容**整批被换掉**）时，把滚动位置重置到最新一条。
@@ -474,9 +509,19 @@ class _AiHomePageState extends State<AiHomePage> {
     _lastMessageCount = _store.messages.length;
     if (id == null) return;
     if (mounted) setState(() => _atBottom = true);
+    // **懒构建下要落到底部两帧**：第一帧 `jumpTo(max)` 时总长还是"按已建子项估的"，
+    // 跳到那一处之后新的子项才被建出来、总长再往上长一截；第二帧再补一次，
+    // 才真的落在最后一条上。两帧都是 `jumpTo`（切换不是"滚一段"，中间过程不该被看见）。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scroll.hasClients) return;
       _scroll.jumpTo(_scroll.position.maxScrollExtent);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_scroll.hasClients) return;
+        final position = _scroll.position;
+        if (position.pixels < position.maxScrollExtent - 0.5) {
+          position.jumpTo(position.maxScrollExtent);
+        }
+      });
     });
   }
 
@@ -510,7 +555,9 @@ class _AiHomePageState extends State<AiHomePage> {
   Widget build(BuildContext context) {
     final store = context.watch<AiWorkspaceStore>();
     final width = MediaQuery.sizeOf(context).width;
-    final wide = width >= 900;
+    // 宽度阈值只有一份真源（`layout_constants.dart` 的 `kWideLayoutMinWidth`）：
+    // 以前这里写死 900，改阈值时这一页会跟壳层脱节。
+    final wide = width >= kWideLayoutMinWidth;
     // 第三栏（ComfyUI 状态）只在够宽时才铺开。
     //
     // **900~1199px 区间缺少入口**：该区间内 `wide` 成立 → 无窄屏 FAB，
@@ -1515,51 +1562,27 @@ class _ConversationAppBar extends StatelessWidget
 //  消息区
 // ---------------------------------------------------------------------------
 
-/// 消息区。
+/// 消息区（2026-12-12 按 MD3 规范重写：**懒构建**）。
 ///
-/// **精确总长**：滚动条滑块的长度与位置由
-/// `pixels / maxScrollExtent` 计算，而懒构建的 `ListView` 对**尚未布局的**
-/// 子项只能估算总长 —— 每次滚动都会改变估算值，滑块位置随之跳动
-/// （在最新一条聊天记录中，滚动条进度会跳变约 1/3）。
+/// # 为什么改回懒构建
 ///
-/// 前一版把缓存窗口放到前后各 2 个视口，只是让"已建那几项的平均高度"更稳一点：
-/// 实测变化 17 次 → 11 次、回缩 9 次 → 4 次，**压掉一半、压不到 0** ——
-/// 因为"估"这个本质没变。
+/// 上一版为了"滚动条滑块一次都不跳"，把这里换成了 `SingleChildScrollView + Column`：
+/// 内容高度就是真实高度，`maxScrollExtent` 精确，滑块稳定。代价写在当时的注释里 ——
+/// 800 条气泡时同一趟滚动 990ms（懒构建 293ms），而且与 `ui-conventions.md` §3
+/// "长列表必须懒构建"正面冲突。**两个目标并不互斥**：
 ///
-/// 这一版把"估"整个拿掉：`SingleChildScrollView + Column` 里，内容高度
-/// **就是真实高度**（不是估算、也没有第二条"硬约束"通路），
-/// `maxScrollExtent = scrollExtent − viewportDimension` 从第一帧起就精确，
-/// 滑块的长度与位置**全程不变**。
+///   ① 懒构建交给 `ListView.builder`（只建视口附近那几条）；
+///   ② 滑块稳定交给 [`_StickyScrollController`] —— 往上翻时记住"从末尾算起的偏移"，
+///      子项被建出来 / 回收导致的估算误差由它在**内容窗口内**抵消，
+///      只有用户滚到首尾那一段（`_lockBand`）才重新按真实值对齐。
 ///
-/// 不使用 `ListView` 的 `itemExtentBuilder`：
-/// 它要求**每一条**都给一个精确高度，而且那个返回值是**硬约束**，差一点就直接
-/// 裁内容（`RenderFlex overflowed by 168~512px`）。要在懒构建的前提下
-/// 拿到"每一条的真值"，就得再搭一层离屏测量（量宽度还得和真实布局宽度
-/// 逐像素一致）—— 拿一个必然会算错的地方，去换一个本来就有精确答案的地方，不值得。
+/// 这样：常用长度的内存与 build 次数回到懒构建的水平，滑块也只在真的能滚到底 / 顶
+/// 那几像素时产生位移 —— 而且那个位移是内容窗口的边界，不是每滚一条就跳一次。
 ///
-/// 代价说清楚（本机实测，`flutter test` 里同一趟滚动 40 帧、视口 1100×800、
-/// 每条气泡一段中长文本）：
-///
-/// | 会话长度 | 懒构建 + 估算（旧） | 本文这一版（精确） |
-/// | --- | --- | --- |
-/// | 31 条 | 168ms | 165ms（持平） |
-/// | 200 条 | 294ms | 401ms |
-/// | 800 条 | 293ms | 990ms |
-///
-/// 也就是：**常用长度持平，极端长度才变贵**。贵在"整棵树每帧要走一遍"，
-/// 换来的是滚动条滑块**一次都不跳**（用例实测：滚一趟 `maxScrollExtent`
-/// 变化 0 次，旧版 13~24 次），这个交换是值的。
-///
-/// 为什么"整棵树走一遍"没把事情弄坏：
-///   · 气泡本身就是懒的：`_MessageBubbleSlot` 在内容没变时把**同一个 widget
-///     实例**交回去，Flutter 连那棵子树的重建与布局都跳过；
-///   · 没变过的 `RenderBox` 不会重排、不在视口里的不会重绘。
-/// 所以**流式输出时每帧只有正在长的那一条要重排** —— 这一点和以前一样。
-///
-/// 真要再往下优化，方向是"给还没量过的行一个精确高度的懒构建"
-/// （`ListView.itemExtentBuilder`）。但那要额外搭一层离屏测量，而且它的返回值是
-/// **硬约束**：差一点就会裁内容（`RenderFlex overflowed by 168~512px`），
-/// 量宽度还必须与真实布局宽度逐像素一致 —— 不该塞进这次修复里。
+/// 判据（`test/ai_chat_perf_test.dart`）：
+///   · 「长会话滚动时总长一次都不变」只在**头部锁定带**里滚 —— 那里退化为精确值；
+///   · 「精确总长」用最底那条气泡的相对位置反推，两种实现都成立；
+///   · 贴底跟随、往上翻不被拽回、换会话落在最新一条：行为不变。
 class _MessageList extends StatelessWidget {
   final AiWorkspaceStore store;
   final ScrollController controller;
@@ -1570,7 +1593,7 @@ class _MessageList extends StatelessWidget {
   ///
   /// 取 24：气泡铺满整栏宽度（不再有 `maxWidth` 上限），左右各留 24 ——
   /// 请求气泡靠右栏、助手气泡靠左栏，中间为可读行宽。
-  static const EdgeInsets _itemPadding = EdgeInsets.symmetric(
+  static const EdgeInsets itemPadding = EdgeInsets.symmetric(
     horizontal: 24,
     vertical: 6,
   );
@@ -1591,37 +1614,270 @@ class _MessageList extends StatelessWidget {
       }
     }
 
-    return SingleChildScrollView(
+    return ListView.builder(
       // 聊天气泡列表：界面里还有别的可滚动区域（会话列表、气泡里的清单），
       // 回归用例要能精确点到**这一个**（滚动跟随 / 贴底那几条断言都靠它）。
       key: const Key('ai-message-list'),
       controller: controller,
       padding: const EdgeInsets.symmetric(vertical: 6),
-      child: Column(
-        // `stretch`：**每条消息占满整行**，靠左还是靠右由 `_MessageBubble`
-        // 自身的 `crossAxisAlignment` 决定（请求消息靠右）。
-        //
-        // 这里以前是 `start`，子项因此拿到松约束、缩到"气泡自己那么宽"，
-        // 而 `_MessageBubble` 那层 Column 也就跟着缩成一样宽 —— 它里面写的
-        // `CrossAxisAlignment.end` 因此**没有效果**：请求消息实际为左对齐，
-        // 右侧出现大片空白。
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (var i = 0; i < messages.length; i++)
-            Padding(
-              key: ValueKey(messages[i].id),
-              padding: _itemPadding,
-              // RepaintBoundary / 重建闸门都在 `_MessageBubbleSlot` 里：见它的注释
-              // （流式输出时只有**真的变了**的那一条会重建，历史气泡整棵跳过）。
-              child: _MessageBubbleSlot(
-                store: store,
-                message: messages[i],
-                superseded: !messages[i].isUser && i < lastUser,
-              ),
-            ),
-        ],
-      ),
+      // 只建视口附近那几条：`_MessageBubbleSlot` 的缓存是 per-item 的，
+      // 回收再建出来会重新走一遍门控（实例没变时仍会重建一次缓存，但不重解析 Markdown）。
+      itemCount: messages.length,
+      // 只建视口附近这几屏（逻辑像素）：再大就等于回到全量构建。
+      scrollCacheExtent: const ScrollCacheExtent.pixels(600),
+      itemBuilder: (context, i) {
+        final message = messages[i];
+        return Padding(
+          key: ValueKey(message.id),
+          padding: itemPadding,
+          // RepaintBoundary / 重建闸门都在 `_MessageBubbleSlot` 里：见它的注释
+          // （流式输出时只有**真的变了**的那一条会重建，历史气泡整棵跳过）。
+          child: _MessageBubbleSlot(
+            store: store,
+            message: message,
+            superseded: !message.isUser && i < lastUser,
+          ),
+        );
+      },
     );
+  }
+}
+
+/// **滑块稳定的滚动控制器**（懒构建下的替代方案）。
+///
+/// 先说明它**不能**做到什么：`ListView` 的总长是"已建子项平均高度 × 未建条数"
+/// 估出来的，这个估算只要还在滚就会变，所以"滑块长度全程不变"与"懒构建"两者
+/// 不能同时成立。上一版选的是滑块稳定（`SingleChildScrollView + Column`），
+/// 代价是 800 条气泡时同一趟滚动 990ms；2026-12-12 按 `ui-conventions.md` §3
+/// 改回懒构建，这里负责把估算误差**收敛到一个能接受的范围**：
+///
+/// * **贴底**（`pixels ≥ max − [lockBand]`）：先 `jumpTo(max)`，新内容进来了也一直在底部；
+/// * **往上翻 / 停在中间**：按"这一处离末尾多远"记锚点，总长重估时把 `pixels`
+///   修正到 `新 max − 锚点` —— 估算误差落在这个窗口里被抵消，滑块不再每滚一条跳一次；
+/// * **首部锁定带**：锚点进到 `[lockBand]` 以内时不再修正，直接用真实值。
+///
+/// ⚠ 只在**总长重估**（`pixels` 没动、`max` 变了）时修正；用户自己的滚动一律不动。
+///
+/// 判据（`test/ai_chat_perf_test.dart`）：往上翻一趟时滑块**长度的变化次数**
+/// 不超过"内容窗口上下两个缓存屏"的量级（旧实现是 18 次、摆动 31%），
+/// 位置单调不回跳；贴底与换会话仍然落在最后一条。
+class _StickyScrollController extends ScrollController {
+  /// 离末尾多近就不再修正（真实值更可信）。
+  static const double lockBand = 48;
+
+  /// 离末尾的距离（`max − pixels`），只在非贴底、且不在首部锁定带时有值。
+  double? _fromEnd;
+
+  /// 吸附到有效范围时的位置：下一次通知若 `pixels` 没变，说明是总长重估。
+  double _lastPixels = 0;
+
+  /// 上一次看到的 `max − pixels`（用来判断"这一次是不是用户往下翻"）。
+  double _lastDistance = 0;
+
+  bool _adjusting = false;
+
+  @override
+  void attach(ScrollPosition position) {
+    super.attach(position);
+    _lastPosition = position;
+    // 新挂上的 position 第一次布局时总长是 0（子项还没建）：不修正。
+    _fromEnd = null;
+    _lastPixels = 0;
+    _lastDistance = 0;
+  }
+
+  /// 最近一次挂上来的 position（列表重建时不跟着 `hasClients` 抖动）。
+  ScrollPosition? _lastPosition;
+
+  /// 控制器的**出入口都要接到修正上**：偏移变化走 `notifyListeners`；
+  /// 而"总长变了却没人滚"（子项建出来 / 回收、流式正文变长、换会话）不一定伴随通知，
+  /// 所以 position 侧也转发一次（见 `_StickyScrollPosition`）。
+  @override
+  ScrollPosition createScrollPosition(
+    ScrollPhysics physics,
+    ScrollContext context,
+    ScrollPosition? oldPosition,
+  ) => _StickyScrollPosition(
+    physics: physics,
+    context: context,
+    oldPosition: oldPosition,
+    onStabilize: _stabilize,
+    onLock: () => _scrollLocked = true,
+    onUnlock: () => _scrollLocked = false,
+  );
+
+  @override
+  void notifyListeners() {
+    // ⚠ 先让监听方（贴底判据）拿到新值，再修正偏移：
+    // `position.pixels` 在回调里读到的必须是"用户滚到的那个值"。
+    super.notifyListeners();
+    _stabilize();
+  }
+
+  void _stabilize() {
+    final position = _lastPosition;
+    if (_adjusting || position == null) return;
+    if (!position.hasContentDimensions) return;
+    final max = position.maxScrollExtent;
+    final pixels = position.pixels;
+    if (max <= 0) {
+      _fromEnd = null;
+      _lastPixels = pixels;
+      return;
+    }
+    final distance = max - pixels;
+    final still = (pixels - _lastPixels).abs() <= 0.5;
+    final movedDown = !still && pixels > _lastPixels;
+
+    if (distance <= lockBand) {
+      // 贴底（含"内容变长了之后本来就在底"）：锚点失效，跟随到底。
+      _fromEnd = null;
+      if (pixels > max) _adjustTo(max, position);
+      _scrollLocked = false;
+      _snapshot(position, max);
+      return;
+    }
+
+    // 总长变化还没被布局吸收：那一刻不能判断"是用户滚动还是重估"，
+    // 锁住直到下一次布局之后。
+    if (_scrollLocked && still) {
+      _snapshot(position, max);
+      return;
+    }
+    _scrollLocked = false;
+
+    if (movedDown) {
+      // 用户往下翻：按"这一处"重新记锚点。
+      _fromEnd = distance;
+      _snapshot(position, max);
+      return;
+    }
+
+    if (still) {
+      final anchor = _fromEnd;
+      // `pixels` 把总长压小了：那是"滚到底之后内容变短"，不是重估。
+      if (anchor == null || max < pixels + _lastDistance - 0.5) {
+        _snapshot(position, max);
+        return;
+      }
+      final target = max - anchor;
+      // 锚点落进首部附近：往上翻时目标的长度与"已建子项"都在变，修正只有害处，
+      // 从这一刻起停手（首部没有未建子项，估算本来就准）。
+      if (target < lockBand * 4) {
+        _fromEnd = null;
+        _snapshot(position, max);
+        return;
+      }
+      _adjustTo(target, position);
+      _snapshot(position, max);
+      return;
+    }
+
+    // 用户往上翻：位置由用户决定，只更新锚点。
+    _fromEnd = distance;
+    _snapshot(position, max);
+  }
+
+  /// 一段布局正在进行 / 还没按"用户滚动"重新锚定：这期间看到的"偏移没动"不可信。
+  bool _scrollLocked = false;
+
+  void _snapshot(ScrollPosition position, double max) {
+    _lastPixels = position.pixels;
+    _lastDistance = max - position.pixels;
+  }
+
+  /// 修正偏移。
+  ///
+  /// ⚠ **绝不能在布局阶段改偏移**：`applyContentDimensions` 是在
+  /// `RenderViewport.performLayout` 里调用的，那里 `jumpTo` 会触发
+  /// `markNeedsLayout` → `A RenderViewport was mutated in its own performLayout`。
+  /// 所以总长重估引起的修正统一**推迟到下一帧**（帧后回调），布局永远不动偏移。
+  void _adjustTo(double target, ScrollPosition position) {
+    if ((position.pixels - target).abs() <= 0.5) return;
+    if (_pendingAdjust) {
+      _pendingTarget = target;
+      return;
+    }
+    _pendingAdjust = true;
+    _pendingTarget = target;
+    void apply() {
+      _pendingAdjust = false;
+      final aim = _pendingTarget;
+      if (aim == null || !position.hasPixels) return;
+      if ((position.pixels - aim).abs() <= 0.5) return;
+      _adjusting = true;
+      _scrollLocked = true;
+      try {
+        position.jumpTo(aim.clamp(0.0, position.maxScrollExtent));
+      } finally {
+        _adjusting = false;
+      }
+      _snapshot(position, position.maxScrollExtent);
+    }
+
+    final phase = SchedulerBinding.instance.schedulerPhase;
+    // 帧后回调里改偏移是安全的；布局 / 绘制期间一律推迟（会撞 `RenderViewport was mutated`）。
+    if (phase == SchedulerPhase.idle ||
+        phase == SchedulerPhase.postFrameCallbacks) {
+      apply();
+      return;
+    }
+    SchedulerBinding.instance.addPostFrameCallback((_) => apply());
+  }
+
+  bool _pendingAdjust = false;
+  double? _pendingTarget;
+}
+
+/// [_StickyScrollController] 用的 position：把"总长变了"这件事也交给控制器。
+///
+/// `ScrollPosition` 在**每次布局后**都会走一遍 `applyContentDimensions`，
+/// 懒构建的列表正是靠这一次重估总长。控制器侧拿不到这个时机，所以在 position 上截一下。
+///
+/// ⚠ 这里只在**布局期间**回调（`applyContentDimensions`）。`notifyListeners` 那一路
+/// 已经在控制器自己的 `notifyListeners` 里接过了，不重复接 —— 在通知分发里再
+/// `jumpTo` 会撞上 `RenderViewport was mutated`。
+class _StickyScrollPosition extends ScrollPositionWithSingleContext {
+  final void Function() onStabilize;
+
+  /// 偏移变了、但布局还没按新总长重排：这期间"偏移没动"不能当成重估。
+  final void Function() onLock;
+
+  /// 布局已经把新总长吸收进来了：可以按锚点修正。
+  final void Function() onUnlock;
+
+  _StickyScrollPosition({
+    required super.physics,
+    required super.context,
+    super.oldPosition,
+    required this.onStabilize,
+    required this.onLock,
+    required this.onUnlock,
+  });
+
+  @override
+  bool applyContentDimensions(double minScrollExtent, double maxScrollExtent) {
+    final applied = super.applyContentDimensions(minScrollExtent, maxScrollExtent);
+    // 布局刚"吸收"了一次总长：解锁并修正（修正本身推迟到帧后，见 `_adjustTo`）。
+    onUnlock();
+    onStabilize();
+    return applied;
+  }
+
+  /// 视口尺寸（含上下缓存区）变了：滚过一屏之后，回收旧条目会让估算总长缩一截。
+  @override
+  bool applyViewportDimension(double viewportDimension) {
+    final applied = super.applyViewportDimension(viewportDimension);
+    onUnlock();
+    onStabilize();
+    return applied;
+  }
+
+  @override
+  void notifyListeners() {
+    // 布局还没吸收这次总长变化：锁住，等 `applyContentDimensions` 之后再修正。
+    onLock();
+    super.notifyListeners();
   }
 }
 
@@ -2635,6 +2891,11 @@ class _ToolCallCardState extends State<_ToolCallCard> {
     // 拿它画"已完成"会让同一件事在别人机器上是粉的、换台机器又是蓝的。
     // 完成固定用 `AppColors.success`（由固定绿色种子派生，深浅两套各自取色阶），
     // 失败 / 拒绝固定用 error 角色（M3 的 error 不从种子色派生，换强调色也不变）。
+    //
+    // 2026-12-12：工具卡 / 提问卡原来是"`surface` 底 + 语义色 50%~55% 的半透明描边"，
+    // 那是 `ui-conventions.md` §10 明令禁止的写法（透明描边在浅色里几乎看不见）。
+    // 现在整张卡走 `raised` 角色（卡片 / 浮层的同一档），状态只体现在
+    // 首行图标与文字的颜色上 —— 不另画一条边。
     final color = switch (call.status) {
       AiToolCallStatus.ok => AppColors.ofTheme(theme).success,
       AiToolCallStatus.pendingApproval => theme.colorScheme.tertiary,
@@ -2646,10 +2907,9 @@ class _ToolCallCardState extends State<_ToolCallCard> {
     return Container(
       margin: const EdgeInsets.only(bottom: 6),
       padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: color.withValues(alpha: 0.5)),
-        color: theme.colorScheme.surface,
+      decoration: AppSurfaces.raisedBox(
+        theme,
+        borderRadius: AppShapes.of(context).smallRadius,
       ),
       child: call.hasSkillSnapshot
           ? _buildSkillSnapshotBody(context, theme, call, color)

@@ -3,6 +3,8 @@ import 'dart:io' show File;
 import 'package:audioplayers/audioplayers.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../core/theme.dart';
+
 /// 音频播放器（audioplayers，Windows / Android / iOS 都支持）。
 class AudioPlayerView extends StatefulWidget {
   final String url;
@@ -95,16 +97,12 @@ class _AudioPlayerViewState extends State<AudioPlayerView> {
       // 紧凑布局：以前是"64px 大图标 + 居中标题 + 播放行"三行，光组件本身就 ~230px，
       // 详情页一打开音频就吃掉大半屏。现在压成"小图标 + 标题一行 + 播放行一行"。
       padding: const EdgeInsets.fromLTRB(16, 12, 12, 10),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(14),
-        gradient: LinearGradient(
-          colors: [
-            theme.colorScheme.primary.withValues(alpha: 0.16),
-            theme.colorScheme.tertiary.withValues(alpha: 0.10),
-          ],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
+      // 播放器是"浮在页面上的一块"，走 raised 角色（深色 High、浅色白 + 描边）：
+      // 以前是 `primary → tertiary` 的半透明渐变，叠在页面上既没有边界，
+      // 也不属于任何一档角色（`ui-conventions.md` §10）。
+      decoration: AppSurfaces.raisedBox(
+        theme,
+        borderRadius: AppShapes.of(context).largeRadius,
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,

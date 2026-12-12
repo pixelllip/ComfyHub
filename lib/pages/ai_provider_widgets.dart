@@ -2,11 +2,15 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/theme.dart';
 import '../models/ai_models.dart';
+import '../widgets/m3.dart';
 
-/// 一条说明 / 错误：浅色底 + 同色描边。
+/// 一条说明 / 错误：MD3 语义容器底 + 对应前景色（**不叠透明度、不画半透明描边**）。
 ///
 /// 列表、详情、「凭据」与对话框共用这一份 —— 以前它是页面文件里的私有
 /// `_Note`，拆文件之后只能提成公开组件（视觉与文案一个字都没改）。
+/// 2026-12-12 起视觉换成 [M3Note]：原来的 `color.withValues(alpha: 0.08)` 叠 +
+/// `alpha: 0.35` 描边在浅色白卡上只差 2~5 个 tone，边界直接消失
+/// （`ui-conventions.md` §10）。
 class AiNote extends StatelessWidget {
   final String text;
   final bool error;
@@ -14,17 +18,10 @@ class AiNote extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final color = error ? theme.colorScheme.error : theme.colorScheme.primary;
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: color.withValues(alpha: 0.35)),
-      ),
-      child: Text(text, style: theme.textTheme.bodySmall),
+    return M3Note(
+      text: text,
+      kind: error ? M3NoteKind.error : M3NoteKind.info,
+      clampLines: false,
     );
   }
 }
