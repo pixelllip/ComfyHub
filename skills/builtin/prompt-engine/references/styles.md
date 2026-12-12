@@ -32,6 +32,18 @@
 | 11 | 铅笔素描 | 传统媒介 | `graphite hatching with visible stroke direction` | 明度靠排线 | `single grey, one warm paper tone` | `erased highlights at the edges` |
 | 12 | 像素 / 复古游戏 | 平面印刷 | 无，硬边像素块 | 4–6 色阶梯 | `fixed 16-colour ramp, one high-saturation accent` | `no antialiasing, crisp pixel grid` |
 
+## 景物里必须写进去的画风约束
+
+景物档（"写有什么、不写长什么样"）省掉的是**逐件物件的材质形容**，不是画风本身。下面这几条属于画风约束，任何景别都要写进去；景物档省掉它们，出来的就不是这张卡的样子：
+
+| 必写 | 写成什么 | 为什么不能省 |
+| --- | --- | --- |
+| 介质 | 介质词放在子句开头（`Japanese cel-shaded 2D anime illustration`、`screen-printed ink on paper`） | 没有介质词的区域会漂向默认渲染 |
+| 线与填充契约 | 一条线怎么走、填法分几档、暗部是否离黑 | 这两句是画风卡的骨架，丢掉就换族 |
+| 色板 | 主色、强调色各一个，并给光的方向 | 色板只影响渲染，不写就回到模型的默认配色 |
+
+其余（发丝高光、布料褶皱、虹膜层数这类**分部位**的渲染行为）景物里没有那个部位就不写。除景物人物近景按 SKILL.md 的骨架照常写。
+
 ## 2.5D 的三段式（不是给整张图一个"2.5D"）
 
 ```text

@@ -65,6 +65,23 @@ fn valid_name(name: &str) -> bool {
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
 }
 
+/// 组合里的一个名字条目能不能匹配上 [name]（`skill_bundles` 用）。
+///
+/// 只有两种写法：**具体名字**（逐字相等）与**前缀通配**（`anima-*`，末尾一个 `*`）。
+/// 不支持中间通配、问号、字符类 —— 组合是给人看的出厂定义，不是 glob 方言；
+/// 认得更宽只会让"必载"悄悄多匹配或少匹配，而界面上显示的还是同一个模式。
+pub fn name_matches(pattern: &str, name: &str) -> bool {
+    let pattern = pattern.trim();
+    let name = name.trim();
+    if pattern.is_empty() || name.is_empty() {
+        return false;
+    }
+    match pattern.strip_suffix('*') {
+        Some(prefix) => name.starts_with(prefix),
+        None => pattern == name,
+    }
+}
+
 /// Java 的 `\s+` → 单个空格（**ASCII** 空白集：`Java Regex` 默认不开 UNICODE_CHARACTER_CLASS）。
 ///
 /// 用 Rust 的 `\s`（Unicode 感知）会连全角空格一起吃掉，与 Kotlin 的输出不一致 ——

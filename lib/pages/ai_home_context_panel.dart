@@ -605,6 +605,15 @@ class _SessionStatePanelState extends State<_SessionStatePanel> {
                 ),
             ],
           ),
+          // 「本轮技能」：这一会话已经加载过的那几份（`load_skill` 成功时记的），
+          // 与「已加载 Skill」是同一份数据的两种读法 —— 后者是清单，这里是
+          // "这一轮任务上已经到手的是哪几份"：带着必载的组合如果还没全到，
+          // 这里要当场说缺的是哪一份，否则"读没读骨架"只能靠人翻工具卡去数。
+          _StateSection(
+            label: '本轮技能',
+            empty: state.loadedSkills.isEmpty,
+            children: _roundSkills(theme, state, muted),
+          ),
           // 已加载 Skill 与累计计数是**辅助信息**：没有内容时整段不出现，
           // 不像任务 / 计划 / 事实 / 未决问题那样各占一个"还没有记录"。
           if (state.loadedSkills.isNotEmpty)
@@ -655,6 +664,72 @@ class _SessionStatePanelState extends State<_SessionStatePanel> {
   /// 事实最多画几条：值可达 500 字，50 条全画会把右侧栏顶到几百像素以外。
   /// 截断必须**说出来**（上面那行"还有 N 条"），不许静默省略。
   static const int _maxFactsShown = 6;
+
+  /// 「本轮技能」那一小段：这一轮任务上已经到手的 + 还没到手的。
+  ///
+  /// 与上面「已加载 Skill」分开，是因为两者回答的不是同一个问题：那一份是**清单**
+  /// （这个会话读过哪几版），这一份是**进度**（这一轮要用到的，还差哪几份）。
+  /// 所以这里只列"还没到手的"与"这一轮会用到几份"，不重复列已加载的名字 ——
+  /// 同一串名字在侧栏里出现两遍，读起来像是两批不同的 skill。
+  ///
+  /// 判据与「将启用的 skill」预览同源（`AiSkillBundle.enabledFor`）：同一个勾选
+  /// 在编辑器、预览和会话里必须给出同一份名单，否则"我明明勾了"无从核对。
+  List<Widget> _roundSkills(
+    ThemeData theme,
+    AiSessionState state,
+    TextStyle? muted,
+  ) {
+    final loaded = state.loadedSkills.map((s) => s.name).toSet();
+    // 这一轮会启用的名单 = 按当前勾选算出来的 + 用户临时加载过的（可能不在这组里）。
+    final wanted = <String>[];
+    for (final bundle in store.skillBundles) {
+      for (final name in bundle
+          .enabledFor(store.chosenFor(bundle.name))
+          .followedBy(loaded)) {
+        if (!wanted.contains(name)) wanted.add(name);
+      }
+    }
+    final pending = [
+      for (final name in wanted)
+        if (!loaded.contains(name)) name,
+    ];
+    final scheme = theme.colorScheme;
+    return [
+      Padding(
+        padding: const EdgeInsets.only(bottom: 2),
+        child: Row(
+          children: [
+            Icon(Icons.check_circle_outline, size: 12, color: scheme.primary),
+            const SizedBox(width: 4),
+            Expanded(
+              child: Text(
+                wanted.isEmpty
+                    ? '这一轮已经加载 ${loaded.length} 份。'
+                    : '这一轮要用 ${wanted.length} 份，已到手 ${wanted.length - pending.length} 份。',
+                maxLines: 2,
+                style: muted,
+              ),
+            ),
+          ],
+        ),
+      ),
+      // 还没到手的那几份**如实列出来**：必载的没到手是这一组跑不全，
+      // 不能显示成"这一轮没有要用的 skill"。
+      if (pending.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.only(left: 16, bottom: 2),
+          child: Text(
+            '还没加载：${pending.take(_maxRoundSkillsShown).join('、')}'
+            '${pending.length > _maxRoundSkillsShown ? ' 等 ${pending.length} 份' : ''}。'
+            '模型按任务判断要不要加载，读到正文才算到手。',
+            style: muted,
+          ),
+        ),
+    ];
+  }
+
+  /// 「本轮技能」最多列几份（与 `已加载 Skill` 同一档；截断照例说明）。
+  static const int _maxRoundSkillsShown = 6;
 
   /// 已加载 Skill 最多画几条（同上：截断要说明）。
   static const int _maxSkillsShown = 6;

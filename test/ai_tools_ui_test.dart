@@ -2870,11 +2870,11 @@ void main() {
     // 界面上要如实显示新档位（而且给出"目录范围没放宽"的说明）
     // 档位名称：原为「完全权限」，易被理解为"任何操作均可执行"。
     expect(AiToolPolicy.modeFullLabel, '自动允许（无需批准）');
-    // ⚠ 2026-10-11 起底行控件有**三档文字密度**（见 `_ComposerLabel`）：
-    // 1200 窗口下操作组只有 674 宽，**放不下全称**（全称四枚要约 690），
-    // 所以显示的是**短标签**「自动」—— 当前档位仍然一眼可见，只是压掉了长文案。
-    // 全称档由 `ai_home_test.dart` 的「底行密度·宽窗口」那条盯（1600 窗口）。
-    expect(find.text('自动'), findsWidgets, reason: '中档显示短标签');
+    // ⚠ 2026-12-12 起底行控件**逐枚**判宽度（见 `_composerDensities`）：
+    // 窗口变窄时先从权限项开始压，模型项最后压。1200 窗口下操作组约 754，
+    // 三枚全称那套约 564 放得下 —— 所以这里显示的是**全称**，不是短标签。
+    // 窄窗口才退短标签 / 图标，由 `ai_home_test.dart` 的「底行密度」那几条盯。
+    expect(find.text(AiToolPolicy.modeFullLabel), findsWidgets, reason: '这一档给全称');
     // 切档后的说明文字在 tooltip 里（点开菜单/悬停能看到）
     expect(
       find.byTooltip(

@@ -417,6 +417,10 @@ pub fn router(state: AppState) -> Router {
             "/api/ai/skills/{name}/enabled",
             axum::routing::put(ai_skill_enabled),
         )
+        // 默认 Skill 组合（必载 / 默认 / 可选三档）。只读：出厂定义在
+        // `ai::skill_bundles::defaults()`，端点只负责拿本机目录把它落成具体名字。
+        // ⚠ `bundles` 不是合法 skill 名（见 `skills::valid_name`），不会与上面那条撞。
+        .route("/api/ai/skills/bundles", get(ai_skill_bundles))
         // 界面端点第四批（P4 第 36 步）：**长期记忆五条**。真源是 `<storage>\ai\memory.md`
         // （一行一条，可手动修改），界面上的保存 / 加一条 / 删几条 / 清空都走这里。
         .route(
@@ -2007,6 +2011,74 @@ async fn ai_skills(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<crate::ai::skills::SkillDto>>, ApiError> {
     Ok(Json(crate::ai::skills::list(&state)))
+}
+
+/// `GET /api/ai/skills/bundles` —— 默认 Skill 组合的出厂定义 + 本机落地情况。
+///
+/// 为什么要在后端落这个端点、而不是让前端各写一份出厂名单：出厂定义是产品决策，
+/// 只能有一份（`ai::skill_bundles::defaults()`）。界面拿到的每个名字都附三个事实：
+/// 本机装没装、能不能进对话、当前是不是被停用 —— 三者缺一，"必载却没加载"就会被
+/// 当成"这一轮没命中"糊过去。
+///
+/// `missing` 只报**必载**里本机一份都对不上的条目（含通配模式原样）：
+/// 必载缺一份要当场说出来，默认 / 可选没装只是少了一个可选项。
+async fn ai_skill_bundles(
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    use crate::ai::skill_bundles;
+    let bundles = skill_bundles::defaults();
+    // 能进对话的那一份清单（合法、model-invocable、未停用）—— 与 run-kit 拼系统提示
+    // 用的是同一个函数，于是"界面说会在、提示词里却没有"这种事不会发生。
+    let (builtin, user) = crate::ai::skills::roots_of(&state);
+    let disabled = crate::ai::skills::disabled_of(&state);
+    let installed: Vec<String> =
+        crate::ai::skills::catalog_with(&builtin, &user, &disabled)
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
+
+    let items: Vec<serde_json::Value> = bundles
+        .iter()
+        .map(|bundle| {
+            let (resolved, missing) = skill_bundles::expand(bundle, &installed);
+            let names: Vec<serde_json::Value> = bundle
+                .all_names()
+                .into_iter()
+                .map(|name| {
+                    let tier = bundle.classify(&name);
+                    serde_json::json!({
+                        "name": name,
+                        "tier": tier.map(|t| match t {
+                            skill_bundles::SkillTier::Required => "required",
+                            skill_bundles::SkillTier::Default => "default",
+                            skill_bundles::SkillTier::Optional => "optional",
+                        }),
+                        "tierLabel": tier.map(|t| t.label()),
+                        "removable": tier.map(|t| t.removable()).unwrap_or(true),
+                        "installed": installed
+                            .iter()
+                            .any(|n| crate::ai::skills::name_matches(&name, n)),
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "name": bundle.name,
+                "title": bundle.title,
+                "triggers": bundle.triggers,
+                "required": bundle.required,
+                "default": bundle.default,
+                "optional": bundle.optional,
+                "resolvedRequired": resolved,
+                "missingRequired": missing,
+                "skills": names,
+            })
+        })
+        .collect();
+
+    Ok(Json(serde_json::json!({
+        "version": skill_bundles::BUNDLES_VERSION,
+        "bundles": items,
+    })))
 }
 
 /// `GET /api/ai/skills/{name}` —— 元数据 + 正文（去 frontmatter）。

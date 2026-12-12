@@ -5217,11 +5217,15 @@ class _ComposerState extends State<_Composer> {
                       //
                       // 徽标数取**当前模型声明的**：全称档每枚徽标占 40，
                       // 位置不够时先让徽标（能力清单在 tooltip 里一条不少），
-                      // 保住"自动允许（无需批准）"这种**文字**（见 [_composerLabelFor]）。
+                      // 保住"自动允许（无需批准）"这种**文字**（见 [_composerDensities]）。
                       final available = constraints.maxWidth;
                       final badges =
                           store.selectedModel?.modalities.length ?? 0;
-                      final density = _composerLabelFor(available);
+                      final densities = _composerDensities(
+                        available,
+                        badges: badges,
+                        modelName: store.selectedModel?.displayName ?? '未选择模型',
+                      );
                       return FilterChipRow(
                         key: const Key('ai-composer-actions'),
                         alignment: WrapAlignment.start,
@@ -5229,12 +5233,7 @@ class _ComposerState extends State<_Composer> {
                         // 左右 padding，见 `_PermissionPicker` 与 "+" 的注释）。
                         spacing: 6,
                         runSpacing: 6,
-                        children: _composerActions(
-                          density,
-                          showBadges:
-                              available >=
-                              _fullLabelWidth + _badgeWidth * badges,
-                        ),
+                        children: _composerActions(densities),
                       );
                     },
                   ),
@@ -5250,65 +5249,194 @@ class _ComposerState extends State<_Composer> {
     );
   }
 
-  /// 按**操作组自己的可用宽度**（[Expanded] 扣掉右侧「停止 / 发送」之后的那一截）
-  /// 选三档文字密度。
+  /// 按**操作组自己的可用宽度**（[Expanded] 扣掉右侧「停止 / 发送」之后的那一截），
+  /// 给三枚可压控件**各自**选档位；附件是固定的 44×44 方块，永远不压。
   ///
-  /// 实测（1440×920 默认窗口，`flutter test` 的 Ahem 字体：每个字符 1em 宽，
-  /// 对中文和西文都是**上界**，真实字体只会更窄；模型名取
-  /// 「DeepSeek V4.1 Flash 1017」、权限档「自动允许（无需批准）」）：
+  /// # 为什么逐控件判、不再整组降一档
   ///
-  /// | 状态 | 整行 | 操作组可用 | 四枚内容 |
-  /// | --- | --- | --- | --- |
-  /// | 不生成 | 900 | **806** | 全称 + 两枚徽标 **711** |
-  /// | 生成中（多一枚「停止」） | 900 | **675** | 全称、不要徽标 **633** |
+  /// 以前是**整组同时降档**：一个门限（645）卡住就把三枚一起从全称压到短标签，
+  /// 再窄一点一起退成图标。问题在于三枚的宽度差一个数量级 —— 权限档 189、
+  /// 模型项 310、思考强度 70 —— 整组降档等于让最宽的那枚替其余两枚做决定：
+  /// 窗口只是模型名那几十像素放不下，权限档就跟着丢了"（无需批准）"这半句，
+  /// 思考强度也从"默认"变成一枚不带字的图标。
   ///
-  /// 全称档的构成：附件 44 + 间距 18 + 权限档 189 + 模型本体 310 + 思考强度 70
-  /// + 每枚能力徽标 39；短标签档把权限档压到 93、模型名压到 240 封顶、去掉徽标 —— 共 531。
+  /// 现在按**压缩顺序**逐枚判：**先压权限项，再压思考强度，模型项最后压**。
+  /// 顺序的依据是"压掉之后还看得懂多少"：权限档的两档在 tooltip 与图标颜色里
+  /// 还分得清；模型项一旦压成图标，界面上就再也看不出现在用的是哪个模型 ——
+  /// 它是这一排里唯一"不看 tooltip 就猜不到"的信息，所以最后压。
   ///
-  /// 门槛的顺序是**先保文字、再让徽标**：
-  ///   · ≥ 645（全称内容 633 + 余量）→ 全称；
-  ///   · 徽标另算：≥ 645 + 40 × 枚数 才画（一枚 39 宽，五枚就比两枚多 117）。
-  ///     位置不够时先去掉这两枚徽标 —— 它们只是"能力缩写"，tooltip 里一直有全称，
-  ///     而"自动允许（无需批准）"这种**限定词**丢了就看不出档位的范围。
+  /// # 宽度怎么估
   ///
-  /// ⚠ 折行只留作最后一道保险（窗口小到连图标档都放不下），不是排版手段。
+  /// 判档用的是**真实字形**估出来的宽度（各个 `_*Width` 常量里写明了加法），
+  /// 不是 `flutter test` 的 Ahem 宽度：Ahem 每个字符都是 1em，中文比真实字体宽近一半。
+  /// 拿 Ahem 当判据会让"放不下"提前半个窗口出现 —— 960 宽就判成放不下，
+  /// 而用户屏幕上明明还空着一大截。
+  ///
+  /// 1440×920 默认窗口（操作组 806，生成中 675）下，全称那套约 564：
+  ///   · 不生成：564 ≤ 743（806 − 附件与间距）→ 三枚全称 + 两枚徽标；
+  ///   · 生成中：564 ≤ 613（675 − 62）→ 仍然全称，不用撤徽标。
+  ///
   /// ⚠ 判据必须是**操作组的宽度**：拿整行宽度比，右侧两枚按钮占的地方会被当成
   /// 可用空间 —— 1440 默认窗口整行 900 判成"放得下全称"，实际只有 675，
   /// 生成中当场折成两行（2026-11-19 用户截图）。
-  /// ⚠ 阈值要跟着**实测**走：以前凭印象写 780，1200 窗口那些断言全对不上 ——
-  /// 判据错一点，表现就是"某个宽度下界面突然换了个样子"，而单测只看一个宽度时抓不到。
-  static _ComposerLabel _composerLabelFor(double available) {
-    if (available >= _fullLabelWidth) return _ComposerLabel.full;
-    if (available >= _shortLabelWidth) return _ComposerLabel.short;
-    return _ComposerLabel.icon;
+  /// ⚠ 常量要跟着**实测**走：判据错一点，表现就是"某个宽度下界面突然换了个样子"，
+  /// 而单测只看一个宽度时抓不到。
+  static _ComposerDensities _composerDensities(
+    double available, {
+    required int badges,
+    required String modelName,
+  }) {
+    // 三枚各自的"三种密度 → 宽度"，按**压缩顺序**排：先压权限项，其次思考强度，
+    // 模型项最后压。
+    final modelShort = _modelShortWidth(modelName);
+    final steps = [
+      (_permissionFullWidth, _permissionShortWidth),
+      (_effortFullWidth, _effortShortWidth),
+      (modelShort + _badgeWidth * badges, modelShort),
+    ];
+    final densities = <_ComposerDensity>[
+      for (var i = 0; i < steps.length; i++) _ComposerDensity.full,
+    ];
+    // 附件 + 三枚的左右内边距 + 按钮之间的间距都先扣掉，剩下的才是三枚内容能分的。
+    final budget = available - _composerFixedWidth;
+
+    // 从第一枚开始，逐枚问"现在这排整体放得下吗"。放不下就把**当前最靠前还能降的
+    // 那一枚**降一档，然后整体重算 —— 它一降，后面几枚可能又放得下了（连锁效应）。
+    // 一直降到某一刻整体放得下，或三枚都到了图标档（那就折行，`Wrap` 兜底）。
+    // 降档只会变窄，所以一定收敛。
+    double usedBy(_ComposerDensity density, (double, double) step) =>
+        density == _ComposerDensity.full
+        ? step.$1
+        : density == _ComposerDensity.short
+        ? step.$2
+        : _iconOnlyWidth;
+    while (true) {
+      var total = 0.0;
+      for (var j = 0; j < steps.length; j++) {
+        total += usedBy(densities[j], steps[j]);
+      }
+      if (total <= budget) break;
+      final demotable = densities.indexWhere((d) => d != _ComposerDensity.icon);
+      if (demotable < 0) break; // 三枚都到图标档了：只能折行
+      densities[demotable] = densities[demotable] == _ComposerDensity.full
+          ? _ComposerDensity.short
+          : _ComposerDensity.icon;
+    }
+    return _ComposerDensities(
+      permission: densities[0],
+      effort: densities[1],
+      model: densities[2],
+    );
   }
 
-  /// 全称档的门限（**操作组自己的可用宽度**）：全称文字内容 633，取 645（+12 余量）。
-  /// 能力徽标不在这里判 —— 见 [_badgeWidth]。
-  static const double _fullLabelWidth = 645;
+  /// 纯图标档一枚控件的估算宽度（判密度时用）。
+  ///
+  /// 只用于**判档**，不用于排版：实测图标档的三枚是 40（模型、思考强度）到 42（权限档，
+  /// 它比另两枚多一条描边、图标也宽两像素）。这里取 48 是为了让 320 宽那一档有富余 ——
+  /// 这一档本来就是"窗口已经窄到不能再窄"的形态，估宽宁可偏大。
+  static const double _iconOnlyWidth = 48;
 
-  /// 全称档每枚能力徽标占的宽度（实测 39，取 40 留余量）。
-  /// 只有 `available ≥ 全称档门限 + 每枚徽标宽 × 枚数` 才画徽标。
+  /// 底行里**不随密度变**的那一截：附件 44 + 三枚之间的间距 3×6 = 18。
+  ///
+  /// 判密度时先把它从可用宽度里扣掉，剩下的才是三枚控件**文字本身**能分的。
+  /// 以前按"三枚内容的总宽"直接比可用宽度，等于把间距与附件当成空气：
+  /// 320 宽时可用只有 201，却判成"放得下 189 的全称"，四枚当场挤成两行
+  /// （2026-12-12 改逐控件判宽时测出来的）。余量不在这里加，各自加在
+  /// 对应的 `_*Width` 里 —— 混在一处就分不清是谁把那一行撑出去的。
+  static const double _composerFixedWidth = 44 + 6 * 3;
+
+  /// 权限档全称「自动允许（无需批准）」。
+  ///
+  /// 按**真实字形**估：内外边距 20 + 图标 18 + 间距 6 + 9 个字（108）+ 箭头 18 + 描边 2。
+  /// Ahem 那种"每个汉字 1em"的上界量出来是 189，比真实字形宽一半 —— 用它做判据，
+  /// 960 缩到 460 都还判成"全称放得下"，把该让的位置全占着（2026-12-12 实测）。
+  static const double _permissionFullWidth = 172;
+
+  /// 权限档短标签「自动」/「询问」：内外边距 20 + 图标 18 + 间距 6 + 2 个字 24
+  /// + 箭头 18 + 描边 2。
+  ///
+  /// 真实字体里两个汉字约 24 宽；Ahem 下是 36（实测整枚 93）。判档按真实字形，
+  /// 因为它要回答的是"用户屏幕上排不排得下"，不是"测试字体里排不排得下"。
+  static const double _permissionShortWidth = 88;
+
+  /// 模型名一个宽度单元的实测值（12 号字，逻辑像素）。
+  ///
+  /// 一个单元 = 一个拉丁字符的宽度。按 12 号无衬线体的实测量校准：
+  /// 「DeepSeek V4.1 Flash」20 个单元；字间距 0.5 已含在这个值里。
+  /// 换字体或换字号要重新量：判档错 10%，底行就会多折一行。
+  static const double _nameUnit = 6.2;
+
+  /// 思考强度全称（`思考强度` / `不支持思考` 这类最长的那一档）。
+  ///
+  /// 按真实字形估：内外边距 20 + 图标 18 + 间距 5 + 4 个字（48）+ 箭头 6 ≈ 97，
+  /// 取 89（三到四个汉字在 12 号字下约 36~48，箭头与描边占掉其余）。
+  /// ⚠ `不支持思考` 与短标签 `不支持` 在这一档几乎一样宽 —— 压掉的是 tooltip 里
+  /// 的解释，不是按钮。真放不下时这一枚只能直接落到图标档。
+  static const double _effortFullWidth = 89;
+
+  /// 思考强度短标签（`思考` / `不支持`）。
+  ///
+  /// ⚠ 它**不比全称窄**：`不支持` 与 `不支持思考` 量主句只差两个字，而代出的档位名
+  /// 也在按钮上，所以这一档压掉的是 tooltip 里的说明，不是按钮宽度。
+  /// 判档逻辑要求 `short < full`（否则"短标签档"会被当成更省的一档，反而先被选中），
+  /// 所以这里取比全称小 1；真放不下时它仍会落到图标档。
+  static const double _effortShortWidth = _effortFullWidth - 1;
+
+  /// 模型项短标签：图标 18 + 间距 6 + 名字 + 箭头 18 + 内边距 20。
+  ///
+  /// 名字宽度**按字符类型估**（见 [_modelNameWidth]），不按上限 [maxNameWidth] 估：
+  /// 上限估法会让最坏情况（20 个汉字）永远判成"放不下"，模型名在正常宽度下也被压成图标。
+  /// 能不能排下要看这个名字本身，不是看最长的那个可能存在的名字。
+  static double _modelShortWidth(String name) {
+    const chrome = 18 + 6 + 2 + 18 + 20; // 图标 + 间距 + 左右各 1 的描边 + 箭头 + 内边距
+    // 再加 10 的余量：估宽与真实排版会差几个像素（字体、字距、四舍五入），
+    // 差 1 像素就是一行折成两行。
+    return chrome + 10 + _modelNameWidth(name);
+  }
+
+  /// 模型名的估算宽度（逻辑像素，12 号字），**最多 160**。
+  ///
+  /// 每个拉丁字符算 [_nameUnit] 个单元，汉字与全角字符算 1.875 个（≈ 12 像素）。
+  /// （Ahem 那种"每字符 1em"的上界会把「DeepSeek V4.1 Flash」量成 237，
+  /// 实际只有约 125 —— 用上界做判据，模型名永远被判成放不下。）
+  ///
+  /// 上限 160 是个经验值：再长的名字在底行上本来就会被省略号截断，
+  /// 按名字全长去估，一个 20 字的模型名就能把底行判成"放不下"。
+  ///
+  /// 不在这里 `TextPainter` 现量：判档在 `LayoutBuilder` 里跑，而字体在首帧可能还没
+  /// 就绪 —— 量出来的值会随加载时机跳变（实测同一个名字一会儿 125、一会儿 300），
+  /// 界面就在"模型名在"与"模型名没了"之间闪。
+  static double _modelNameWidth(String name) {
+    var units = 0.0;
+    for (final rune in name.runes) {
+      units += _isWideRune(rune) ? 1.875 : 1.0;
+    }
+    return (units * _nameUnit).clamp(0, 160);
+  }
+
+  /// 是不是东亚全角字符（汉字、假名、全角标点）。判据与字体无关，只看码位区间。
+  static bool _isWideRune(int code) =>
+      (code >= 0x1100 && code <= 0x115F) || // 谚文字母
+      (code >= 0x2E80 && code <= 0xA4CF) || // 中日韩部首、假名、汉字
+      (code >= 0xAC00 && code <= 0xD7A3) || // 谚文音节
+      (code >= 0xF900 && code <= 0xFAFF) || // 兼容汉字
+      (code >= 0xFE30 && code <= 0xFE4F) || // 兼容形式
+      (code >= 0xFF00 && code <= 0xFF60) || // 全角 ASCII
+      (code >= 0xFFE0 && code <= 0xFFE6);
+
+  /// 每枚能力徽标占的宽度（实测 39，取 40 留余量）。
+  ///
+  /// 徽标只在模型项给全称档时画；位置不够时先不画徽标 —— 它只是"能力缩写"，
+  /// tooltip 里一直有全称。
   static const double _badgeWidth = 40;
-
-  /// 换成"纯图标"档的门限：短标签档内容 531，取 560 作为余量。
-  static const double _shortLabelWidth = 560;
 
   /// 输入区底行的操作控件（不含发送）。
   ///
   /// 顺序：附件 → 权限档 → 模型选择 → 思考强度。
   ///
-  /// [label] 是**三档文字密度**（见 `build` 里那个 `LayoutBuilder` 的注释）：
-  /// 全称 / 短标签 / 纯图标。按钮过小时难以点击，且不显示关键信息，
-  /// 因此短标签档**保留文字**（"自动"/"询问"、"默认"/"高"），仅省略长文案；
-  /// 纯图标档退回 tooltip，图标按钮本身放大到便于点击。
-  ///
-  /// [showBadges] 只对全称档有意义：位置不够时先不画模型能力徽标
-  /// （见 [_composerLabelFor] 的"先保文字、再让徽标"）。
-  List<Widget> _composerActions(
-    _ComposerLabel density, {
-    required bool showBadges,
-  }) {
+  /// [densities] 是**每枚控件各自的**文字密度（见 [_composerDensities]）：
+  /// 窗口变窄时先从权限项开始压，模型项最后压。
+  List<Widget> _composerActions(_ComposerDensities densities) {
     return [
       // 附件 + 卡片合并为一个 "+" 菜单（320~720 宽时底行已有 4 个状态控件 + 发送，
       // 增加第 5 个会导致折行 / 挤压）。
@@ -5389,13 +5517,15 @@ class _ComposerState extends State<_Composer> {
         ),
       ),
       // 权限档：位于附件按钮与模型选择之间
-      _PermissionPicker(store: widget.store, density: density),
+      _PermissionPicker(store: widget.store, density: densities.permission),
+      // 模型项是**最后被压**的那一枚：它给全称档时才画能力徽标
+      // （见 [_composerDensities] 的压缩顺序）。
       _ModelPicker(
         store: widget.store,
-        density: density,
-        showBadges: showBadges,
+        density: densities.model,
+        showBadges: densities.model == _ComposerDensity.full,
       ),
-      _EffortPicker(store: widget.store, density: density),
+      _EffortPicker(store: widget.store, density: densities.effort),
     ];
   }
 
@@ -6433,14 +6563,17 @@ class _Banner extends StatelessWidget {
 //  输入区底行的文字密度（2026-10-11）
 // ---------------------------------------------------------------------------
 
-/// 输入区底行控件的**三档文字密度**。
+/// 输入区底行控件的**三种文字密度**。
 ///
 /// 按钮过小时难以点击，且不显示关键信息；特定宽度下控件变为两行排列。
 ///
 /// 旧版只有两档（全称 / 纯图标），中间宽度没有对应档位 —— 文字被压缩，
 /// 或退化为四个无信息的图标。现在增加中间的**短标签**档：
 /// 关键信息（权限档、思考强度、模型）**在任何宽度都可见**。
-enum _ComposerLabel {
+///
+/// ⚠ 密度是**每枚控件各自**算的，不是整排一个值：压缩顺序见 [_composerDensities]
+/// —— 窗口变窄时先压权限项，模型项最后压。
+enum _ComposerDensity {
   /// 全称：`自动允许（无需批准）`、模型名 + 能力徽标、思考强度全名。
   full,
 
@@ -6449,6 +6582,19 @@ enum _ComposerLabel {
 
   /// 纯图标：文字进 tooltip（信息一个都不丢，只是要点开/悬停才看见）。
   icon,
+}
+
+/// 底行三枚可压控件的**各自密度**（附件固定 44×44，不参与压缩）。
+class _ComposerDensities {
+  final _ComposerDensity permission;
+  final _ComposerDensity model;
+  final _ComposerDensity effort;
+
+  const _ComposerDensities({
+    required this.permission,
+    required this.model,
+    required this.effort,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -6467,12 +6613,12 @@ enum _ComposerLabel {
 class _PermissionPicker extends StatelessWidget {
   final AiWorkspaceStore store;
 
-  /// 文字密度（见 [`_ComposerLabel`]）。
-  final _ComposerLabel density;
+  /// 文字密度（见 [`_ComposerDensity`]）。
+  final _ComposerDensity density;
 
   const _PermissionPicker({
     required this.store,
-    this.density = _ComposerLabel.full,
+    this.density = _ComposerDensity.full,
   });
 
   @override
@@ -6520,10 +6666,13 @@ class _PermissionPicker extends StatelessWidget {
               : () =>
                     controller.isOpen ? controller.close() : controller.open(),
           child: Container(
-            // 三档均保证 ≥44 高
+            // 三档均保证 ≥44 高。判密度时假设主人把宽度记在**文字本身**上
+            // （见 [_composerDensities] 的 `_composerFixedWidth`），所以这里不能
+            // 再按"图标 + 内边距"给一个最小宽度：那样短标签档实际宽出 16~20、
+            // 320 宽时四枚就折成两行。命中区由外层那 6px 的 `Wrap` 间距与 44 的高度撑住。
             constraints: const BoxConstraints(minHeight: 44),
             padding: EdgeInsets.symmetric(
-              horizontal: density == _ComposerLabel.full ? 10 : 12,
+              horizontal: density == _ComposerDensity.full ? 10 : 12,
               vertical: 8,
             ),
             decoration: BoxDecoration(
@@ -6539,17 +6688,17 @@ class _PermissionPicker extends StatelessWidget {
                   size: 18,
                   color: color,
                 ),
-                if (density != _ComposerLabel.icon) ...[
+                if (density != _ComposerDensity.icon) ...[
                   const SizedBox(width: 6),
                   Text(
-                    density == _ComposerLabel.full ? text : shortText,
+                    density == _ComposerDensity.full ? text : shortText,
                     style: theme.textTheme.labelMedium?.copyWith(
                       color: full ? color : null,
                     ),
                   ),
                 ],
                 // 纯图标档不画箭头（那是展开暗示；图标按钮 + tooltip 已经够）。
-                if (density != _ComposerLabel.icon)
+                if (density != _ComposerDensity.icon)
                   Icon(
                     Icons.arrow_drop_down,
                     size: 18,
@@ -6577,12 +6726,12 @@ class _PermissionPicker extends StatelessWidget {
 class _EffortPicker extends StatelessWidget {
   final AiWorkspaceStore store;
 
-  /// 文字密度（见 [`_ComposerLabel`]）。
-  final _ComposerLabel density;
+  /// 文字密度（见 [`_ComposerDensity`]）。
+  final _ComposerDensity density;
 
   const _EffortPicker({
     required this.store,
-    this.density = _ComposerLabel.full,
+    this.density = _ComposerDensity.full,
   });
 
   @override
@@ -6637,7 +6786,7 @@ class _EffortPicker extends StatelessWidget {
               ? () => controller.isOpen ? controller.close() : controller.open()
               : null,
           child: Container(
-            // 三档均保证 ≥44 高
+            // 三档均保证 ≥44 高；不再另加最小宽度（同 `_PermissionPicker` 的理由）。
             constraints: const BoxConstraints(minHeight: 44),
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             decoration: BoxDecoration(
@@ -6660,10 +6809,10 @@ class _EffortPicker extends StatelessWidget {
                 ),
                 // 纯图标档才把文字收进 tooltip（短标签档**保留档位名** ——
                 // "当前思考强度"属于关键信息）
-                if (density != _ComposerLabel.icon) ...[
+                if (density != _ComposerDensity.icon) ...[
                   const SizedBox(width: 5),
                   Text(
-                    density == _ComposerLabel.full ? text : shortText,
+                    density == _ComposerDensity.full ? text : shortText,
                     style: theme.textTheme.labelMedium,
                   ),
                 ],

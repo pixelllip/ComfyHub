@@ -563,6 +563,55 @@ class AiWorkspaceStore extends ChangeNotifier {
   /// 刷新 / 删除 / 导入进行中：界面据此显示进度并防重复点击。
   bool skillsBusy = false;
 
+  /// 默认 Skill 组合（必载 / 默认 / 可选三档）的出厂定义 + 本机落地情况。
+  ///
+  /// 出厂名单只在后端有一份；这里只是它的一次快照。为空有两种情况：
+  /// 还没拉到（[skillBundlesError] 为空）与拉失败（[skillBundlesError] 非空）。
+  List<AiSkillBundle> skillBundles = const [];
+  String? skillBundlesError;
+
+  /// 组合编辑器里**用户当前勾上**的名字（按组合名分组）。
+  ///
+  /// 只存内存：这是"这一轮想用哪几份"的临时选择，退出应用不该惦记着上次的勾选 ——
+  /// 出厂默认是可预期的，记住上次的勾选反而会让下一轮悄悄少加载一份。
+  final Map<String, Set<String>> _bundleChosen = {};
+
+  /// 某个组合当前勾上的名字；还没动过时就是它的出厂默认。
+  List<String> chosenFor(String bundleName) {
+    final chosen = _bundleChosen[bundleName];
+    if (chosen != null) return chosen.toList();
+    final bundle = bundleNamed(bundleName);
+    return bundle?.defaultNames ?? const [];
+  }
+
+  /// 按组合名找一组（找不到返回 null；界面据此显示"这一组不在了"）。
+  AiSkillBundle? bundleNamed(String bundleName) {
+    for (final bundle in skillBundles) {
+      if (bundle.name == bundleName) return bundle;
+    }
+    return null;
+  }
+
+  /// 勾选 / 取消一份 skill。必载项**改不动**（返回 false，界面据此保持勾上）。
+  bool toggleBundleSkill(String bundleName, String skillName) {
+    final bundle = bundleNamed(bundleName);
+    if (bundle == null) return false;
+    if (bundle.requiredNames.contains(skillName)) return false;
+    final chosen = _bundleChosen.putIfAbsent(
+      bundleName,
+      () => bundle.defaultNames.toSet(),
+    );
+    if (!chosen.remove(skillName)) chosen.add(skillName);
+    notifyListeners();
+    return true;
+  }
+
+  /// 恢复某个组合的出厂默认勾选。
+  void resetBundleChoice(String bundleName) {
+    _bundleChosen.remove(bundleName);
+    notifyListeners();
+  }
+
   // --- 长期记忆（M6） ----------------------------------------------------
   /// 跨对话保留的偏好 / 约定；每次 Run 由后端注入系统提示。
   AiMemory memory = const AiMemory();
@@ -924,6 +973,8 @@ class AiWorkspaceStore extends ChangeNotifier {
       skillRoots ??= await _api.skillRoots();
       skills = await _api.listSkills();
       skillsLocalOnly = false;
+      // 组合的落地情况按同一份清单算（必载装没装），所以跟列表一起拉。
+      await reloadSkillBundles();
     } catch (e) {
       final local = await _localSkillsOrEmpty();
       if (local.isNotEmpty) {
@@ -934,6 +985,22 @@ class AiWorkspaceStore extends ChangeNotifier {
       }
     } finally {
       skillsBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// 拉默认 Skill 组合（必载 / 默认 / 可选三档）。
+  ///
+  /// 失败**不抛异常**，原因记进 [skillBundlesError]：组合是辅助信息，
+  /// 拉不到不该让 Skills 页整页报错 —— 但编辑器里要如实说"这份没拉到"，
+  /// 不能显示成"这一组一个 skill 都没有"（那两句读起来是两回事）。
+  Future<void> reloadSkillBundles() async {
+    try {
+      skillBundles = await _api.skillBundles();
+      skillBundlesError = null;
+    } catch (e) {
+      skillBundlesError = '$e';
+    } finally {
       notifyListeners();
     }
   }

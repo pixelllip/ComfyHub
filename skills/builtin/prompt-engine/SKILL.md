@@ -43,7 +43,9 @@ Seven slots, in order, one paragraph each by default, a blank line between them.
 | 6.5 OTHERS | count range, position, every other head turned away, one or two visible cues |
 | 7 LIGHT + FINISH | one light, its direction and temperature, shadows, haze, dust, depth, finish |
 
-Budget: 1 → 40–70, 2 → 140–200, 3 → 35–60, 4 → 70–160, 5 → 60–100, 6 → 90–130, 6.5 → 40–80, 7 → 60–90. Whole prompt 600–850.
+Budget: 1 → 40–70, 2 → 140–200, 3 → 35–60, 4 → 70–160, 5 → 60–100, 6 → 90–130, 6.5 → 40–80, 7 → 60–90.
+
+Trigger words pick the length tier, in three tiers: **distant shot 50–75 words, medium shot and full figure 75–125 words, scenery written by what is there and not what it looks like (写有什么、不写长什么样): objects, sides, what occludes what, where the light lands, where the colour anchor sits — no per-object material rendering, no brush-stroke adjectives**. The scenery instruction has no word count: it says what of the picture to write, and what to leave out. In a distant shot the character block merges hair and clothes and the face keeps only its outline and one expression word; slot 2 holds the boundary, the gap, the head count and the four scene jobs in the fewest words that still carry them. The per-slot numbers above are the ceiling for a full-length prompt, not a target each shot must reach; a prompt at its tier's length is complete. No whole-prompt word count: the tier decides the length.
 
 ## THE THREE RULES THAT DECIDE MOST IMAGES
 
@@ -139,7 +141,9 @@ Invent inside the frame, never across it: identity items, garment count and clos
 - English; every slot covered and in order (tighter paragraphing allowed only when adapted from a base); 6.5 only when the scene carries people.
 - Slot 2 has the boundary, the gap, the head count and its four jobs; slot 3 has posture and facing; slot 4 matches the crop.
 - No mm, f-number, lens name, distance in metres, or head / shoulder percentage.
-- Slots 4–6 no longer than slot 2, slot 4 no longer than slot 2, slot 2 over 140 words.
+- Slots 4–6 no longer than slot 2, slot 4 no longer than slot 2, slot 2 over 140 words when the tier is medium or full figure.
+- Length matches the shot's tier: distant shot 50–75 words, medium shot and full figure 75–125, scenery written by what is there and not what it looks like (写有什么、不写长什么样).
+- A scenery prompt still carries its medium word, its line and fill contract, and its palette with one light direction.
 - Every material class has its mechanism sentence; no Tier A wording from `references/traps.md`.
 - Every identity item and garment appears once in the card's wording; no other head carries eyes; the style sentence appears once in slot 1; nothing addressed to a reader.
 - If the style card carries examples: the prompt was edited from the example's prompt, the spine is verbatim, the old scene's props are gone, and the card was audited clause by clause (deviations named).
@@ -154,7 +158,7 @@ Every finished prompt ships with a summary table **before** it. The user should 
    - 场景 — the memory point plus the three depth layers in one line ("暖白大光箱在左、吉他架在中、吸音棉墙压满背景")
    - 光线 — one light, its direction and temperature
    - 风格 — the medium and the line / fill contract in a phrase
-   - 尺寸 — the aspect ratio and the whole prompt's word count
+   - 尺寸 — the aspect ratio and the whole prompt's word count, with the tier it falls in
    - 底稿 — when the prompt was edited from an example's prompt: the file name, its `#mediaId`, and which block was rewritten; omit this row when there was no base
    Keep each cell short: the table is a contents page, not a second prompt. Write it in the user's language.
 2. **Then the prompt**, in a ```text fence: only the prompt inside, one paragraph per slot, a blank line between them, no labels or headings.

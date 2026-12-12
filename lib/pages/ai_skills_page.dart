@@ -11,6 +11,7 @@ import '../state/ai_workspace_store.dart';
 import '../widgets/adaptive_layout.dart';
 import '../widgets/common.dart';
 import '../widgets/m3.dart';
+import 'ai_skill_bundles.dart';
 
 /// 「Skills」管理页 —— 在**独立窗口**里打开（2026-12-08）。
 ///
@@ -165,6 +166,20 @@ class _AiSkillsPageState extends State<AiSkillsPage> {
                         ),
                     ],
                     onSelected: (value) => setState(() => _filter = value),
+                  ),
+                  const SizedBox(width: 8),
+                  // 组合编辑器：出厂组合（必载 / 默认 / 可选三档）在这里看三档，
+                  // 并改"这一轮启用哪几份"。
+                  TextButton.icon(
+                    key: const Key('skills-open-bundles'),
+                    onPressed: () => showSkillBundleEditor(
+                      context,
+                      store.skillBundles.isEmpty
+                          ? null
+                          : store.skillBundles.first.name,
+                    ),
+                    icon: const Icon(Icons.tune, size: 18),
+                    label: const Text('默认组合'),
                   ),
                 ],
               ),

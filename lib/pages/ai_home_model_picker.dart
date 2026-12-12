@@ -12,18 +12,18 @@ part of 'ai_home_page.dart';
 class _ModelPicker extends StatelessWidget {
   final AiWorkspaceStore store;
 
-  /// 文字密度（见 [`_ComposerLabel`]）：`icon` 档才把模型名收进 tooltip。
-  final _ComposerLabel density;
+  /// 文字密度（见 [`_ComposerDensity`]）：`icon` 档才把模型名收进 tooltip。
+  final _ComposerDensity density;
 
   /// 全称档要不要画能力徽标。
   ///
-  /// 输入区底行位置不够时先去掉这两枚徽标（能力清单在 tooltip 里一条不少），
-  /// 换来"自动允许（无需批准）"这类**限定词**不被压掉（见 [AiHomePage._composerLabelFor]）。
+  /// 由 [`AiHomePage._composerDensities`] 一起给出：模型项是**最后被压**的那一枚，
+  /// 它落到短标签或图标档时徽标本来就不画（能力清单在 tooltip 里一条不少）。
   final bool showBadges;
 
   const _ModelPicker({
     required this.store,
-    this.density = _ComposerLabel.full,
+    this.density = _ComposerDensity.full,
     this.showBadges = true,
   });
 
@@ -53,7 +53,8 @@ class _ModelPicker extends StatelessWidget {
         builder: (_) => _ModelPickerDialog(store: store),
       ),
       child: Container(
-        // 三档均保证 ≥44 高
+        // 三档均保证 ≥44 高；不再另加最小宽度（见 `AiHomePage._composerDensities`
+        // 的 `_composerFixedWidth`：判档按文字本身的宽度估，控件不能再自己撑宽）。
         constraints: const BoxConstraints(minHeight: 44),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
@@ -70,7 +71,7 @@ class _ModelPicker extends StatelessWidget {
               size: 18,
               color: model == null ? theme.colorScheme.error : null,
             ),
-            if (density != _ComposerLabel.icon) ...[
+            if (density != _ComposerDensity.icon) ...[
               const SizedBox(width: 6),
               // 模型名可能很长（内置目录里就有 "…-preview-2026-01" 这种）：
               // 输入区底部这一行还要塞下附件 / 权限 / 思考强度 / 发送，
@@ -86,7 +87,7 @@ class _ModelPicker extends StatelessWidget {
               ),
               // 能力徽标只在**全称**档给、而且位置够时才给：短标签档的空间要留给
               // 模型名本身（模型名比"文本/图片"两个小徽标更关键）。
-              if (density == _ComposerLabel.full && showBadges) ...[
+              if (density == _ComposerDensity.full && showBadges) ...[
                 const SizedBox(width: 6),
                 for (final m in model?.modalities ?? const <AiModality>[])
                   Padding(

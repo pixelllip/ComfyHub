@@ -438,3 +438,76 @@ fn 随包_skill_的目录行不会被系统提示截断() {
     assert!(checked >= 10, "随包 Skill 只扫到 {checked} 份，扫描根可能不对");
     drop_user_root(&user);
 }
+
+/// 词数预算只有一份口令：**景别三档**（远景 50–75 / 中景与全身 75–125 /
+/// 景物"写有什么、不写长什么样"）。
+///
+/// 为什么要在后端钉这一条：这三句话同时活在 4 个文件里 —— `prompt-engine`
+/// （现行权威）、`r2i-prompt`（历史，已标"已合并"）、`aesthetic-direction` 与它的
+/// `r2i-handoff.md`。改其中一处而漏掉另一处，表现是"有的任务按 75 词收、
+/// 有的还按 600 词凑"，而单看任何一份文件都发现不了。
+///
+/// 同时钉住**旧口径必须消失**：`600–850` 那种整篇下限一旦还在，就会与三档打架，
+/// 而模型会挑"更熟悉"的那一条执行。
+#[test]
+fn 词数预算的景别三档在四个文件里一致() {
+    let builtin = packaged_builtin_root();
+    let files: [(&str, &str); 4] = [
+        ("prompt-engine", "SKILL.md"),
+        ("prompt-engine", "references/framing.md"),
+        ("r2i-prompt", "SKILL.md"),
+        ("aesthetic-direction", "references/r2i-handoff.md"),
+    ];
+    let mut checked = 0;
+    for (skill, rel) in files {
+        let path = builtin.join(skill).join(rel);
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue; // 发布包里没有源码树：只在源码树上检查
+        };
+        checked += 1;
+        // 三档的三段数字：远景 / 中景与全身 / 景物（景物不限词数，只给写法）
+        assert!(
+            text.contains("50") && (text.contains("75") || text.contains("50–75")),
+            "{} 没写远景那一档（50–75 词）",
+            path.display()
+        );
+        assert!(
+            text.contains("75–125") || text.contains("75~125"),
+            "{} 没写中景与全身那一档（75–125 词）",
+            path.display()
+        );
+        assert!(
+            text.contains("写有什么") && text.contains("不写长什么样"),
+            "{} 没写景物那一档的写法",
+            path.display()
+        );
+        // 旧口径：整篇 600–850 的"防漏下限"必须已经作废
+        assert!(
+            !text.contains("600–850") && !text.contains("600~850"),
+            "{} 还留着旧口径「600–850」—— 它会和三档打架",
+            path.display()
+        );
+    }
+    assert!(checked >= 3, "只读到 {checked} 个 word-budget 文件，扫描根可能不对");
+}
+
+/// `aesthetic-direction` 的接线文档：词数不再设下限，**必写的画风约束**要写清。
+///
+/// 旧口径是"600–850 是防漏下限，不是构图上限"；现在防漏改由三样画风约束承担
+/// （介质词、线 / 填充契约、色板与光的方向）。这三样漏了，出图就不是这张卡的样子，
+/// 而词数少了本身不算漏。
+#[test]
+fn 接线文档要求必写的画风约束而不是词数下限() {
+    let path = packaged_builtin_root()
+        .join("aesthetic-direction")
+        .join("references")
+        .join("r2i-handoff.md");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return; // 发布包
+    };
+    assert!(text.contains("不设整体下限"), "接线文档没有写清「不设整体下限」");
+    assert!(text.contains("作废"), "接线文档没有把旧口径标成作废");
+    assert!(text.contains("介质词"), "接线文档缺「介质词」这条必写约束");
+    assert!(text.contains("填充契约"), "接线文档缺「线 / 填充契约」这条必写约束");
+    assert!(text.contains("色板"), "接线文档缺「色板」这条必写约束");
+}

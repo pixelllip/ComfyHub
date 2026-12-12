@@ -288,6 +288,17 @@ class AiApiClient {
     Map<String, dynamic>.from(await _get('/api/ai/skills/roots') as Map),
   );
 
+  /// 默认 Skill 组合（必载 / 默认 / 可选三档）的出厂定义 + 本机落地情况。
+  ///
+  /// 出厂名单只在后端有一份（`ai::skill_bundles::defaults()`）；前端不再另写一份。
+  Future<List<AiSkillBundle>> skillBundles() async {
+    final raw = await _get('/api/ai/skills/bundles') as Map;
+    return (raw['bundles'] as List? ?? const [])
+        .whereType<Map>()
+        .map((e) => AiSkillBundle.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
   /// 重新扫描投放口：给"拷进来但没写 frontmatter"的 skill 自动登记，并返回最新清单。
   /// 应用开着的时候往文件夹里拷东西，点一下就生效，不用重启（启动时后端也会扫一次）。
   Future<AiSkillRescanResult> rescanSkills() async =>

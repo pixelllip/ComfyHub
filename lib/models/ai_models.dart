@@ -1744,9 +1744,175 @@ class AiSkillRescanResult {
   }
 }
 
+/// 默认 Skill 组合里一项的档位（与后端 `ai::skill_bundles::SkillTier` 的
+/// `tier` 键一一对应）。
+enum AiSkillTier {
+  /// 必载：命中这一组就必须加载，缺一份都要先说。用户取消不掉。
+  required('必载', 'required'),
+
+  /// 默认启用，允许取消。
+  defaultTier('默认', 'default'),
+
+  /// 只摆出来让人勾，默认不启用。
+  optional('可选', 'optional');
+
+  final String label;
+
+  /// 后端下发的取值（`required` / `default` / `optional`）。
+  final String wire;
+
+  const AiSkillTier(this.label, this.wire);
+
+  static AiSkillTier? parse(Object? raw) {
+    final value = (raw ?? '').toString().trim();
+    for (final tier in values) {
+      if (tier.wire == value) return tier;
+    }
+    return null;
+  }
+
+  /// 用户能不能取消这一项。必载不能。
+  bool get removable => this != AiSkillTier.required;
+}
+
+/// 默认 Skill 组合里的一项：名字、档位、本机装没装。
+///
+/// 三个事实缺一都会让人读错：只给名字，"必载却没装"看起来和"装了"一样；
+/// 只给档位，"默认项本机没有"会被当成可选项。
+class AiSkillBundleItem {
+  final String name;
+  final AiSkillTier? tier;
+
+  /// 本机有没有这一份（后端按"能进对话的那份清单"判定，与系统提示同一口径）。
+  final bool installed;
+
+  const AiSkillBundleItem({
+    required this.name,
+    this.tier,
+    this.installed = false,
+  });
+
+  factory AiSkillBundleItem.fromJson(Map<String, dynamic> json) =>
+      AiSkillBundleItem(
+        name: (json['name'] ?? '').toString(),
+        tier: AiSkillTier.parse(json['tier']),
+        installed: json['installed'] == true,
+      );
+
+  /// 名字里带通配（`anima-*`）：它代表一族，"装了没有"看 [installed]。
+  bool get isPattern => name.contains('*');
+
+  /// 必载且本机没有 = 这一组现在跑不全，必须说出来。
+  bool get missingRequired => tier == AiSkillTier.required && !installed;
+}
+
+/// 一个默认 Skill 组合（必载 / 默认 / 可选三档）。
+class AiSkillBundle {
+  final String name;
+  final String title;
+  final List<String> triggers;
+
+  /// 本机实际能让 **必载** 生效的那些具体名字（通配已展开）。
+  final List<String> resolvedRequired;
+
+  /// 必载里本机一份都对不上的条目（原样给出，含通配模式）。
+  final List<String> missingRequired;
+
+  /// 三档合并后的全部条目，按"必载 → 默认 → 可选"排。
+  final List<AiSkillBundleItem> skills;
+
+  const AiSkillBundle({
+    required this.name,
+    this.title = '',
+    this.triggers = const [],
+    this.resolvedRequired = const [],
+    this.missingRequired = const [],
+    this.skills = const [],
+  });
+
+  factory AiSkillBundle.fromJson(Map<String, dynamic> json) => AiSkillBundle(
+    name: (json['name'] ?? '').toString(),
+    title: (json['title'] ?? '').toString(),
+    triggers:
+        (json['triggers'] as List?)?.map((e) => e.toString()).toList() ??
+        const [],
+    resolvedRequired:
+        (json['resolvedRequired'] as List?)?.map((e) => e.toString()).toList() ??
+        const [],
+    missingRequired:
+        (json['missingRequired'] as List?)?.map((e) => e.toString()).toList() ??
+        const [],
+    skills:
+        (json['skills'] as List?)
+            ?.whereType<Map>()
+            .map((e) => AiSkillBundleItem.fromJson(Map<String, dynamic>.from(e)))
+            .toList() ??
+        const [],
+  );
+
+  /// 必载项：具体名字（来自 [skills]）加上后端展开通配后的 [resolvedRequired]。
+  ///
+  /// ⚠ 后端对**具体名字**也会在 `resolvedRequired` 里回一份（它按"组合里所有必载条目
+  /// 去本机目录里找命中的"来展开），所以这里必须去重，否则"将启用的 skill"里
+  /// 同一个名字会出现两遍。
+  List<String> get requiredNames {
+    final out = <String>[];
+    void push(String name) {
+      final trimmed = name.trim();
+      if (trimmed.isNotEmpty && !out.contains(trimmed)) out.add(trimmed);
+    }
+
+    for (final item in skills) {
+      if (item.tier == AiSkillTier.required && !item.isPattern) push(item.name);
+    }
+    for (final name in resolvedRequired) {
+      push(name);
+    }
+    return out;
+  }
+
+  List<String> get defaultNames => [
+    for (final item in skills)
+      if (item.tier == AiSkillTier.defaultTier) item.name.trim(),
+  ];
+
+  List<String> get optionalNames => [
+    for (final item in skills)
+      if (item.tier == AiSkillTier.optional) item.name.trim(),
+  ];
+
+  /// 这一轮真正会启用的名字：[chosen] 是用户在编辑器里勾上的那些。
+  ///
+  /// 必载项**无条件**在结果里 —— 这是这一组的定义，不是偏好。
+  List<String> enabledFor(List<String> chosen) {
+    final out = <String>[];
+    void push(String name) {
+      final trimmed = name.trim();
+      if (trimmed.isNotEmpty && !out.contains(trimmed)) out.add(trimmed);
+    }
+
+    for (final name in requiredNames) {
+      push(name);
+    }
+    for (final name in defaultNames) {
+      if (chosen.contains(name)) push(name);
+    }
+    for (final name in chosen) {
+      push(name);
+    }
+    return out;
+  }
+
+  /// 出厂默认下会启用的名字（编辑器初始勾选状态）。
+  List<String> get factoryEnabled => enabledFor(defaultNames);
+
+  /// 「将启用的 skill」那一行预览：必载的缺没缺要说清。
+  String get missingLabel =>
+      missingRequired.isEmpty ? '' : '本机没有：${missingRequired.join('、')}';
+}
+
 /// 长期记忆（M6）：真源是 `<storage>\ai\memory.md`。
-class AiMemory {
-  final String content;
+class AiMemory {  final String content;
   final String path;
   final int entryCount;
   final int maxChars;

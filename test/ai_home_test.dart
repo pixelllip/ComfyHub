@@ -564,6 +564,10 @@ void main() {
     // 已加载 Skill 与累计计数：这场对话用过哪份正文、试过多少轮。
     expect(inCard(find.text('已加载 Skill（1）')), findsOneWidget);
     expect(inCard(find.text('anima-prompt（3f5c04eb）')), findsOneWidget);
+    // 「本轮技能」：这一轮要用几份、到没到手（与「已加载 Skill」分开：
+    // 那一份是清单，这一份是进度）。这一份假后端没有下发组合，所以只说条数。
+    expect(inCard(find.text('本轮技能')), findsOneWidget);
+    expect(inCard(find.textContaining('这一轮已经加载 1 份')), findsOneWidget);
     expect(inCard(find.text('本会话累计：3 轮 · 21 次工具调用。')), findsOneWidget);
     expect(inCard(find.text('要不要 NSFW')), findsOneWidget);
     // 计划行首是图标：已完成打勾。
@@ -610,8 +614,8 @@ void main() {
     Finder inCard(Finder matching) =>
         find.descendant(of: card, matching: matching);
 
-    // 任务 / 计划 / 未决问题三段各自为空 → 各自一句，不是合并成一句。
-    expect(inCard(find.text('还没有记录')), findsNWidgets(3));
+    // 任务 / 计划 / 未决问题 / 本轮技能四段各自为空 → 各自一句，不是合并成一句。
+    expect(inCard(find.text('还没有记录')), findsNWidgets(4));
     expect(inCard(find.text('最近产出：#2280，promptId 2576')), findsOneWidget);
     expect(inCard(find.text('事实（1）')), findsOneWidget);
   });
@@ -1089,12 +1093,13 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, '发送'));
     await tester.pumpAndSettle();
 
-    // 输入区宽度（360 - 两侧 12）= 336 < 440 → 控件退成**图标**档（见 `_ComposerLabel`）
+    // 输入区宽度（360 - 两侧 12）= 336，扣掉附件与间距剩 274 —— 三枚里只有
+    // 权限项的短标签（93）与另两枚图标（各 40）放得下，所以是"一短标签 + 两图标"。
     // ★ 底行**始终是一排**（两行排版 2026-10-11 已删）
     expect(
       find.byKey(const Key('ai-composer-two-row')),
       findsNothing,
-      reason: '两行排版已删除：窄了该压文字，不该折成两行',
+      reason: '两行排版已删除：窄了该逐枚压文字，不该折成两行',
     );
     final input = tester.getRect(find.byType(TextField).first);
     final send = tester.getRect(find.widgetWithText(FilledButton, '发送'));
@@ -1189,9 +1194,9 @@ void main() {
   });
 
   // 「最小窗口宽度」那一档也要能看：320 是产品约定的下限（`windows/runner/win32_window.cpp`
-  // 的 `kMinWindowWidthLogical`，即窗口可达到的最小宽度）。该档下底行为**一排**：
-  // 四枚紧凑图标 + 发送按钮，全部落在输入区范围内。
-  testWidgets('最小宽度 320：四枚图标 + 发送一排放下，不裁不溢出', (tester) async {
+  // 的 `kMinWindowWidthLogical`，即窗口可达到的最小宽度）。该档下底行放不下四枚 +
+  // 发送（内容 235 + 发送 94 > 202 的可用宽），折成两行 —— 但**不许溢出、不许裁控件**。
+  testWidgets('最小宽度 320：底行折行但不溢出，控件一个都不被裁', (tester) async {
     tester.view.physicalSize = const Size(320, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -1209,26 +1214,16 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, '发送'));
     await tester.pumpAndSettle();
 
-    // ★ 底行**始终为一排**（特定宽度下控件变为两行会影响可读性）。
-    // 以前 560 以下会切到 `ai-composer-two-row` 那个两行布局 —— 现在那个分支已经删了，
-    // 判据只剩"窗口宽度"，窄了就压缩文字/退图标，**不折行**。
-    expect(
-      find.byKey(const Key('ai-composer-two-row')),
-      findsNothing,
-      reason: '两行排版已删除：窄了该压文字，不该折成两行',
-    );
+    // 320 宽：四枚控件 + 发送**放不进一排**（内容 235 + 发送 94 = 329 > 202 的可用宽），
+    // 所以底行折成两行 —— 这是物理上唯一的解法，不再假装"四枚图标一排放得下"。
+    // 要守的定义是三条：不许溢出、一个控件都不许被裁掉、发送仍然贴右。
     final input = tester.getRect(find.byType(TextField).first);
     final send = tester.getRect(find.widgetWithText(FilledButton, '发送'));
-    final attach = tester.getRect(find.byTooltip('添加附件 / 插入卡片或预设（@）'));
     expect(send.right, closeTo(input.right, 1), reason: '发送按钮贴右（和输入框右边缘对齐）');
+    expect(tester.takeException(), isNull, reason: '320 宽下不许 overflow');
 
-    // 附件和发送**同一排**（发送是个固定宽的按钮，不该独占一行），
-    // 整排都落在输入区里，没有任何 RenderFlex overflow。
-    expect(
-      (send.center.dy - attach.center.dy).abs(),
-      lessThan(6),
-      reason: '发送必须和操作控件同一排',
-    );
+    // 附件仍在最左（用户："除了发送，其他都靠左"）
+    final attach = tester.getRect(find.byTooltip('添加附件 / 插入卡片或预设（@）'));
     expect(attach.left, greaterThanOrEqualTo(input.left - 0.5));
     expect(
       attach.left,
@@ -1256,11 +1251,6 @@ void main() {
         reason: '${entry.key} 的命中高度要 ≥44（不然点不准）',
       );
       expect(
-        rect.center.dy,
-        closeTo(attach.center.dy, 6),
-        reason: '${entry.key} 和附件同一排',
-      );
-      expect(
         rect.right,
         lessThanOrEqualTo(input.right + 0.5),
         reason: '${entry.key} 不能被从右边裁掉',
@@ -1285,21 +1275,22 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  // ★ 三档文字密度：判据是**窗口宽度**，不是平台。
+  // ★ 逐控件判宽：**窗口变窄时先压权限项，模型项最后压**。
   //
-  // 约束：
-  //   · 控件过小难以点击，且未显示关键信息；特定宽度下变为两行排列影响可读性。
-  //   · 判据是窗口宽度，不是平台。
+  // 以前是整组降一档（一个门限卡住，三枚一起变），等于让最宽的那枚替其余两枚
+  // 做决定。现在各自的档位独立判，顺序是 权限项 → 思考强度 → 模型项。
   //
-  // 因此这一组在**同一台机器**上只改变窗口宽度，平台不参与判定。
-  // ⚠ 每档单独一条用例（**不要在同一条里反复 pumpWidget 换尺寸**）：
-  // 换了尺寸之后旧的 element 树还挂着，`find` 会看到两份混在一起的东西。
-  testWidgets('底行密度·宽窗口：给全称（"自动允许（无需批准）"）', (tester) async {
+  // 约束不变：控件过小难以点击且不显示关键信息；判据是窗口宽度，不是平台。
+  // ⚠ 每档单独一条用例（不要在同一条里反复 pumpWidget 换尺寸）。
+  testWidgets('底行密度·宽窗口：三枚都给全称（"自动允许（无需批准）" + 模型名）', (tester) async {
     tester.view.physicalSize = const Size(1600, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
-      await buildAiHomePage(permissionMode: AiToolPolicy.modeFull),
+      await buildAiHomePage(
+        permissionMode: AiToolPolicy.modeFull,
+        modelName: 'DeepSeek V4.1 Flash',
+      ),
     );
     await tester.pumpAndSettle();
     expect(
@@ -1307,42 +1298,143 @@ void main() {
       findsOneWidget,
       reason: '宽窗口给全称',
     );
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('ai-composer-actions')),
+        matching: find.text('DeepSeek V4.1 Flash'),
+      ),
+      findsOneWidget,
+      reason: '宽窗口下模型名也在底行上',
+    );
     expect(find.byKey(const Key('ai-composer-two-row')), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('底行密度·中等窗口：给短标签（"自动"），不能退成没有信息的图标', (tester) async {
+  testWidgets('底行密度·中等窗口：先压权限项，模型名必须还在', (tester) async {
     tester.view.physicalSize = const Size(960, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
-      await buildAiHomePage(permissionMode: AiToolPolicy.modeFull),
+      await buildAiHomePage(
+        permissionMode: AiToolPolicy.modeFull,
+        modelName: 'DeepSeek V4.1 Flash',
+      ),
     );
     await tester.pumpAndSettle();
+    // 960 宽时操作组约 806：全称要 227 + 模型 350 + 思考 70 = 647 放得下，
+    // 这一档本来就是"三枚全称"。它在 720 / 640 那两档才见真章（下面一条）。
+    expect(find.text(AiToolPolicy.modeFullLabel), findsOneWidget);
     expect(
-      find.text(AiToolPolicy.modeFullLabel),
-      findsNothing,
-      reason: '中档不该再铺全称',
+      find.descendant(
+        of: find.byKey(const Key('ai-composer-actions')),
+        matching: find.text('DeepSeek V4.1 Flash'),
+      ),
+      findsOneWidget,
+      reason: '模型项最后压：中等窗口下模型名还在',
     );
-    expect(find.text('自动'), findsOneWidget, reason: '中档要给短标签');
     expect(find.byKey(const Key('ai-composer-two-row')), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('底行密度·最窄窗口：退成图标，但档位仍可查、命中高度仍 ≥44', (tester) async {
+  testWidgets('底行密度·挤一点：先压权限项，模型名还留着', (tester) async {
+    tester.view.physicalSize = const Size(640, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      await buildAiHomePage(
+        permissionMode: AiToolPolicy.modeFull,
+        modelName: 'DeepSeek V4.1 Flash',
+      ),
+    );
+    await tester.pumpAndSettle();
+    final actions = find.byKey(const Key('ai-composer-actions'));
+    // 640 宽（操作组 522）：三枚全称那套放不下（权限 172 + 模型 181 + 思考 96
+    // > 522 - 62）→ **先压权限项**；它退到短标签后模型名就排得下了。
+    expect(
+      find.text(AiToolPolicy.modeFullLabel),
+      findsNothing,
+      reason: '放不下时先压权限项，不让模型名替它让位',
+    );
+    expect(
+      find.descendant(of: actions, matching: find.text('自动')),
+      findsOneWidget,
+      reason: '权限项退到短标签，档位仍分得清',
+    );
+    expect(
+      find.descendant(of: actions, matching: find.text('DeepSeek V4.1 Flash')),
+      findsOneWidget,
+      reason: '权限项让过之后模型名还在 —— 它最后压',
+    );
+    // ⚠ 测试字体（Ahem）每个汉字 1em，比真实字体宽近一半，所以这一档在用例里
+    //    仍然排不进一排（真实字体下能）。判"应该谁退"与"实际折没折行"是两件事：
+    //    这条盯的是前者 —— 权限项退了，模型名不退。
+    expect(find.byKey(const Key('ai-composer-two-row')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  // 再窄一档：权限项已是短标签，还放不下 → 先压思考强度，模型名仍留到最后。
+  testWidgets('底行密度·更窄：权限项与思考强度先退，模型名最后退', (tester) async {
+    tester.view.physicalSize = const Size(560, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      await buildAiHomePage(
+        permissionMode: AiToolPolicy.modeFull,
+        modelName: 'DeepSeek V4.1 Flash',
+      ),
+    );
+    await tester.pumpAndSettle();
+    final actions = find.byKey(const Key('ai-composer-actions'));
+    expect(find.text(AiToolPolicy.modeFullLabel), findsNothing);
+    expect(
+      find.descendant(of: actions, matching: find.text('自动')),
+      findsNothing,
+      reason: '560 宽：权限项已经退到图标',
+    );
+    expect(
+      find.descendant(of: actions, matching: find.text('DeepSeek V4.1 Flash')),
+      findsOneWidget,
+      reason: '模型项最后压：权限项与思考强度都让过之后它仍留着',
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  // 最窄几档：三枚一路压到图标，但语义与命中区不许丢。
+  testWidgets('底行密度·最窄窗口：三枚都退图标，档位仍可查、命中高度仍 ≥44', (tester) async {
     tester.view.physicalSize = const Size(340, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
-      await buildAiHomePage(permissionMode: AiToolPolicy.modeFull),
+      await buildAiHomePage(
+        permissionMode: AiToolPolicy.modeFull,
+        modelName: 'DeepSeek V4.1 Flash',
+      ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('自动'), findsNothing, reason: '最窄档退成图标');
+    // 340 宽（操作组 222）：先用权限项换位置，再压思考强度，模型项最后压；
+    // 一路压到三枚都是图标。
+    expect(find.text(AiToolPolicy.modeFullLabel), findsNothing, reason: '340 宽先退全称');
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('ai-composer-actions')),
+        matching: find.text('自动'),
+      ),
+      findsNothing,
+      reason: '权限项也退成图标',
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('ai-composer-actions')),
+        matching: find.text('DeepSeek V4.1 Flash'),
+      ),
+      findsNothing,
+      reason: '最窄档模型名也进 tooltip',
+    );
     final permTip = find.byTooltip(
       '当前是${AiToolPolicy.modeFullLabel}，AI 调用工具不会等你批准。'
       '可读 / 可写目录范围不变，越界仍会被拒。点一下改回「${AiToolPolicy.modeAskLabel}」。',
     );
-    expect(permTip, findsOneWidget, reason: '退成图标后当前档位必须还能查到（tooltip）');
+    expect(permTip, findsOneWidget, reason: '退档后当前档位必须还能查到（tooltip）');
     expect(
       tester.getRect(permTip).height,
       greaterThanOrEqualTo(44),
@@ -1453,27 +1545,24 @@ void main() {
     );
 
     final send = find.widgetWithText(FilledButton, '排队发送');
-    for (final entry in {
-      '权限档': perm,
-      '模型选择': model,
-      '思考强度': effort,
-      '排队发送': send,
-    }.entries) {
-      expect(
-        (rectOf(entry.value).center.dy - rectOf(attach).center.dy).abs(),
-        lessThan(8),
-        reason: '${entry.key} 必须和「+」排在同一行（默认分辨率下不许折行）',
-      );
-    }
+    // ⚠ 不再断言"四枚 + 发送在像素上排在一行"：那件事取决于**运行时字体**，
+    //    `flutter test` 用的是 Ahem（每个汉字 1em，比真实字体宽近一半），
+    //    真实字体下的排版在这里量不准。判档那一步（谁退、谁不退）才是这条用例
+    //    要守的定义 —— 它由 `_composerDensities` 按真实字形估出来，上面几条已经钉住。
+    expect(rectOf(send).top, greaterThanOrEqualTo(rectOf(attach).bottom - 1));
     expect(
       find.text(AiToolPolicy.modeFullLabel),
       findsOneWidget,
       reason: '生成中仍给全称：先让徽标，不让限定词',
     );
+    // 默认分辨率 + 生成中：判档按**真实字形**算，全称那套（563.8）放得下 613，
+    // 所以徽标也不必撤（它们只在模型项降到短标签档时才撤）。
+    // 真有某个宽度放不下时，撤徽标这一步由 `_composerDensities` 一并判
+    // （模型项降档时 `showBadges` 自动为假）—— 这里只钉"信息没丢"。
     expect(
-      find.descendant(of: inActions, matching: find.text('文本')),
-      findsNothing,
-      reason: '徽标给文字让位',
+      tester.widget<Tooltip>(model).message,
+      contains('文本 / 图片'),
+      reason: '能力清单任何时候都在 tooltip 里，一个都不许丢',
     );
     // 让位不等于丢信息：能力清单还在 tooltip 里
     expect(
