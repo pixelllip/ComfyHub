@@ -142,7 +142,16 @@
 | 改标题 | `nodes[i].title`（空串 = 删掉，回落到类名） | |
 | 改坐标 | `nodes[i].pos` | 目前**没有**做画布拖动（见 §7） |
 
-出口两条：**复制**（粘回 ComfyUI）与**保存**（`POST /api/workflow/save` → `<根>\comfyui\workflows\`）。
+出口两条：**复制文件**与**保存**（`POST /api/workflow/save` → `<根>\comfyui\workflows\`）。
+2026-12-13 起「复制」复制的是**文件本身**（`FileClipboard.writeFiles` → Windows 剪贴板的 `CF_HDROP`，
+资源管理器里 Ctrl+V 能粘出一份 .json），不再只写 JSON 文本：拿到一份工作流最常见的两步是
+"放进 ComfyUI 的 workflows 目录"与"发给别人"，纯文本这两件都做不到；原生那一半在写文件列表时
+**还额外写了一份纯文本兜底**，所以"直接粘回 ComfyUI 画布"这条老用法仍然成立。
+文件从哪来：① 从工作流库打开、又没改过 → 复制原文件（`sourcePath`，粘出来就是原样一份）；
+② 否则把**当前这份 JSON**（含改过的参数）落到 `<运行根>\.run\workflow-copy\<名字>.json` 再复制 ——
+**不写进用户的工作流库**（复制是"带走一份"，不该让库里凭空多一条）。盘上落不下去 / 手机没有
+文件剪贴板时退回复制文本，并**如实说明**这是降级。防线：`test/workflow_blueprint_test.dart` 的
+「复制的是文件本身」「有原文件且没改过：直接复制原文件」「文件剪贴板失败时如实降级成 JSON 文本」。
 落点由**后端白名单**决定（`ToolPolicy::resolve_write`），前端不拼路径 —— 文件名只取最后一段，
 `../../evil.json` 会被净化成 `evil.json` 且仍在白名单内（2026-10-17 实测）。
 

@@ -1,10 +1,14 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import '../core/backend_launcher.dart';
+import '../core/backend_paths.dart';
+import '../core/file_clipboard.dart';
 import '../core/layout_constants.dart';
 import '../core/theme.dart';
 import '../core/workflow_blueprint.dart';
@@ -27,10 +31,19 @@ typedef BlueprintSave = Future<SavedWorkflow> Function(
   String? name,
 );
 
+/// 把当前这份 JSON 落到一个**真实文件**上、返回它的路径（复制文件的实现可分测试）。
+///
+/// 默认实现写进 `<运行根>\.run\workflow-copy\`：复制是"带走一份"，
+/// 不该让用户的工作流库凭空多出一条。返回 `null` = 这次落不了盘（调用方降级成复制文本）。
+typedef BlueprintMaterialize = Future<String?> Function(
+  String raw,
+  String name,
+);
+
 /// 打开工作流蓝图（整屏）。
 ///
 /// 从「查看工作流」弹窗点「看蓝图」进入：弹窗**不关闭**，关闭蓝图后回到 JSON 原文，
-/// 仍可复制原文并拖回 ComfyUI（当前的核心用途）。
+/// 蓝图的「复制」复制的是**文件本身**（可以粘到文件夹，也能直接粘回 ComfyUI）。
 ///
 /// 蓝图**不在弹窗里**：弹窗正文被 clamp 在 760×460，而库内真实工作流的坐标包围盒
 /// 实测约 9600×2400 —— 塞进去初始缩放只有 8%，没法看（研究文档 §6.4）。
@@ -45,6 +58,8 @@ Future<void> showWorkflowBlueprint(
   BlueprintSave? save,
   bool readOnly = false,
   String? readOnlyReason,
+  String? sourcePath,
+  BlueprintMaterialize? materialize,
 }) {
   if (DetailWindowManager.supported) {
     DetailWindowManager.openWorkflowBlueprint(
@@ -55,6 +70,8 @@ Future<void> showWorkflowBlueprint(
       save: save,
       readOnly: readOnly,
       readOnlyReason: readOnlyReason,
+      sourcePath: sourcePath,
+      materialize: materialize,
     );
     return Future.value();
   }
@@ -68,6 +85,8 @@ Future<void> showWorkflowBlueprint(
         save: save,
         readOnly: readOnly,
         readOnlyReason: readOnlyReason,
+        sourcePath: sourcePath,
+        materialize: materialize,
       ),
     ),
   );
@@ -80,12 +99,22 @@ class WorkflowBlueprintPage extends StatefulWidget {
   final BlueprintDiagnose diagnose;
   final BlueprintSave? save;
 
-  /// **只读**：绑定到画廊产物的那份工作流。画布仍可看、可选中、可复制原文，
+  /// **只读**：绑定到画廊产物的那份工作流。画布仍可看、可选中、可复制文件，
   /// 但参数 / 节点状态 / 标题一律不可改，也不给「保存」。
   final bool readOnly;
 
   /// 只读的原因（界面原话）。null = 用默认那句"已绑定画廊产物"。
   final String? readOnlyReason;
+
+  /// 这份工作流**在盘上的原文件**（从工作流库打开时就是它）。
+  ///
+  /// 给「复制」用：没改过时直接复制这个文件，粘出来就是原样的一份；
+  /// `null`（绑定画廊产物 / AI 附件 / 库里只存了原文）时把当前 JSON 落到
+  /// 运行根下的 `.run\workflow-copy\` 再复制。
+  final String? sourcePath;
+
+  /// 落盘实现（用例注入一个临时目录；生产不用传）。
+  final BlueprintMaterialize? materialize;
 
   const WorkflowBlueprintPage({
     super.key,
@@ -95,6 +124,8 @@ class WorkflowBlueprintPage extends StatefulWidget {
     this.save,
     this.readOnly = false,
     this.readOnlyReason,
+    this.sourcePath,
+    this.materialize,
   });
 
   @override
@@ -278,10 +309,75 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
   // -------------------------------------------------------------------------
   //  工具栏动作
   // -------------------------------------------------------------------------
+  /// 复制这份工作流：**复制文件本身**（Windows 剪贴板的 `CF_HDROP`），不再只写 JSON 文本。
+  ///
+  /// 为什么改（2026-12-13 用户要求"复制文件本身"）：拿到一份工作流之后最常见的两步是
+  /// "把文件放进 ComfyUI 的 workflows 目录"与"发给别人"，纯文本这两件都做不到。
+  /// 原生那一半在写文件列表时**还额外写了一份纯文本兜底**，所以"直接粘回 ComfyUI 画布"
+  /// 这条老用法仍然成立（`lib/core/file_clipboard.dart` 的文件头写明了为什么两者不能混用）。
+  ///
+  /// 文件从哪来：① 有原文件、这一跑又没改过 → 直接复制原文件（粘出来就是原样一份）；
+  /// ② 否则把**当前这份 JSON**（含改过的参数）落到 `.run\workflow-copy\` 再复制 ——
+  /// 不写进用户的工作流库：复制是"带走一份"，不该让库里凭空多一条。
   Future<void> _copy() async {
+    final name = '${_slug(_fileBase())}.json';
+    final path = await _copyablePath(name);
+    if (path != null && FileClipboard.supported) {
+      final ok = await FileClipboard.writeFiles([path]);
+      if (!mounted) return;
+      if (ok) {
+        _toast('已复制工作流文件 $name，可以在资源管理器里 Ctrl+V 粘贴，也能直接粘回 ComfyUI');
+        return;
+      }
+    }
+    // 拿不到文件（手机 / 原生通道没接上 / 盘上写不进去）→ 退回原文，而且**如实说**这是降级，
+    // 不许让用户以为文件夹里已经有一份了。
     await Clipboard.setData(ClipboardData(text: _raw));
     if (!mounted) return;
-    _toast('已复制${_dirty ? '（改过之后的）' : ''}工作流 JSON，可以直接粘回 ComfyUI');
+    _toast(
+      FileClipboard.supported
+          ? '复制文件失败，已改复制 JSON 文本（粘到文件夹里会是一段文本）'
+          : '这台机器不支持复制文件，已复制 JSON 文本，可以直接粘回 ComfyUI',
+    );
+  }
+
+  /// 这份工作流该叫什么（优先蓝图自己的标题，其次窗口标题）。
+  String _fileBase() {
+    final title = _blueprint?.title?.trim();
+    final base = (title == null || title.isEmpty) ? widget.title.trim() : title;
+    return base.isEmpty ? 'workflow' : base;
+  }
+
+  /// 找出这次要复制的那**一个文件**：原文件（没改过）或刚落盘的那份；拿不到就 `null`。
+  Future<String?> _copyablePath(String name) async {
+    final source = widget.sourcePath;
+    if (!_dirty && source != null && source.isNotEmpty) {
+      if (await File(source).exists()) return source;
+    }
+    // 手机上没有"文件剪贴板"这回事（见 `FileClipboard.supported`），别白写一份盘上垃圾。
+    if (!FileClipboard.supported) return null;
+    final materialize = widget.materialize ?? _materializeToRunDir;
+    try {
+      return await materialize(_raw, name);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 生产默认落点：`<运行根>\.run\workflow-copy\<名字>.json`。
+  ///
+  /// 放在运行根内（不是 `%TEMP%` / `%APPDATA%`）是仓库的硬规矩：内容一律留在自己的文件夹里。
+  /// 每次覆盖同名文件即可 —— 剪贴板指向的始终是"这一份当前内容"。
+  static Future<String?> _materializeToRunDir(String raw, String name) async {
+    final root = BackendLauncher.detectProjectRoot();
+    if (root == null || root.isEmpty) return null;
+    final dir = Directory(
+      [runDirOf(root), 'workflow-copy'].join(Platform.pathSeparator),
+    );
+    await dir.create(recursive: true);
+    final file = File([dir.path, name].join(Platform.pathSeparator));
+    await file.writeAsString(raw, flush: true);
+    return file.path;
   }
 
   Future<void> _save() async {
@@ -705,9 +801,9 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
               icon: const Icon(Icons.fit_screen_outlined),
             ),
             IconButton(
-              tooltip: '复制工作流 JSON',
+              tooltip: '复制工作流文件',
               onPressed: _copy,
-              icon: const Icon(Icons.copy_all_outlined),
+              icon: const Icon(Icons.file_copy_outlined),
             ),
             if (!widget.readOnly && widget.save != null)
               IconButton(
@@ -1025,34 +1121,36 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
     WorkflowBlueprint blueprint,
     List<String> notes,
   ) {
-    // 说明卡占第 0 项：它只在真的有事要说时出现（正常情况下一条都不占）。
-    final header = notes.isEmpty ? 0 : 1;
-    final count =
-        header + (blueprint.issues.isEmpty ? 1 : blueprint.issues.length);
-    return ListView.builder(
+    // ⚠ **不用懒构建的 `ListView`**（理由与「节点」页那份一样，见 `_nodeDetails`）：
+    // 体检卡的高度差很大（一条一句话 / 一条带修法 + 十几个节点胶囊），
+    // 估算总长会让滚动条滑块来回跳。
+    return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(10, 8, 10, 16),
-      itemCount: count,
-      itemBuilder: (context, index) {
-        if (header == 1 && index == 0) return _notesCard(theme, notes);
-        if (blueprint.issues.isEmpty) {
-          return Padding(
-            padding: const EdgeInsets.symmetric(vertical: 48),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  Icons.check_circle_outline,
-                  size: 40,
-                  color: theme.colorScheme.primary,
-                ),
-                const SizedBox(height: 10),
-                Text('接线体检没发现问题', style: theme.textTheme.bodyMedium),
-              ],
-            ),
-          );
-        }
-        return _issueCard(theme, blueprint.issues[index - header]);
-      },
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // 说明卡只在真的有事要说时出现（正常情况下一条都不占）。
+          if (notes.isNotEmpty) _notesCard(theme, notes),
+          if (blueprint.issues.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 48),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.check_circle_outline,
+                    size: 40,
+                    color: theme.colorScheme.primary,
+                  ),
+                  const SizedBox(height: 10),
+                  Text('接线体检没发现问题', style: theme.textTheme.bodyMedium),
+                ],
+              ),
+            )
+          else
+            for (final issue in blueprint.issues) _issueCard(theme, issue),
+        ],
+      ),
     );
   }
 
@@ -1188,99 +1286,110 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
   ) {
     final issues = blueprint.issuesForNode(node.id);
     final note = isBlueprintNote(node);
-    return ListView(
+    // ⚠ **不用懒构建的 `ListView`**（2026-12-13 用户报"滚动条滚动时突变"，与 9 月
+    // 聊天列表那次同一个根因）：懒构建只对**已经布局过的**子项知道真高度，
+    // 还没滚到的那几块只能按"已建部分的平均高"估总长；一段几十行的提示词
+    // 与几行小标题差着两个数量级，估算一换，`pixels / maxScrollExtent` 算出来的
+    // 滑块长度与位置就跟着跳。
+    // 这里的内容是**一个节点**的几块详情（不是上千行的列表），
+    // `SingleChildScrollView + Column` 把真高一次性量出来，
+    // `maxScrollExtent` 从第一帧起精确 —— 滑块全程不变，代价可以忽略。
+    return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
-      children: [
-        Text(
-          node.displayTitle,
-          maxLines: 3,
-          overflow: TextOverflow.ellipsis,
-          style: theme.textTheme.titleMedium?.copyWith(
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-        const SizedBox(height: 3),
-        SelectableText(
-          '${node.className} · 节点 #${node.id}',
-          style: theme.textTheme.labelSmall?.copyWith(
-            color: theme.colorScheme.outline,
-          ),
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          children: [
-            _chip(theme, _kindLabel(node)),
-            if (node.frontendOnly) _chip(theme, '只在界面里'),
-            if (node.bypassed)
-              _chip(theme, '旁路', color: AppColors.ofTheme(theme).warning)
-            else if (node.muted)
-              _chip(theme, '静音', color: AppColors.ofTheme(theme).warning),
-          ],
-        ),
-        if (issues.isNotEmpty) ...[
-          const SizedBox(height: 10),
-          Container(
-            padding: const EdgeInsets.fromLTRB(10, 8, 10, 9),
-            decoration: BoxDecoration(
-              color: AppSurfaces.fill(theme.colorScheme),
-              borderRadius: BorderRadius.circular(10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            node.displayTitle,
+            maxLines: 3,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w600,
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                for (var i = 0; i < issues.length; i++) ...[
-                  if (i > 0) const SizedBox(height: 6),
-                  // 这几行也带 markdown，别让反引号与井号原样露出来
-                  MarkdownText(
-                    '${issues[i].isError
-                        ? '错误'
-                        : issues[i].isWarn
-                        ? '警告'
-                        : '提示'}，${issues[i].title}',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      // 错误 / 警告 / 提示三档各自取语义色
-                      color: issues[i].isError
-                          ? theme.colorScheme.error
+          ),
+          const SizedBox(height: 3),
+          SelectableText(
+            '${node.className} · 节点 #${node.id}',
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: theme.colorScheme.outline,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              _chip(theme, _kindLabel(node)),
+              if (node.frontendOnly) _chip(theme, '只在界面里'),
+              if (node.bypassed)
+                _chip(theme, '旁路', color: AppColors.ofTheme(theme).warning)
+              else if (node.muted)
+                _chip(theme, '静音', color: AppColors.ofTheme(theme).warning),
+            ],
+          ),
+          if (issues.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 9),
+              decoration: BoxDecoration(
+                color: AppSurfaces.fill(theme.colorScheme),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (var i = 0; i < issues.length; i++) ...[
+                    if (i > 0) const SizedBox(height: 6),
+                    // 这几行也带 markdown，别让反引号与井号原样露出来
+                    MarkdownText(
+                      '${issues[i].isError
+                          ? '错误'
                           : issues[i].isWarn
-                          ? AppColors.ofTheme(theme).warning
-                          : AppColors.ofTheme(theme).info,
+                          ? '警告'
+                          : '提示'}，${issues[i].title}',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        // 错误 / 警告 / 提示三档各自取语义色
+                        color: issues[i].isError
+                            ? theme.colorScheme.error
+                            : issues[i].isWarn
+                            ? AppColors.ofTheme(theme).warning
+                            : AppColors.ofTheme(theme).info,
+                      ),
+                      selectable: false,
                     ),
-                    selectable: false,
-                  ),
+                  ],
                 ],
-              ],
+              ),
             ),
-          ),
-        ],
-        const SizedBox(height: 14),
-        _sectionHeader(theme, '节点设置'),
-        const SizedBox(height: 6),
-        _editCard(theme, node),
-        const SizedBox(height: 16),
-        if (note) ...[
-          _sectionHeader(
-            theme,
-            '内容',
-            trailing: _copyButton(theme, _noteText(node), label: '注释正文'),
-          ),
+          ],
+          const SizedBox(height: 14),
+          _sectionHeader(theme, '节点设置'),
           const SizedBox(height: 6),
-          _noteCard(theme, node),
-        ] else ...[
-          _sectionHeader(theme, '参数', count: node.widgets.length),
+          _editCard(theme, node),
+          const SizedBox(height: 16),
+          if (note) ...[
+            _sectionHeader(
+              theme,
+              '内容',
+              trailing: _copyButton(theme, _noteText(node), label: '注释正文'),
+            ),
+            const SizedBox(height: 6),
+            _noteCard(theme, node),
+          ] else ...[
+            _sectionHeader(theme, '参数', count: node.widgets.length),
+            const SizedBox(height: 6),
+            _paramCard(theme, node),
+          ],
+          const SizedBox(height: 16),
+          _sectionHeader(theme, '输入插口', count: node.inputs.length),
           const SizedBox(height: 6),
-          _paramCard(theme, node),
+          _portCard(theme, blueprint, node, node.inputs),
+          const SizedBox(height: 16),
+          _sectionHeader(theme, '输出', count: node.outputs.length),
+          const SizedBox(height: 6),
+          _portCard(theme, blueprint, node, node.outputs),
         ],
-        const SizedBox(height: 16),
-        _sectionHeader(theme, '输入插口', count: node.inputs.length),
-        const SizedBox(height: 6),
-        _portCard(theme, blueprint, node, node.inputs),
-        const SizedBox(height: 16),
-        _sectionHeader(theme, '输出', count: node.outputs.length),
-        const SizedBox(height: 6),
-        _portCard(theme, blueprint, node, node.outputs),
-      ],
+      ),
     );
   }
 
@@ -1731,8 +1840,7 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
         ),
         // 文本类参数（提示词 / 反推结果 / 文件名）给一个复制按钮：
         // 这些内容本来就是拿去别处用的，在检查器里长按拖选很容易漏掉首尾。
-        if (!empty && value is String)
-          _copyButton(theme, text, label: '参数值'),
+        if (!empty && value is String) _copyButton(theme, text, label: '参数值'),
       ],
     );
   }

@@ -31,6 +31,7 @@
 - **长列表必须懒构建**，别用 `children: [for (...) ...]`：模型卡片、聊天气泡这类一律 `ListView.builder`；流式刷新（逐字回包）时每项包 `RepaintBoundary`。`header` 只放**固定几条**，要按状态拼的用 `switch` / `if` 分支 —— 拼回 `children` 懒构建就失效了。
 - **聊天气泡列表（2026-12-12 改回懒构建）**：`_MessageList` 用 `ListView.builder`，每项仍是 `_MessageBubbleSlot`（重建闸门 + `RepaintBoundary`）。代价与对策一并记下：懒构建下 `maxScrollExtent` 是"已建子项平均高度 × 未建条数"估出来的，滑块会抖，所以贴底跟随与滑块稳定由 `_StickyScrollController`（`ai_home_page.dart`）负责 —— 往上翻时按"离末尾多远"记锚点、总长重估时把偏移修正回去；**偏移修正在帧后做**（布局阶段 `jumpTo` 会撞 `RenderViewport was mutated`）。判据见 `test\ai_chat_perf_test.dart`：贴底跟随、往上翻不被拽回、换会话落到底、滑块回跳不超过 4 次、总长摆动 < 25%。**别为了"精确总长"换回 `SingleChildScrollView + Column`**（800 条时同一趟滚动 990ms）。
 - **高矮差大的长列表用「固定行高 + 编辑弹窗」**，别让每行自己撑高：懒构建的 `ListView` / `SliverList` 只能用平均高度估 `maxScrollExtent`，滚动条滑块会越滚越短。正解是 `CustomScrollView` + `SliverFixedExtentList(itemExtent: 常数)`，行的详细编辑搬进 `showDialog`；代价是每行高度恒定，**别在行里塞会换行的 `Wrap`**。回归 `test\model_list_scroll_test.dart`。
+- **条目数有界的详情面板反过来用「精确总长」**（2026-12-13 用户报"蓝图检查器滚动时滚动条突变"，与 2026-09-20 聊天列表同一个根因）：一个节点的详情只有标题 / 设置 / 参数 / 插口几块，`SingleChildScrollView + Column` 把真高一次性量出来，`maxScrollExtent` 从第一帧起精确、滑块全程不跳；体检页那组卡片（条数由后端问题清单决定，不是上千条）同理。判据 `test/workflow_blueprint_test.dart` 的「检查器的滚动条不跳变」：滚一趟 `maxScrollExtent` 变化 0 次，且总长严格等于真实内容高度。⚠ 这条只给**条数有上界**的面板 —— 聊天记录那种无界长列表仍按上面「聊天气泡列表」走懒构建 + `_StickyScrollController`。
 - **大块状态不许占页顶**（用户口径：这块占得太大）：与当前选中项无关的大块内容做成折叠项或详情内的一节，别做常驻横幅。回归 `test\phone_layout_overflow_test.dart`（384 / 320dp 两档都不许溢出）。
 - **工作台的模型选择器按 Provider 分组**：`SliverToBoxAdapter(来源标注)` + `SliverPadding(SliverList(模型))` 一组一组。数据源是 `AiWorkspaceStore.catalogByProvider`（打开选择器时才拉），**不是** `store.models`；换 Provider 走 `selectModelFrom(p, m)` —— 别拆成"先 `selectProvider` 再 `selectModel`"，那两步都是 `await`，中间那次选中会被 `_loadModels()` 收尾时的"取第一个启用的"覆盖。回归 `test\ai_model_picker_test.dart`。
 - **内置模型目录那张卡与它的 Dart 客户端已删**：能力预填改由 **models.dev** 在线目录负责（`capability_refresh.rs`）。后端 `server-rs\src\provider\builtin.rs` 与 `/api/ai/builtin/{status,sync}` 还在（Rust 用例盯着），但界面上**没有任何入口** —— 别再把 `AiBuiltinCatalogStatus` / `builtinStatus()` 加回来。
@@ -43,6 +44,7 @@
   - 提示条用 `M3Note`（`info` / `warning` / `error` / `success` 四档，**实色容器 + 成对前景色**，不叠 alpha、不画半透明描边）；
   - 工具条上的图标动作统一 `M3IconAction`（触控区桌面 40、触屏 48）。
 - **对话框只套一层**（2026-12-12 返工）：对话框就用 `Dialog` / `AlertDialog` 一个容器，标题、正文、操作各占一段（`title` / `content` / `actions`）。**不要在 `Dialog` 里再自己拼顶栏、图标按钮或分区底板** —— `SkillDetailDialog` 曾把标题、关闭键、键值表都塞进正文，标题随正文滚走、关闭键跑到了最后一行，与 App 里其它对话框长得不一样。
+- **弹窗自己的面就是最外层**（2026-12-13 再次返工，用户："很明显在最外层套了新的容器"）：`SkillDetailDialog` 上一版把 `Dialog(insetPadding: 0)` 当画布，里面又套 `Padding` + `ColoredBox` 换一层底色 —— 弹窗外圈于是多出一圈深色内框，标题、键值表、正文全缩在内框里，别的对话框都没有这一层。尺寸只由屏幕决定（宽 = 屏宽 − 外沿、高 = 屏高 − 外沿 − 键盘），**外沿只有 `insetPadding` 一份**。判据是几何：正文滚动区的左右边缘与弹窗面重合、标题与它同一条 24 的左缘、底栏贴着面的底边（`test\skill_detail_dialog_test.dart` 的「只有一层弹窗壳」）。
 - **需要自定义对话框内部时，只组装共用三段**：`title` 用 `M3DialogTitleRow` + `M3DialogCloseButton`，正文留白用 `kM3DialogBodyPadding`，底栏用 `M3DialogActionsBar`；三段之外不许再包 `Column` / `SizedBox` 外套。
 - 对话框里页面级 `SnackBar` 仍由页面的 `ScaffoldMessenger` 发（对话框自己没有 `Scaffold`），提示会落在遮罩下面 —— 需要用户看见的反馈放回文内（`M3Note`），或者关窗后再发。
 

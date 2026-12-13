@@ -9,6 +9,7 @@
 // 不写 golden、不断言像素（仓库 0 处 golden，见 AGENTS 第 1 节）。
 
 import 'dart:convert';
+import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
@@ -429,6 +430,43 @@ List<String> _captureClipboard(WidgetTester tester) {
     ),
   );
   return copied;
+}
+
+/// 拦下**文件**剪贴板（`comfyhub/clipboard` 的 `writeFiles`），返回每次复制的路径。
+///
+/// 这个通道与 `Clipboard.setData` 是两套实现：前者写 `CF_HDROP`（资源管理器能粘出文件），
+/// 后者只写纯文本 —— "复制文件本身"必须走前者。
+List<List<String>> _captureFileClipboard(
+  WidgetTester tester, {
+  bool ok = true,
+}) {
+  final calls = <List<String>>[];
+  const channel = MethodChannel('comfyhub/clipboard');
+  tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+    call,
+  ) async {
+    if (call.method == 'writeFiles') {
+      calls.add((call.arguments as List).whereType<String>().toList());
+      return ok;
+    }
+    return null;
+  });
+  addTearDown(
+    () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      channel,
+      null,
+    ),
+  );
+  return calls;
+}
+
+/// 删除用例的临时目录；删不掉（句柄还没放）不算用例失败 —— 目录在系统临时区里。
+void _removeTempDir(Directory dir) {
+  try {
+    dir.deleteSync(recursive: true);
+  } catch (_) {
+    // best-effort：只清临时文件，失败不影响判据
+  }
 }
 
 /// 打开一份只有"一个布尔 + 一段多行文本"的蓝图（就地/面板编辑的判据靠它）。
@@ -1233,16 +1271,11 @@ void main() {
       final body = tester.widget<SelectableText>(
         find.byWidgetPredicate(
           (widget) =>
-              widget is SelectableText &&
-              (widget.data ?? '').contains('第一行'),
+              widget is SelectableText && (widget.data ?? '').contains('第一行'),
         ),
       );
       expect(body.maxLines, isNull, reason: '多行文本在检查器里不许有行数上限');
-      expect(
-        body.data,
-        '第一行\n第二行\n第三行\n第四行',
-        reason: '整段都要在，不是只露前面几行',
-      );
+      expect(body.data, '第一行\n第二行\n第三行\n第四行', reason: '整段都要在，不是只露前面几行');
     });
 
     testWidgets('文本类参数有复制按钮，布尔与选项不凑热闹', (tester) async {
@@ -1261,10 +1294,142 @@ void main() {
       await tester.tap(find.byTooltip('复制参数值'));
       await tester.pumpAndSettle();
       expect(copied.single, '第一行\n第二行\n第三行\n第四行');
+      expect(find.text('参数值已复制'), findsOneWidget, reason: '复制完要有一句回执，不能静默');
+    });
+
+    testWidgets('检查器的滚动条不跳变：总长从第一帧起就是精确的', (tester) async {
+      // 2026-12-13 用户报：右侧检查器滚起来滚动条突变。根因与 2026-09-20 聊天列表那次
+      // 完全相同 —— 懒构建的 `ListView` 只对**已经布局过的**子项知道真高，剩下的按
+      // 已建部分的平均高估总长；滑块的长度与位置都由 `pixels / maxScrollExtent` 算，
+      // 估算一换滑块就跳。判据两条：
+      // ① 滚一趟 `maxScrollExtent` 变化 **0 次**；
+      // ② 总长 == 真实内容高度（估算偏高或偏低都会红）。
+      tester.view.physicalSize = const Size(1100, 760);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      // 一段几十行的提示词：正是"一块很高 + 几块很矮"的那种高度分布。
+      final long = List.generate(
+        90,
+        (i) => '第 $i 行：把人物从头到脚都写清楚，别让镜头自己跑近。',
+      ).join('\n');
+      final json = {
+        'format': 'ui',
+        'objectInfo': true,
+        'counts': {
+          'nodes': 1,
+          'edges': 0,
+          'groups': 0,
+          'errors': 0,
+          'warnings': 0,
+          'infos': 0,
+        },
+        'nodes': [
+          {
+            'id': '7',
+            'class': 'PrimitiveStringMultiline',
+            'title': '正向提示词',
+            'pos': [0, 0],
+            'size': [320, 300],
+            'mode': 0,
+            'kind': 'normal',
+            'frontendOnly': false,
+            'inputs': [],
+            'outputs': [],
+            'widgets': [
+              {'index': 0, 'name': 'value', 'value': long},
+            ],
+          },
+        ],
+        'edges': [],
+        'groups': [],
+        'issues': [],
+        'warnings': [],
+      };
+      final raw = jsonEncode({
+        'version': 0.4,
+        'nodes': [
+          {
+            'id': 7,
+            'type': 'PrimitiveStringMultiline',
+            'pos': [0, 0],
+            'size': [320, 300],
+            'mode': 0,
+            'inputs': [],
+            'outputs': [],
+            'widgets_values': [long],
+          },
+        ],
+        'links': [],
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: WorkflowBlueprintPage(
+            title: '测试',
+            raw: raw,
+            diagnose: (raw, {bool diagnose = true}) async => json,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 点节点标题条，右侧检查器切到它。
+      final blueprint = WorkflowBlueprint.fromJson(json);
+      final box = BlueprintLayout.of(blueprint).boxOf('7')!;
+      await tester.tapAt(
+        _screenPointOf(tester, box.topLeft + const Offset(16, 12), json: json),
+      );
+      await tester.pumpAndSettle();
+
+      // ⚠ 面板里不止一个 `Scrollable`（`SelectableText` 内部也有一个），
+      // 所以要点名**外层那个**：`SingleChildScrollView` 自己的 Scrollable 在树里最先出现。
+      final panel = find.byType(SingleChildScrollView);
       expect(
-        find.text('参数值已复制'),
+        panel,
         findsOneWidget,
-        reason: '复制完要有一句回执，不能静默',
+        reason:
+            '检查器必须是精确总长的滚动容器（SingleChildScrollView + Column）；'
+            '退回懒构建的 ListView 就会重新估总长，滑块跟着跳（2026-12-13 用户报）',
+      );
+      final position = tester
+          .state<ScrollableState>(
+            find.descendant(of: panel, matching: find.byType(Scrollable)).first,
+          )
+          .position;
+      expect(
+        position.maxScrollExtent,
+        greaterThan(0),
+        reason: '前提：详情内容要真的超出一屏，不然后面两条都测不到',
+      );
+
+      // ② 总长 == 真实内容高度（`SingleChildScrollView` 的 padding 也算在滚动范围里）。
+      final column = find
+          .descendant(
+            of: find.byType(SingleChildScrollView),
+            matching: find.byType(Column),
+          )
+          .first;
+      expect(
+        tester.getSize(column).height + 12 + 24,
+        closeTo(position.maxScrollExtent + position.viewportDimension, 0.5),
+        reason: '总长必须是量出来的真高，不能是估算',
+      );
+
+      // ① 滚一趟：总长一次都不许变。
+      final extents = <double>[];
+      for (var i = 0; i < 12; i++) {
+        await tester.drag(
+          find.byType(SingleChildScrollView),
+          const Offset(0, -120),
+        );
+        await tester.pump();
+        extents.add(position.maxScrollExtent);
+      }
+      expect(
+        extents.toSet().length,
+        1,
+        reason: '滚动条滑块不许因为估算跳变（每帧的总长：$extents）',
       );
     });
 
@@ -1467,6 +1632,129 @@ void main() {
       expect(text, isNot(contains('##')), reason: '井号必须被渲染掉，不能原样露出来');
       expect(text, isNot(contains('`')), reason: '反引号必须被渲染掉');
       expect(text, isNot(contains('**')), reason: '星号必须被渲染掉');
+    });
+
+    testWidgets('「复制」复制的是文件本身，不是一段 JSON 文本', (tester) async {
+      // 2026-12-13 用户要求：复制工作流改成复制文件本身（粘到文件夹 / 发给别人）。
+      tester.view.physicalSize = const Size(1400, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final dir = Directory.systemTemp.createTempSync('blueprint-copy-');
+      addTearDown(() => _removeTempDir(dir));
+      final files = _captureFileClipboard(tester);
+      final text = _captureClipboard(tester);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: WorkflowBlueprintPage(
+            title: '测试',
+            raw: _uiRaw,
+            diagnose: (raw, {bool diagnose = true}) async => _blueprintJson(),
+            materialize: (raw, name) async {
+              final file = File([dir.path, name].join(Platform.pathSeparator));
+              await file.writeAsString(raw);
+              return file.path;
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      // 真实文件 I/O（exists / write / 写剪贴板）必须在 runAsync 里推，
+      // 否则假异步永远等不到那几个 Future。
+      await tester.runAsync(() async {
+        await tester.tap(find.byTooltip('复制工作流文件'));
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+      });
+      await tester.pumpAndSettle();
+
+      expect(files, hasLength(1), reason: '复制按钮要走文件剪贴板（CF_HDROP）');
+      final path = files.single.single;
+      expect(path, endsWith('.json'), reason: '粘出来的得是一个工作流文件：$path');
+      expect(
+        File(path).readAsStringSync(),
+        _uiRaw,
+        reason: '落盘的就是当前原文（改过参数之后也一样）',
+      );
+      expect(find.textContaining('已复制工作流文件'), findsOneWidget);
+      expect(text, isEmpty, reason: '不再走纯文本那条路 —— 原生写文件列表时自己带了一份文本兜底');
+    });
+
+    testWidgets('有原文件且没改过：直接复制原文件，不再落一份新的', (tester) async {
+      tester.view.physicalSize = const Size(1400, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final dir = Directory.systemTemp.createTempSync('blueprint-src-');
+      addTearDown(() => _removeTempDir(dir));
+      final source = File([dir.path, '库里那份.json'].join(Platform.pathSeparator))
+        ..writeAsStringSync(_uiRaw);
+      final files = _captureFileClipboard(tester);
+      var materialized = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: WorkflowBlueprintPage(
+            title: '测试',
+            raw: _uiRaw,
+            diagnose: (raw, {bool diagnose = true}) async => _blueprintJson(),
+            sourcePath: source.path,
+            materialize: (raw, name) async {
+              materialized += 1;
+              return null;
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      // 真实文件 I/O（exists / write / 写剪贴板）必须在 runAsync 里推，
+      // 否则假异步永远等不到那几个 Future。
+      await tester.runAsync(() async {
+        await tester.tap(find.byTooltip('复制工作流文件'));
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+      });
+      await tester.pumpAndSettle();
+
+      expect(files.single.single, source.path, reason: '有原文件就复制原文件');
+      expect(materialized, 0, reason: '没改过就不该再写一份盘上的副本');
+    });
+
+    testWidgets('文件剪贴板失败时如实降级成 JSON 文本', (tester) async {
+      tester.view.physicalSize = const Size(1400, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final dir = Directory.systemTemp.createTempSync('blueprint-fallback-');
+      addTearDown(() => _removeTempDir(dir));
+      _captureFileClipboard(tester, ok: false);
+      final text = _captureClipboard(tester);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: WorkflowBlueprintPage(
+            title: '测试',
+            raw: _uiRaw,
+            diagnose: (raw, {bool diagnose = true}) async => _blueprintJson(),
+            materialize: (raw, name) async {
+              final file = File([dir.path, name].join(Platform.pathSeparator));
+              await file.writeAsString(raw);
+              return file.path;
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      // 真实文件 I/O（exists / write / 写剪贴板）必须在 runAsync 里推，
+      // 否则假异步永远等不到那几个 Future。
+      await tester.runAsync(() async {
+        await tester.tap(find.byTooltip('复制工作流文件'));
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+      });
+      await tester.pumpAndSettle();
+
+      expect(text.single, _uiRaw, reason: '复制不了文件就得把原文交出去');
+      expect(
+        find.textContaining('复制文件失败'),
+        findsOneWidget,
+        reason: '降级要如实说，不许让人以为文件夹里已经有一份了',
+      );
     });
 
     testWidgets('「看蓝图」只在给了蓝图取数时才出现', (tester) async {

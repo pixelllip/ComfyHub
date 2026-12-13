@@ -139,6 +139,8 @@ class DetailWindowManager {
     BlueprintSave? save,
     bool readOnly = false,
     String? readOnlyReason,
+    String? sourcePath,
+    BlueprintMaterialize? materialize,
   }) {
     // 蓝图用 title 的 hash 做 key（同一份工作流只开一个窗口）
     final key = 'blueprint:${title.hashCode}';
@@ -156,6 +158,8 @@ class DetailWindowManager {
         save: save,
         readOnly: readOnly,
         readOnlyReason: readOnlyReason,
+        sourcePath: sourcePath,
+        materialize: materialize,
       ),
     );
   }

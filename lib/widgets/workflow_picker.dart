@@ -124,6 +124,8 @@ class _WorkflowPickerDialogState extends State<_WorkflowPickerDialog> {
         diagnose: diagnose,
         save: file.galleryBound ? null : widget.save,
         readOnly: file.galleryBound,
+        // 「复制」优先复制**这个文件本身**（粘出来就是原样一份）。
+        sourcePath: file.path,
       );
       // 非只读的那份可能刚存过新文件：回来刷新一下修改时间与路径。
       if (mounted && !file.galleryBound) await _load();
