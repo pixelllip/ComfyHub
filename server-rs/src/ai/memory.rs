@@ -381,6 +381,170 @@ pub fn append_meta(
     Ok((dto.entry_count, MAX_ENTRIES, dto.path))
 }
 
+/// 一次 `remember` 的落盘结果（内容过长时会被**自动拆成多条**，一条都不丢）。
+#[derive(Debug, Clone)]
+pub struct AppendOutcome {
+    /// 实际**新增**了几条（判重命中的"又说了一遍"不算）。
+    pub written: usize,
+    /// 每条实际写进文件的正文（不含日期 / 等级 / 证据前缀）。
+    pub pieces: Vec<String>,
+    pub entry_count: i64,
+    pub max_entries: i64,
+    pub path: String,
+    /// 因条数 / 整篇上限没写进去的剩余原文（`None` = 全部写进去了）。
+    pub skipped: Option<String>,
+    /// 没写进去的原因（人话，来自 [`push`]）。
+    pub skip_reason: Option<String>,
+    /// 原文本来就跟已有条目重复（"又说了一遍"）。
+    pub duplicated: bool,
+}
+
+/// `remember` 的写入路径：**超长内容自动拆条**，其余判据与 [`push`] 完全一致。
+///
+/// # 为什么不再直接回"一条记忆太长，拆成几条"
+///
+/// 2026-12-13 真库：模型把"画风卡开工顺序"整理成一条 556 字的记忆，工具回
+/// `INVALID_ARGUMENT`（上限 500），那一跑就再没写第二次 —— 用户要记的东西当天一条都没落盘。
+/// 报错本身没错，但"把已经整理好的内容按句号切开"是后端能做的确定的事，不该丢回给模型
+/// 在下一轮里再赌一次。
+///
+/// 纪律不变：**一条都不许静默丢**。拆完仍然写不进去（条数满了 / 整篇超限）时，
+/// 把**没写进去的那段原文**放进 [`AppendOutcome::skipped`]，由工具结果如实说给模型与用户。
+pub fn append_meta_auto(
+    dir: &Path,
+    entry: &str,
+    today: &str,
+    kind: MemoryKind,
+    evidence: &str,
+    supersedes: &[i64],
+) -> Result<AppendOutcome, MemoryFailure> {
+    // 与 `push` 同一套归一（先把正文压成一行，再按它的长度切）
+    let line = entry
+        .replace("\r\n", "\n")
+        .replace('\n', " ")
+        .trim()
+        .to_string();
+    let body = body_of(&line);
+    if body.is_empty() {
+        return Err(MemoryFailure::new("INVALID_ARGUMENT", "记的内容不能为空"));
+    }
+    if today.trim().is_empty() {
+        return Err(MemoryFailure::new(
+            "MEMORY_WRITE_FAILED",
+            "拿不到本机日期，这次不写长期记忆（避免写进一条日期错误的条目）",
+        ));
+    }
+    let evidence_line = evidence.replace('\n', " ").trim().to_string();
+    // 每条能放正文多少：扣掉 `[日期] [等级] ` 与 ` [证据: …]` 这些**每条都会重复**的前后缀。
+    let prefix = format!("[{}] [{}] ", today.trim(), kind.marker());
+    let prefix_len = prefix.encode_utf16().count();
+    let suffix_len = if evidence_line.is_empty() {
+        0
+    } else {
+        format!(" [证据: {evidence_line}]").encode_utf16().count()
+    };
+    let available = MAX_ENTRY_CHARS.saturating_sub(prefix_len + suffix_len);
+    if available < 20 {
+        return Err(MemoryFailure::new(
+            "INVALID_ARGUMENT",
+            format!(
+                "这条记忆的前后缀太长（日期 / 等级 / evidence 一共 {} 字符，单条上限 {MAX_ENTRY_CHARS}），\
+                 正文几乎放不下了。先把 evidence 缩短（只留产物 id / seed / promptId 这类可复核的指针），\
+                 或者把这次要记的内容拆成几条再来一次。",
+                prefix_len + suffix_len
+            ),
+        ));
+    }
+
+    let pieces = split_entry(&body, available);
+    let mut outcome = AppendOutcome {
+        written: 0,
+        pieces: Vec::new(),
+        entry_count: count_entries(&read(dir)),
+        max_entries: MAX_ENTRIES,
+        path: path_string(dir),
+        skipped: None,
+        skip_reason: None,
+        duplicated: false,
+    };
+    for (index, piece) in pieces.iter().enumerate() {
+        // `supersedes` 只对第一条生效：它描述的是"这次记的东西顶掉哪条旧结论"，
+        // 后面那些是同一段内容的续条，不该重复删一遍。
+        let supersedes_now: &[i64] = if index == 0 { supersedes } else { &[] };
+        match push(
+            dir,
+            piece,
+            Some(today),
+            kind,
+            &evidence_line,
+            supersedes_now,
+        ) {
+            Ok(dto) => {
+                if dto.entry_count > outcome.entry_count {
+                    outcome.written += 1;
+                    outcome.pieces.push(piece.clone());
+                } else {
+                    outcome.duplicated = true;
+                }
+                outcome.entry_count = dto.entry_count;
+                outcome.path = dto.path;
+            }
+            Err(failure) => {
+                // 第一条就没写进去（条数满了 / 整篇超限 / 参数问题）：保持原来的报错语义，
+                // 让模型与用户看到的是同一个稳定的码。
+                if outcome.written == 0 {
+                    return Err(failure);
+                }
+                // 写到一半撞上上限：已经写进去的是真的，剩下这段**必须如实交回去**。
+                outcome.skipped = Some(pieces[index..].join(" "));
+                outcome.skip_reason = Some(failure.message);
+                return Ok(outcome);
+            }
+        }
+    }
+    Ok(outcome)
+}
+
+/// 把正文按单条上限切开，**优先在句读处断**（不把一句话拦腰截断）。
+///
+/// 只按 `MAX_ENTRY_CHARS` 硬切时，跨条的那句话两半都会读起来像残句；
+/// 这里在不超过上限的前提下尽量切在 `。！？；，、` 之后，实在找不到标点才硬切。
+fn split_entry(body: &str, limit: usize) -> Vec<String> {
+    const BREAKS: [char; 8] = ['。', '！', '？', '；', '，', '、', '）', ')'];
+    let chars: Vec<char> = body.chars().collect();
+    let mut pieces: Vec<String> = Vec::new();
+    let mut start = 0usize;
+    while start < chars.len() {
+        let mut used = 0usize;
+        let mut end = start;
+        let mut boundary: Option<usize> = None;
+        while end < chars.len() {
+            let width = chars[end].len_utf16();
+            if used + width > limit {
+                break;
+            }
+            used += width;
+            end += 1;
+            // 至少用掉一半额度才认这个断点，否则一条 20 字的短句会让后面每条都很碎。
+            if BREAKS.contains(&chars[end - 1]) && used * 2 >= limit {
+                boundary = Some(end);
+            }
+        }
+        if end == start {
+            // 单个字符就超过上限（只可能出现在 available 被前后缀挤到极小时）
+            end += 1;
+        }
+        let cut = boundary.filter(|at| *at > start).unwrap_or(end);
+        let piece: String = chars[start..cut].iter().collect();
+        let piece = piece.trim().to_string();
+        if !piece.is_empty() {
+            pieces.push(piece);
+        }
+        start = cut;
+    }
+    pieces
+}
+
 /// 界面的「+ 添加一条」：**不加日期前缀、不加等级标记**（手动输入的内容不应被改写）。
 pub fn append_user(dir: &Path, entry: &str) -> Result<MemoryDto, MemoryFailure> {
     push(dir, entry, None, MemoryKind::Preference, "", &[])

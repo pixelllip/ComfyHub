@@ -551,3 +551,22 @@ fn 没有任务与计划时工具结果后面会催开工() {
     // 实时提问卡本身（`ask_user_question`）要催：用户刚答完取舍，正是该把结论写进状态的时候。
     assert!(kickoff_nudge(true, 0, "ask_user_question").is_some());
 }
+
+/// 2026-12-13 真库：那一跑工具调用数为 0，回复却写"记了四条"，`memory.md` 一条没变。
+/// 判据：正文声称"已记住"而这一跑没有成功写入时，后端要把更正接在正文后面；
+/// 正常的叙述（"我会记住"）与真的调用过 `remember` 都不能被误伤。
+#[test]
+fn 声称已记住但没写进去时要更正() {
+    let note = memory_claim_note("已经记进长期记忆了，四条都在。").expect("必须更正");
+    assert!(note.contains("没有成功写入长期记忆"), "{note}");
+    assert!(note.contains("记忆文件一个字都没变"), "{note}");
+    assert!(
+        note.trim().starts_with("（更正"),
+        "要一眼看出是更正：{note}"
+    );
+
+    // 只认完成态说法：叙述 / 未来时不许误伤
+    assert_eq!(memory_claim_note("我会记住这个偏好，下次直接用。"), None);
+    assert_eq!(memory_claim_note("记住了，先这样。"), None);
+    assert_eq!(memory_claim_note("现在开始出图。"), None);
+}

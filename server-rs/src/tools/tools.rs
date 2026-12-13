@@ -253,6 +253,12 @@ pub struct ToolSession {
     loaded_skills: HashSet<String>,
     /// 本轮已新增几条长期记忆（`remember` 的节流额度）
     pub memory_writes: i64,
+    /// 本轮**成功调用过几次** `remember`（含判重命中的"又说了一遍"）。
+    ///
+    /// 用来说明"回复里说已记住"有没有对应的真实调用：那件事只能由工具计数证明，
+    /// 不能由正文自己声称（2026-12-13 真库：一条回复写"记了四条"、工具调用数为 0，
+    /// 记忆文件一条都没变）。
+    pub memory_calls: i64,
     /// 本轮已写了几次会话状态（防模型把 `session_state` 当便签刷屏）
     pub state_writes: i64,
     /// 本 Run 的工具调用计数（**只增不减**，硬天花板见 [`ABSOLUTE_CALL_CAP`]）
@@ -1530,23 +1536,51 @@ fn remember(
             ),
         ));
     }
-    let before = crate::ai::memory::count_entries(&crate::ai::memory::read(&dir));
     // 先看"已有的类似条目"：这条是重复、是修订、还是新事，模型得当场回答这个问题
     let related = crate::ai::memory::related_entries(&dir, &content, 3);
     let today = today(state)?;
     // ⚠ 失败是**结构化**的（`code` + 人话），不要拿人话去 `contains("上限 100")` 反推码 ——
     // 那种猜法在新增一条错误文案时静默失效（猜错档 → 模型/界面拿到指错方向的码）。
-    let (count, max, path) =
-        crate::ai::memory::append_meta(&dir, &content, &today, kind, &evidence, &supersedes)
+    //
+    // 超长内容由 `append_meta_auto` **自动拆条**（一条都不丢）：以前这里直接回
+    // `INVALID_ARGUMENT`，模型那一跑就再也没写第二次，用户要记的东西当天一条都没落盘。
+    let outcome =
+        crate::ai::memory::append_meta_auto(&dir, &content, &today, kind, &evidence, &supersedes)
             .map_err(|e| ToolFailure::new(e.code, e.message))?;
-    if count > before {
-        session.memory_writes += 1;
+    let count = outcome.entry_count;
+    let max = outcome.max_entries;
+    let path = outcome.path.clone();
+    session.memory_calls += 1;
+    session.memory_writes += outcome.written as i64;
+    let mut text = if outcome.written == 0 {
+        format!(
+            "这条已经记过了，这次没有新增（长期记忆现有 {count}/{max} 条，本次回复已记 {} 条）。",
+            session.memory_writes
+        )
+    } else if outcome.written > 1 {
+        format!(
+            "已记住：内容较长，自动拆成 {} 条写入（长期记忆现有 {count}/{max} 条，本次回复已记 {} 条）。\
+             用户可以在 AI 工作台右侧栏的「长期记忆」里搜索、修改或删除。",
+            outcome.written, session.memory_writes
+        )
+    } else {
+        format!(
+            "已记住（长期记忆现有 {count}/{max} 条，本次回复已记 {} 条）。\
+             用户可以在 AI 工作台右侧栏的「长期记忆」里搜索、修改或删除。",
+            session.memory_writes
+        )
+    };
+    if let Some(skipped) = &outcome.skipped {
+        let chars = skipped.chars().count();
+        let preview: String = skipped.chars().take(200).collect();
+        text.push_str(&format!(
+            "\n⚠ **还有 {chars} 字没写进去**：{}。没写进去的那段是「{preview}{}」。\
+             不要对用户说这段已经记住 —— 先把上面这段如实说明，再请用户去右侧栏的「长期记忆」\
+             里清理出空间，或者把剩下的内容拆短后重记。",
+            outcome.skip_reason.as_deref().unwrap_or("长期记忆已满"),
+            if chars > 200 { "…" } else { "" }
+        ));
     }
-    let mut text = format!(
-        "已记住（长期记忆现有 {count}/{max} 条，本次回复已记 {} 条）。\
-         用户可以在 AI 工作台右侧栏的「长期记忆」里搜索、修改或删除。",
-        session.memory_writes
-    );
     if !related.is_empty() && supersedes.is_empty() {
         text.push_str("\n已有的记忆里，下面几条可能是在说同一件事：\n");
         for (index, line) in &related {
@@ -1561,6 +1595,11 @@ fn remember(
         "entryCount": count,
         "maxEntries": max,
         "path": path,
+        "written": outcome.written,
+        "split": outcome.written > 1,
+        "duplicated": outcome.duplicated,
+        "skippedChars": outcome.skipped.as_ref().map(|text| text.chars().count()).unwrap_or(0),
+        "skipped": outcome.skipped,
         "kind": kind.marker(),
         "evidence": evidence,
         "supersedes": supersedes,

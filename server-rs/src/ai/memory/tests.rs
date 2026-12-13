@@ -466,6 +466,107 @@ fn supersedes_替换旧条目而不是堆叠() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 2026-12-13：`remember` 超长内容**自动拆条**，不再一句"拆成几条"丢回给模型。
+///
+/// 现场：用户让"把正确开工顺序写进记忆"，那条 556 字被拒，那一跑就再没写第二次，
+/// 记忆文件当天一条都没变。判据：拆完之后**内容一个字都不少**，每条都在上限内。
+#[test]
+fn 超长的记忆自动拆条且一条都不丢() {
+    let dir = crate::infra::testpaths::scratch("memory-auto-split");
+    let _ = std::fs::remove_dir_all(&dir);
+    // 12 句、每句约 80 字：一条放不下（500），必须拆成 2~3 条。
+    let sentences: Vec<String> = (0..12)
+        .map(|i| format!("第{i:02}句：{}。", "画风卡开工顺序".repeat(10)))
+        .collect();
+    let content = sentences.join("");
+    assert!(content.encode_utf16().count() > MAX_ENTRY_CHARS);
+
+    let outcome = append_meta_auto(
+        &dir,
+        &content,
+        "2026-12-13",
+        MemoryKind::Preference,
+        "",
+        &[],
+    )
+    .expect("超长内容应该被自动拆条，而不是报错");
+    assert!(outcome.written >= 2, "{} 字必须拆成多条", content.len());
+    assert!(outcome.skipped.is_none(), "全部内容都应该写得进去");
+    assert_eq!(outcome.duplicated, false);
+
+    let text = read(&dir);
+    assert_eq!(
+        text.lines().count(),
+        outcome.written,
+        "文件里的条数要与工具报的一致"
+    );
+    for line in text.lines() {
+        assert!(
+            line.encode_utf16().count() <= MAX_ENTRY_CHARS,
+            "每条都不能超过单条上限：{}",
+            line.chars().count()
+        );
+    }
+    // 首尾两句都必须真的落盘（不静默丢）
+    assert!(text.contains("第00句"), "第一句丢了：{text}");
+    assert!(text.contains("第11句"), "最后一句丢了：{text}");
+    // 拆条优先在句读处断：除最后一条外，每条都以句号收尾。
+    let lines: Vec<&str> = text.lines().collect();
+    for line in &lines[..lines.len() - 1] {
+        assert!(
+            line.trim_end().ends_with('。'),
+            "拆分点应该落在句号上：{line}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 拆到一半撞上"100 条"上限：已经写进去的照实算，剩下的原文**必须交回去**，
+/// 不许报成"全部记住"（那正是用户最不信任的那种假成功）。
+#[test]
+fn 拆条写到一半满额时如实交出剩余原文() {
+    let dir = crate::infra::testpaths::scratch("memory-auto-split-full");
+    let _ = std::fs::remove_dir_all(&dir);
+    // 先填到 99 条，只留一条额度
+    let full: String = (0..MAX_ENTRIES - 1)
+        .map(|i| format!("- 旧条目{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    write(&dir, &full).unwrap();
+
+    let content = (0..12)
+        .map(|i| format!("第{i:02}段：{}。", "开工顺序".repeat(20)))
+        .collect::<Vec<_>>()
+        .join("");
+    let outcome = append_meta_auto(
+        &dir,
+        &content,
+        "2026-12-13",
+        MemoryKind::Preference,
+        "",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(outcome.written, 1, "只剩一条额度，只该写进去一条");
+    let skipped = outcome.skipped.expect("没写进去的那段必须交回来");
+    assert!(!skipped.trim().is_empty());
+    assert!(
+        outcome
+            .skip_reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("上限"),
+        "要如实说是额度不够：{:?}",
+        outcome.skip_reason
+    );
+    // 剩下的必须真的是原文的后半段（不是空话）
+    assert!(skipped.contains("第11段"), "交回来的应该是没写进去的后半段");
+    assert_eq!(count_entries(&read(&dir)), MAX_ENTRIES);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 写入前的撞车检查：共同的工作流名 / LoRA 名就算"可能在说同一件事"。
 #[test]
 fn 相关条目按工作流名与主题词命中() {

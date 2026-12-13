@@ -1305,6 +1305,23 @@ async fn run_once(
                 &json!({ "messageId": assistant_id, "text": note }),
             )?;
         }
+        // 正文里声称"已记住"、而这一跑**一次成功的 `remember` 都没有**：记忆文件一个字都没变。
+        // 这种"报了假成功"必须当场更正，判据只看工具计数，不靠提示词自觉
+        // （2026-12-13 真库：那一跑工具调用数为 0，回复却写着"记了四条"并列了张表）。
+        let claim = if sink.has_question_card() || session.memory_calls > 0 {
+            None
+        } else {
+            memory_claim_note(&sink.text_body())
+        };
+        if let Some(note) = claim {
+            sink.push_text(&note);
+            state.bus.emit(
+                state,
+                run_id,
+                event_type::TEXT_DELTA,
+                &json!({ "messageId": assistant_id, "text": note }),
+            )?;
+        }
         sink_now(state, &assistant_id, &sink)?;
         (sink.text_body(), parts_json(&sink), sink.reasoning.clone())
     };
@@ -1398,6 +1415,33 @@ fn plan_tail_note(
     }
     note.push_str("。）");
     Some(note)
+}
+
+/// 正文声称"已记住"、但这一跑没有成功写入长期记忆时，追加的那句**更正**（纯函数、可单测）。
+///
+/// 为什么要有它：长期记忆的写入只能由 `remember` 工具证明，正文自己说"记了"不算
+/// （2026-12-13 真库：一跑工具调用数为 0、回复写"记了四条"，`memory.md` 当天一条没变）。
+/// 判据刻意收得很窄 —— 只认"已记住 / 已记下 / 已写入长期记忆"这类**完成态**说法，
+/// 不碰"我会记住""记着"这种叙述，避免把正常措辞也当成假成功。
+fn memory_claim_note(text: &str) -> Option<String> {
+    const CLAIMS: [&str; 6] = [
+        // 完成态的说法都算：`已记住` / `已记下` / `已记入长期记忆` / `已记进长期记忆` …
+        "已记",
+        "已经记",
+        "记进长期记忆",
+        "写入长期记忆",
+        "记入长期记忆",
+        "记了四条",
+    ];
+    if !CLAIMS.iter().any(|claim| text.contains(claim)) {
+        return None;
+    }
+    Some(
+        "\n\n（更正：这一轮**没有成功写入长期记忆** —— 上面说“已记住”的那部分没有对应的 \
+         `remember` 调用，记忆文件一个字都没变。要记的话请让我在下一条消息里重记一次，\
+         或者先到右侧栏的「长期记忆」确认现有内容。）"
+            .to_string(),
+    )
 }
 
 /// 一跑最多催几次开工：够模型看见，又不至于把每一条工具结果都刷满。
