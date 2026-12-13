@@ -526,11 +526,17 @@ async fn run_once(
     // Kotlin 的 `shouldSummarizeTitle`：会话标题还是空的 / 「新对话」，且请求消息 ≤ 1 条。
     let user_count = history.iter().filter(|m| m.role == "user").count();
     let title_wanted = user_count <= 1 && conversation_needs_title(state, &conversation_id);
-    // 摘标记的状态机：只有真要起标题时才开（关掉时原样透传）。
+    // 摘标记的状态机：**始终开着**。
+    //
+    // 真要起标题的轮次用 `new(true)`（摘到标题就采用）；已经不需要起标题的轮次用
+    // `echo_only()`：模型仍可能把 `[标题]…[/标题]` 再吐一遍（真机 2026-12-13 两次），
+    // 那种回声同样必须摘掉，只是不许覆盖会话名。
     // ⚠ 放在 `Arc<Mutex<…>>` 里：流式回调（同步闭包）与轮循环都要用它。
-    let stripper = Arc::new(Mutex::new(crate::ai::title_strip::TitleStripper::new(
-        title_wanted,
-    )));
+    let stripper = Arc::new(Mutex::new(if title_wanted {
+        crate::ai::title_strip::TitleStripper::new(true)
+    } else {
+        crate::ai::title_strip::TitleStripper::echo_only()
+    }));
     // 关键步骤（环节）标记：`[步骤]正在查资料[/步骤]` → 落一个 `step` 块 + 一条 `step.started` 事件
     // （「关键步骤之间 AI 的操作再折叠」）。**始终开启** ——
     // 它不吃请求、不占预算，模型不写标记时它一个字都不动（见 `step_mark.rs` 的三条纪律）。
@@ -985,7 +991,9 @@ async fn run_once(
         }
         // 摘到标题就**立刻**写进会话并广播（界面左侧列表马上改名）；
         // 只有第一次算数 —— 后面那些是回声（`TitleStripper` 里已经只认第一次）。
-        if !title_applied {
+        // 只有"这一跑确实在起标题"时才允许写会话名：回声模式也会摘到标题，
+        // 但那个标题是上一轮的重复，写进去等于用回声改会话名。
+        if title_wanted && !title_applied {
             let extracted = stripper
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
