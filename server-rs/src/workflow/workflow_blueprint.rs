@@ -747,7 +747,7 @@ fn ui_widgets(
 /// 两种声明写法都认：老格式 `[["euler", "ddim"], {...}]` 的第一个元素就是候选数组，
 /// 新格式 `["COMBO", {"options": ["on", "off"]}]` 的候选在 `options` 里。
 /// 不是下拉框的（INT / FLOAT / STRING / BOOLEAN / 动态下拉框）不进表 —— 界面按原样处理。
-fn widget_choices(
+pub(crate) fn widget_choices(
     object_info: Option<&Map<String, Value>>,
     class: &str,
 ) -> HashMap<String, Vec<String>> {
@@ -772,6 +772,53 @@ fn widget_choices(
         }
     }
     out
+}
+
+/// 某个类的某个输入是不是**枚举下拉框**，是就给出候选值（给 `comfy_submit` 做本地预校验）。
+///
+/// 与 [`widget_choices`] 的区别只有一处：**上传型下拉框（`image_upload` / `video_upload`）回
+/// `None`**。那些候选是 input 目录里的文件名，随时会被 `comfy_use_attachment` 之类投放进来，
+/// `/object_info` 的缓存可能还没刷新 —— 拿它去拒绝一个刚刚投放的文件，会把正确的提交挡在门外。
+pub(crate) fn combo_choices(
+    object_info: &Map<String, Value>,
+    class: &str,
+    field: &str,
+) -> Option<Vec<String>> {
+    let input = object_info
+        .get(class)
+        .and_then(Value::as_object)
+        .and_then(|entry| entry.get("input"))
+        .and_then(Value::as_object)?;
+    for group in ["required", "optional"] {
+        let Some(map) = input.get(group).and_then(Value::as_object) else {
+            continue;
+        };
+        let Some(decl) = map.get(field) else {
+            continue;
+        };
+        if is_upload_combo(decl) {
+            return None;
+        }
+        let choices = choices_of_decl(decl);
+        return if choices.is_empty() {
+            None
+        } else {
+            Some(choices)
+        };
+    }
+    None
+}
+
+/// 上传型下拉框的声明里带 `image_upload` / `video_upload` 这类标记（候选是文件名，不是枚举）。
+fn is_upload_combo(decl: &Value) -> bool {
+    decl.as_array()
+        .and_then(|items| items.get(1))
+        .and_then(Value::as_object)
+        .is_some_and(|options| {
+            options.contains_key("image_upload")
+                || options.contains_key("video_upload")
+                || options.contains_key("upload")
+        })
 }
 
 /// 一份输入声明里的候选值（不是下拉框就回空）。

@@ -703,3 +703,36 @@ fn 收尾状态_有产物_id_就算跑通() {
     // 本次导入的产物最直白
     assert_eq!(submission_terminal(&[1], 2, 0, false, false).1, "完成，产物已入库");
 }
+
+/// 2026-12-13：枚举值猜错时，本地预检要给出**本机真实写法**里最像的那几个
+/// （现场把 `3:2 (Photo)` 写成了 `3:2 (Landscape Photo)`）。
+#[test]
+fn 最接近的候选优先给包含关系的那一个() {
+    let options = vec![
+        "1:1 (Square)".to_string(),
+        "3:2 (Photo)".to_string(),
+        "2:3 (Portrait)".to_string(),
+        "16:9 (Widescreen)".to_string(),
+    ];
+    let closest = closest_choices(&options, "3:2 (Landscape Photo)");
+    assert_eq!(
+        closest.first().map(String::as_str),
+        Some("3:2 (Photo)"),
+        "共同的 `3:2 (` 与 `Photo)` 必须让它排第一：{closest:?}"
+    );
+    assert!(closest.len() <= 8);
+    // 完全没有交集时也不许空手而归（列出按共同字符算出来的前几个）
+    assert!(!closest_choices(&options, "完全不同的写法").is_empty());
+}
+
+/// 文件名不当枚举校验：`comfy_use_attachment` 刚投放的图不在 `/object_info` 的旧缓存里，
+/// 拿缓存去拒会把正确提交挡在门外（枚举值仍然照拦）。
+#[test]
+fn 文件名不参加枚举预检() {
+    assert!(looks_like_file_value("image (15).png"));
+    assert!(looks_like_file_value("krea2_turbo.SAFETENSORS"));
+    assert!(looks_like_file_value("clip_l.safetensors"));
+    assert!(!looks_like_file_value("3:2 (Photo)"));
+    assert!(!looks_like_file_value("euler"));
+    assert!(!looks_like_file_value(""));
+}

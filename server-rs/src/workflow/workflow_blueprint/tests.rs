@@ -552,3 +552,36 @@ fn 下拉框参数把候选值一起交给界面() {
     let offline_json = offline.to_json();
     assert_eq!(offline_json["nodes"][0]["widgets"][0]["options"], json!([]));
 }
+
+/// 2026-12-13：`comfy_submit` 的枚举预检共用这一份判据。
+/// 两种声明写法都认；**上传型下拉框必须跳过**（候选是 input 目录里的文件名，会随投放变化）。
+#[test]
+fn combo_choices_reads_both_declaration_shapes_and_skips_uploads() {
+    let info: Map<String, Value> = serde_json::from_str(
+        r#"{"EmptyLatentImage":{"input":{"required":{
+             "aspect_ratio":[["1:1 (Square)","3:2 (Photo)"],{}],
+             "batch_size":["INT",{"default":1}]
+           }}},
+           "LoadImage":{"input":{"required":{
+             "image":[["a.png","b.png"],{"image_upload":true}]
+           }}},
+           "Sampler":{"input":{"required":{
+             "sampler_name":["COMBO",{"options":["euler","ddim"]}]
+           }}}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        combo_choices(&info, "EmptyLatentImage", "aspect_ratio").unwrap(),
+        vec!["1:1 (Square)", "3:2 (Photo)"]
+    );
+    assert_eq!(
+        combo_choices(&info, "Sampler", "sampler_name").unwrap(),
+        vec!["euler", "ddim"]
+    );
+    assert!(
+        combo_choices(&info, "LoadImage", "image").is_none(),
+        "上传型下拉框的候选是文件名，不能拿来拒绝一次刚投放的图"
+    );
+    assert!(combo_choices(&info, "EmptyLatentImage", "batch_size").is_none());
+    assert!(combo_choices(&info, "NoSuchClass", "x").is_none());
+}

@@ -60,7 +60,7 @@ fn summarize_splits_widgets_from_linked_inputs() {
              "model":["1",0],"seed":123,"steps":20}}}"#,
     )
     .unwrap();
-    let summary = summarize_nodes(&graph, None);
+    let summary = summarize_nodes(&graph, None, None);
     let node = &summary[0];
     assert_eq!(node["id"], "5");
     assert_eq!(node["classType"], "KSampler");
@@ -89,7 +89,7 @@ fn summarize_attaches_one_line_doc_per_class() {
         "CLIPTextEncode".to_string(),
         "CLIP文本编码 · conditioning".to_string(),
     );
-    let summary = summarize_nodes(&graph, Some(&docs));
+    let summary = summarize_nodes(&graph, Some(&docs), None);
     let by_id: std::collections::HashMap<&str, &Value> = summary
         .as_array()
         .unwrap()
@@ -98,6 +98,59 @@ fn summarize_attaches_one_line_doc_per_class() {
         .collect();
     assert_eq!(by_id["3"]["doc"], "model/sampling");
     assert_eq!(by_id["6"]["doc"], "CLIP文本编码 · conditioning");
+}
+
+/// 2026-12-13：模型只能猜枚举值（把 `3:2 (Photo)` 写成 `3:2 (Landscape Photo)`，
+/// ComfyUI 回 `value_not_in_list`）。摘要里必须带上 `/object_info` 的合法候选。
+#[test]
+fn summarize_attaches_choices_for_combo_widgets() {
+    let graph: Map<String, Value> = serde_json::from_str(
+        r#"{"12":{"class_type":"EmptyLatentImage","inputs":{"width":1024,"height":1024,
+             "aspect_ratio":"3:2 (Photo)"}}}"#,
+    )
+    .unwrap();
+    let info: Map<String, Value> = serde_json::from_str(
+        r#"{"EmptyLatentImage":{"input":{
+             "required":{
+               "aspect_ratio":[["1:1 (Square)","3:2 (Photo)","2:3 (Portrait)"],{}],
+               "width":["INT",{"default":1024}]
+             }}}}"#,
+    )
+    .unwrap();
+    let summary = summarize_nodes(&graph, None, Some(&info));
+    let node = &summary[0];
+    assert_eq!(
+        node["choices"]["aspect_ratio"],
+        json!(["1:1 (Square)", "3:2 (Photo)", "2:3 (Portrait)"]),
+        "下拉框要带合法候选"
+    );
+    assert!(
+        node["choices"].get("width").is_none(),
+        "数字输入不是下拉框，不许编候选"
+    );
+    // 候选上限：超过 40 个时截断并如实说总数
+    let many: Vec<String> = (0..80)
+        .map(|i| format!("model-{i:03}.safetensors"))
+        .collect();
+    let info: Map<String, Value> = json!({
+        "CheckpointLoaderSimple": {"input": {"required": {
+            "ckpt_name": [Value::Array(many.iter().map(|m| json!(m)).collect::<Vec<_>>()), {}]
+        }}}
+    })
+    .as_object()
+    .cloned()
+    .unwrap();
+    let graph: Map<String, Value> = serde_json::from_str(
+        r#"{"4":{"class_type":"CheckpointLoaderSimple","inputs":{"ckpt_name":"x.safetensors"}}}"#,
+    )
+    .unwrap();
+    let summary = summarize_nodes(&graph, None, Some(&info));
+    let list = summary[0]["choices"]["ckpt_name"].as_array().unwrap();
+    assert_eq!(list.len(), 41, "40 个候选 + 一行省略说明");
+    assert!(
+        list.last().unwrap().as_str().unwrap().contains("共 80 个"),
+        "候选被截断时必须说明总数"
+    );
 }
 
 #[test]

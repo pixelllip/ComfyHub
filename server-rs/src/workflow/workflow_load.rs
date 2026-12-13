@@ -488,7 +488,7 @@ pub async fn load_from_file(
     } else {
         out.insert(
             "nodes".into(),
-            summarize_nodes(&api_graph, doc_lines.as_ref()),
+            summarize_nodes(&api_graph, doc_lines.as_ref(), object_info.as_deref()),
         );
         if doc_lines.as_ref().is_some_and(|lines| !lines.is_empty()) {
             out.insert(
@@ -496,7 +496,9 @@ pub async fn load_from_file(
                 json!(
                     "每条的 doc 是「显示名 · 分类」（来自本机实例的 /object_info）——\
                      只够看出这节点干什么；具体输入 / 默认值 / 取值范围 / 候选用 \
-                     comfy_describe_node(classType=…)，不认识的类用 comfy_search_nodes 找。"
+                     comfy_describe_node(classType=…)，不认识的类用 comfy_search_nodes 找。\
+                     choices 是下拉框的**合法值**（只列前 40 个）：overrides 里要给这些写法，\
+                     自己另编一个会被 ComfyUI 回 value_not_in_list。"
                 ),
             );
         }
@@ -571,7 +573,13 @@ fn api_format_hint(root: &Map<String, Value>) -> String {
 fn summarize_nodes(
     api_graph: &Map<String, Value>,
     docs: Option<&std::collections::HashMap<String, String>>,
+    object_info: Option<&Map<String, Value>>,
 ) -> Value {
+    // 枚举候选的**总预算**：`/object_info` 里有些下拉框是几百个模型文件名，全抄进去
+    // 一份摘要就会顶满工具结果上限。只带最常用的那几十个，其余的指去 `comfy_describe_node`。
+    const CHOICES_BUDGET: usize = 6_000;
+    const MAX_CHOICES_PER_INPUT: usize = 40;
+    let mut choices_left = CHOICES_BUDGET;
     let mut items: Vec<Value> = Vec::new();
     for (id, value) in api_graph.iter().take(MAX_SUMMARY_NODES) {
         let Some(node) = value.as_object() else {
@@ -613,6 +621,46 @@ fn summarize_nodes(
             entry.insert("doc".into(), json!(doc));
         }
         entry.insert("widgets".into(), json!(widgets));
+        // **枚举候选**（2026-12-13）：模型以前只能猜 —— 现场把 `3:2 (Landscape Photo)`
+        // 猜成了本机根本没有的写法，ComfyUI 回 `value_not_in_list`，白跑一跑。
+        // 蓝图侧早就有这份候选（`Widget.options`），这里把它一并给出来。
+        if let Some(info) = object_info {
+            if let Some(class) = node.get("class_type").and_then(Value::as_str) {
+                let choices =
+                    crate::workflow::workflow_blueprint::widget_choices(Some(info), class);
+                let mut listed = Map::new();
+                for name in &widgets {
+                    let Some(options) = choices.get(name) else {
+                        continue;
+                    };
+                    if options.is_empty() {
+                        continue;
+                    }
+                    let take = MAX_CHOICES_PER_INPUT.min(options.len());
+                    let mut list: Vec<Value> =
+                        options[..take].iter().map(|option| json!(option)).collect();
+                    if options.len() > take {
+                        list.push(json!(format!(
+                            "…（共 {} 个候选，完整列表用 comfy_describe_node 查这个类）",
+                            options.len()
+                        )));
+                    }
+                    let size: usize = list
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(|text| text.chars().count() + 3)
+                        .sum();
+                    if size > choices_left {
+                        continue;
+                    }
+                    choices_left -= size;
+                    listed.insert(name.clone(), Value::Array(list));
+                }
+                if !listed.is_empty() {
+                    entry.insert("choices".into(), Value::Object(listed));
+                }
+            }
+        }
         entry.insert("linked".into(), json!(linked));
         items.push(Value::Object(entry));
     }

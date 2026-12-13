@@ -1397,6 +1397,140 @@ pub async fn capture_run(
     Ok(result)
 }
 
+/// `overrides` 里那些**枚举型输入**先按 `/object_info` 对一遍候选。
+///
+/// 只查"本机实例明确声明了静态候选项"的输入：拿不到 `/object_info`、不是下拉框、
+/// 或者是 `image_upload` 这类**文件名列表**（会随投放变化）一律跳过 —— 误拦一个本来能跑的
+/// 提交，比让 ComfyUI 自己拒一次更糟。
+///
+/// 只校验字符串值：数字 / 布尔的取值范围由 ComfyUI 自己判，这里没有可靠的判据。
+async fn validate_override_choices(
+    state: &AppState,
+    graph: &Value,
+    overrides: &Map<String, Value>,
+) -> Result<(), ToolFailure> {
+    if overrides.is_empty() {
+        return Ok(());
+    }
+    let Some(info) = crate::workflow::workflow_recipe::object_info_of(state).await else {
+        return Ok(());
+    };
+    let Some(nodes) = graph.as_object() else {
+        return Ok(());
+    };
+    for (path, value) in overrides {
+        let Some(text) = value.as_str() else {
+            continue;
+        };
+        // **文件名不当枚举校验**：`LoadImage.image` / `VHS_LoadVideo.video` 这类输入的候选
+        // 是 input 目录里的文件，`comfy_use_attachment` 刚投放的那张不在 `/object_info`
+        // 的旧缓存里 —— 拿它去拒绝会把正确提交挡在门外（文件名的对错交给 ComfyUI 判）。
+        if looks_like_file_value(text) {
+            continue;
+        }
+        let Some(dot) = path.rfind('.') else {
+            continue;
+        };
+        if dot == 0 || dot + 1 >= path.len() {
+            continue;
+        }
+        let (node_id, field) = (&path[..dot], &path[dot + 1..]);
+        let Some(class) = nodes
+            .get(node_id)
+            .and_then(Value::as_object)
+            .and_then(|node| node.get("class_type"))
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        let Some(options) =
+            crate::workflow::workflow_blueprint::combo_choices(info.as_ref(), class, field)
+        else {
+            continue;
+        };
+        if options.iter().any(|option| option == text) {
+            continue;
+        }
+        let closest = closest_choices(&options, text);
+        return Err(ToolFailure::new(
+            "VALUE_NOT_IN_LIST",
+            format!(
+                "参数 {path} 的值「{text}」不在本机这个输入的候选里（节点 {node_id} · {class}，\
+                 共 {} 个候选）。最接近的写法：{}。照这里的写法改 overrides 再提交；\
+                 完整候选用 comfy_describe_node(classType=\"{class}\") 查。\
+                 **不要换一个相近的名字重试** —— ComfyUI 只会再回一次 value_not_in_list。",
+                options.len(),
+                closest
+                    .iter()
+                    .map(|option| format!("「{option}」"))
+                    .collect::<Vec<_>>()
+                    .join("、")
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// 候选里最像 `value` 的几个（先按包含关系，再按最长公共子序列；最多 8 个）。
+///
+/// 纯字符串相似度只用来**给建议**，判据仍然是"精确匹配才算过" —— 所以这里不引第三方库，
+/// 也不必为拼错一格就报"没有相近的"。
+fn closest_choices(options: &[String], value: &str) -> Vec<String> {
+    let needle = value.to_lowercase();
+    let mut scored: Vec<(i64, &String)> = options
+        .iter()
+        .map(|option| {
+            let lower = option.to_lowercase();
+            // 用**最长公共子序列**而不是"共同字符数"：后者给不了顺序，`2:3 (Portrait)`
+            // 会和 `3:2 (Photo)` 得分相近（都含 `3` `:` `2` `(` `)`），而正确的那个
+            // 前缀 `3:2 (` 与后缀 `Photo)` 都对得上。
+            let mut score = lcs_len(&needle, &lower) as i64 * 10;
+            if lower.contains(&needle) || needle.contains(&lower) {
+                score += 200;
+            }
+            score -= (lower.chars().count() as i64 - needle.chars().count() as i64).abs();
+            (score, option)
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    scored
+        .into_iter()
+        .take(8)
+        .map(|(_, option)| option.clone())
+        .collect()
+}
+
+/// 最长公共子序列长度（短串、小表，直接 DP；只为"给建议"，不追求花哨）。
+fn lcs_len(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut previous = vec![0usize; b.len() + 1];
+    let mut current = vec![0usize; b.len() + 1];
+    for left in &a {
+        for (index, right) in b.iter().enumerate() {
+            current[index + 1] = if left == right {
+                previous[index] + 1
+            } else {
+                previous[index + 1].max(current[index])
+            };
+        }
+        std::mem::swap(&mut previous, &mut current);
+    }
+    previous[b.len()]
+}
+
+/// 看着像文件名的值（图片 / 视频 / 音频 / 模型权重）：这些输入不参加枚举预检。
+fn looks_like_file_value(text: &str) -> bool {
+    const EXTENSIONS: &[&str] = &[
+        "png", "jpg", "jpeg", "webp", "gif", "bmp", "mp4", "webm", "mov", "mkv", "wav", "mp3",
+        "flac", "safetensors", "ckpt", "pt", "pth", "bin", "gguf", "sft",
+    ];
+    let Some((_, extension)) = text.trim().rsplit_once('.') else {
+        return false;
+    };
+    EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str())
+}
+
 /// 工具入口：`comfy_submit`。
 pub async fn tool_submit(
     state: &AppState,
@@ -1545,6 +1679,11 @@ pub async fn tool_submit(
                 ),
             )
         })?;
+
+    // 枚举值先本地对一遍候选（2026-12-13）：模型以前只能猜，把 `3:2 (Photo)` 写成
+    // `3:2 (Landscape Photo)`，ComfyUI 回 `value_not_in_list`，白跑一跑再重猜。
+    // 这里当场拒并给出本机候选与最接近的写法 —— 提交失败的那种往返可以整段省掉。
+    validate_override_choices(state, &graph, &overrides).await?;
 
     // 先按名把 skill 正文写进 TextGenerate.system_prompt（只改这一次提交的图）
     let (graph, system_prompt_targets) = match text_generate_skill.as_deref() {
