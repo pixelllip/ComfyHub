@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viewer/models/ai_models.dart';
 import 'package:viewer/pages/ai_home_page.dart';
+import 'package:viewer/widgets/m3.dart';
 
 /// 长正文：40 节，远超任何屏幕高度。
 String _longBody() {
@@ -65,6 +66,12 @@ Finder get _dialog => find.byType(Dialog);
 Finder get _title => find.text('技能 · r2i-prompt');
 Finder get _footer => find.text('关闭').last;
 
+/// 弹窗**自己那一层**面（`AlertDialog` 建的 `Material`：标题 / 正文 / 底栏都铺在它上面）。
+///
+/// 不用 `find.byType(Dialog)` 量：`Dialog` 的渲染盒是整个 `insetPadding` 之外的屏幕。
+Rect _surface(WidgetTester tester) =>
+    tester.getRect(find.descendant(of: _dialog, matching: find.byType(Material)).first);
+
 /// 正文那个滚动区：按 key 定位（键值表溢出时自己也有一个，不能按类型数）。
 ScrollableState _bodyScroll(WidgetTester tester) => tester.state<ScrollableState>(
   find.descendant(
@@ -74,19 +81,40 @@ ScrollableState _bodyScroll(WidgetTester tester) => tester.state<ScrollableState
 );
 
 void main() {
-  testWidgets('面板尺寸只由屏幕决定：限宽 1100、四周留白 32 / 24', (tester) async {
+  // 2026-12-13 用户："很明显在最外层套了新的容器"：旧版 `Dialog(insetPadding: 0)`
+  // 里再套 `Padding` + `ColoredBox`，于是弹窗外圈多出一圈深色内框。
+  // 判据是**几何关系**：正文滚动区从弹窗面的左右边缘起算、标题与它同一条 24 的左缘、
+  // 底栏贴着面的底边 —— 任何一层内框都会把正文挤得比面窄。
+  testWidgets('只有一层弹窗壳：正文铺满面宽，标题与底栏都对齐同一层', (tester) async {
     const screen = Size(1400, 900);
     await _open(tester, screen, _longBody());
 
-    // 弹窗整块不超出屏幕
-    final outer = tester.getRect(_dialog);
-    expect(outer.height, lessThanOrEqualTo(screen.height));
-    // 正文区（面板内部）的宽度不超过 1100；左边缘至少留出 32 的留白
-    final scroller = tester.getRect(
-      find.byKey(SkillDetailDialog.bodyScrollKey),
-    );
-    expect(scroller.width, lessThanOrEqualTo(SkillDetailDialog.maxWidth));
-    expect(scroller.left, greaterThanOrEqualTo(32 - 0.5));
+    final surface = _surface(tester);
+    expect(surface.width, lessThanOrEqualTo(SkillDetailDialog.maxWidth));
+    expect(surface.left, greaterThanOrEqualTo(16 - 0.5), reason: '外沿只有一层 16');
+    expect(surface.right, lessThanOrEqualTo(screen.width - 16 + 0.5));
+    expect(surface.bottom - surface.top, lessThanOrEqualTo(screen.height));
+
+    final body = tester.getRect(find.byKey(SkillDetailDialog.bodyScrollKey));
+    expect(body.left, closeTo(surface.left, 0.5), reason: '正文不再被内框挤窄');
+    expect(body.right, closeTo(surface.right, 0.5));
+    expect(tester.getRect(_title).left, closeTo(surface.left + 24, 0.5));
+
+    final bar = tester.getRect(find.byType(M3DialogActionsBar));
+    expect(bar.left, closeTo(surface.left, 0.5), reason: '底栏是整条，不是缩在角上');
+    expect(bar.right, closeTo(surface.right, 0.5));
+    expect(bar.bottom, closeTo(surface.bottom, 0.5));
+  });
+
+  testWidgets('面板尺寸只由屏幕决定：宽到 1100 封顶、高吃掉上下 24 之外的全部', (
+    tester,
+  ) async {
+    await _open(tester, const Size(1400, 900), _longBody());
+
+    final surface = _surface(tester);
+    // 宽屏 1400 时先撞上限：1100（两侧各剩 150）
+    expect(surface.width, closeTo(SkillDetailDialog.maxWidth, 0.5));
+    expect(surface.height, closeTo(900 - 24 * 2, 0.5));
   });
 
   testWidgets('长正文能滚，滚到「第 40 部分」；标题栏与底部按钮不动', (tester) async {

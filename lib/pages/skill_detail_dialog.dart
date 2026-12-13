@@ -11,6 +11,12 @@
 //   · 三段之间的 `Divider` 去掉：分界由"顶栏 / 正文 / 底栏"三块各自的角色底色表达；
 //   · 正文按节**懒构建**（`SliverList`）。此前是一整列 `Column`：一份技能 4–9 万字、
 //     几十节，打开的那一瞬间全部解析并排版。
+//
+// 2026-12-13 换壳（`ui-conventions.md` 「对话框只套一层」）：旧版是
+// `Dialog(insetPadding: 0)` 里再套 `Padding` + `ColoredBox` 换一层底色，
+// 于是弹窗外圈多出一圈**深色内框**，标题、正文、操作全挤在里面 —— 与 App 里其它
+// 对话框不是同一套壳。现在只留 `AlertDialog` 一个容器，三段走 `title` / `content` /
+// `actions`，标题行与底栏复用 `m3.dart` 的共用件。
 
 import 'dart:math' as math;
 
@@ -167,18 +173,19 @@ class SkillSection {
 /// # 三段结构
 ///
 /// ```text
-/// 屏幕可用区 → 弹窗边界（SizedBox）→ Column
-///                                    ├─ 顶栏（标题 + 关闭，固定）
-///                                    ├─ 键值表（fill 底、固定、最多四成高）
-///                                    ├─ Expanded → 正文懒构建、自己滚
-///                                    └─ 底部操作栏（band 底、固定）
+/// AlertDialog（唯一一层容器，底色 / 圆角 / 描边来自 dialogTheme）
+/// ├─ title   → 标题行 + 关闭键（固定，复用 M3DialogTitleRow）
+/// ├─ content → SizedBox（尺寸只由屏幕决定）→ Column
+/// │                                     ├─ 键值表（fill 底、固定、最多四成高）
+/// │                                     └─ Expanded → 正文懒构建、自己滚
+/// └─ actions → 底部操作栏（复用 M3DialogActionsBar）
 /// ```
 ///
 /// 内容长短不参与尺寸计算：`Expanded` 拿到的高度就是「弹窗高 − 顶栏 − 表 − 底栏」，
 /// 正文多长只影响它自己的滚动范围。这里没有任何测量，也没有第二根滚动条。
 ///
-/// 分界**一律靠底色**：顶栏与正文是页面底（content）、键值表是凹槽（fill）、
-/// 底部操作栏是工具条（band）。全篇没有一根 `Divider`。
+/// 分界**一律靠底色**：标题与正文在抬起面（`raised`，对话框自带）、键值表是凹槽
+/// （`fill`）、底部操作栏是工具条（`band`）。全篇没有一根 `Divider`。
 class SkillDetailDialog extends StatefulWidget {
   final AiSkillSnapshot skill;
 
@@ -187,15 +194,18 @@ class SkillDetailDialog extends StatefulWidget {
 
   const SkillDetailDialog({super.key, required this.skill, required this.body});
 
-  /// 左右留白：窄窗口收窄，别把正文挤成一列窄条。
-  static double horizontalMarginFor(double screenWidth) =>
-      screenWidth < 600 ? 16 : 32;
-
-  /// 上下留白。
-  static const double verticalMargin = 24;
-
   /// 弹窗宽度上限：再宽每行就长到读丢行。
   static const double maxWidth = 1100;
+
+  /// 外沿留白：与 `M3Dialog` 及其它对话框同一条（左右 16、上下 24）。
+  ///
+  /// 这里只是 `AlertDialog` 自己的 `insetPadding`，**不再另叠一层内边距、也不换底色**。
+  /// 旧版在 `Dialog(insetPadding: 0)` 里又套 `Padding` + `ColoredBox`，弹窗外圈因此
+  /// 多出一圈深色内框（2026-12-13 用户："最外层套了新的容器"）。
+  static const EdgeInsets insetPadding = EdgeInsets.symmetric(
+    horizontal: 16,
+    vertical: 24,
+  );
 
   /// 正文滚动区的位置标记。用例靠它把**正文**和"键值表溢出时自己那根滚动条"分开。
   static const Key bodyScrollKey = ValueKey('skill-detail-body-scroll');
@@ -217,169 +227,93 @@ class _SkillDetailDialogState extends State<SkillDetailDialog> {
     super.dispose();
   }
 
-  /// 屏幕可用区减去留白之后，弹窗实际拿到的尺寸。
+  /// 弹窗实际拿到的尺寸：**只由屏幕决定**，正文长短一概不参与。
   ///
-  /// 高度取「可用高度」和「屏高的 96%」中较小的那个：前者让键盘弹出时弹窗跟着缩，
-  /// 后者保证上下总还看得见一点页面。两者都是**屏幕**的数，与正文毫无关系。
-  ///
-  /// 按**整个屏幕**（连同状态栏 / 键盘）算，而不是 `media.size`：`media.size`
-  /// 已经扣过系统留白，而 `Dialog` 本身又会让出键盘那一条 —— 两处都扣就少了一块。
-  static Size _sizeFor(MediaQueryData media, Size viewport) {
-    final margin = SkillDetailDialog.horizontalMarginFor(viewport.width);
-    // `Dialog` 的 `insetPadding` 是 `DialogTheme` 下来的左右各 16、上下各 24：
-    // 这里要扣掉**我们自己**再叠的那层 `margin`，还要扣掉外边距，
-    // 否则整块外框会超出"屏幕宽 − 两侧留白"，被夹回来时正文跟着窄一截。
-    const dialogInsets = EdgeInsets.symmetric(horizontal: 16, vertical: 24);
-    final width = viewport.width - margin * 2 - dialogInsets.horizontal;
-    final height =
-        viewport.height -
-        media.viewInsets.bottom -
-        SkillDetailDialog.verticalMargin * 2 -
-        dialogInsets.vertical;
-    return Size(
-      math.max(0, math.min(SkillDetailDialog.maxWidth, width)),
-      math.max(0, math.min(height, viewport.height * 0.96)),
+  /// 宽 = 屏幕宽 − 两侧外沿（`insetPadding`），上限 [maxWidth]；
+  /// 高 = 屏幕高 − 上下外沿 − 键盘占的那一条。`AlertDialog` 自己也会把
+  /// `viewInsets` 加进 `insetPadding`，这里再扣一次正好等于它能给的高度。
+  static Size _sizeFor(MediaQueryData media) {
+    final width = math.min(
+      SkillDetailDialog.maxWidth,
+      media.size.width - SkillDetailDialog.insetPadding.horizontal,
     );
+    final height =
+        media.size.height -
+        media.viewInsets.bottom -
+        SkillDetailDialog.insetPadding.vertical;
+    return Size(math.max(0, width), math.max(0, height));
   }
 
   @override
   Widget build(BuildContext context) {
-    final media = MediaQuery.of(context);
-    return LayoutBuilder(
-      builder: (context, viewport) {
-        final margin = EdgeInsets.symmetric(
-          horizontal: SkillDetailDialog.horizontalMarginFor(
-            viewport.maxWidth,
-          ),
-          vertical: SkillDetailDialog.verticalMargin,
-        );
-        return Dialog(
-          // 四周留白只由 `margin` 负责（`Dialog` 自带的那层在这里归零，
-          // 尺寸也按"扣掉 `margin` 与这层留白之后的屏幕"现算）。
-          insetPadding: EdgeInsets.zero,
-          clipBehavior: Clip.antiAlias,
-          child: Padding(
-            // 尺寸按**窗口**而不是按 `MediaQuery.size` 算：窗口被缩矮时屏幕尺寸仍然那么大，
-            // 写死的 `SizedBox` 会把整块内容挤出格子（下面那截被截掉）。
-            padding: margin,
-            child: Builder(
-              builder: (_) {
-                final size = _sizeFor(media, viewport.biggest);
-                return SizedBox(
-                  width: size.width,
-                  height: size.height,
-                  child: _content(context),
-                );
-              },
+    final size = _sizeFor(MediaQuery.of(context));
+    return AlertDialog(
+      insetPadding: SkillDetailDialog.insetPadding,
+      clipBehavior: Clip.antiAlias,
+      contentPadding: EdgeInsets.zero,
+      titlePadding: kM3DialogTitlePadding,
+      // ① 标题行：固定，不随正文滚；关闭键复用共用件（48 命中区）。
+      title: M3DialogTitleRow(title: '技能 · ${widget.skill.name}'),
+      content: SizedBox(
+        width: size.width,
+        height: size.height,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // ② 键值表：固定（内有自己的滚动保险），底色是凹槽。
+            ConstrainedBox(
+              // 最多占四成半高度：窗口被缩得很矮、又把长说明点开时，表自己滚，
+              // 而不是把正文挤成零高、整块 Column 溢出。
+              constraints: BoxConstraints(maxHeight: size.height * 0.45),
+              child: SingleChildScrollView(child: _header(context)),
             ),
-          ),
-        );
-      },
-    );
-  }
 
-  Widget _content(BuildContext context) {
-    final theme = Theme.of(context);
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        // 键值表最多占四成半高度：窗口被缩得很矮、又把长说明点开时，表自己滚，
-        // 而不是把正文挤成零高、整块 Column 溢出（溢出就是黄黑条 + 底部按钮看不见）。
-        // 正常窗口里表远不到这个高度，这条约束不生效，也就不会出现两根滚动条。
-        final maxHeader = constraints.maxHeight * 0.45;
-        return ColoredBox(
-          // 整个弹窗是"页"这一层：顶栏、正文共用同一个底，凹槽与工具条压在上面。
-          color: AppSurfaces.content(theme.colorScheme),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              // ① 顶栏：标题 + 关闭。固定，不随正文滚。
-              _topBar(context),
-
-              // ② 键值表：固定（内有自己的滚动保险），底色是凹槽。
-              ConstrainedBox(
-                constraints: BoxConstraints(maxHeight: maxHeader),
-                child: SingleChildScrollView(child: _header(context)),
-              ),
-
-              // ③ 正文：**唯一**的常规滚动区，占据剩下全部高度。
-              Expanded(
-                child: Scrollbar(
-                  controller: _scroll,
-                  thumbVisibility: true,
-                  child: SelectionArea(
-                    // 整篇共用一个选择域：可以从一节一路拖到另一节。
-                    // 里面的 `MarkdownText` 因此都传 `selectable: false`，
-                    // 否则它自己的选择域会把拖选截在某一节里。
-                    child: CustomScrollView(
-                      key: SkillDetailDialog.bodyScrollKey,
-                      controller: _scroll,
-                      slivers: [
-                        SliverPadding(
-                          padding: const EdgeInsets.fromLTRB(24, 12, 24, 24),
-                          sliver: _bodySlivers(context),
-                        ),
-                      ],
-                    ),
+            // ③ 正文：**唯一**的常规滚动区，占据剩下全部高度。
+            Expanded(
+              child: Scrollbar(
+                controller: _scroll,
+                thumbVisibility: true,
+                child: SelectionArea(
+                  // 整篇共用一个选择域：可以从一节一路拖到另一节。
+                  // 里面的 `MarkdownText` 因此都传 `selectable: false`，
+                  // 否则它自己的选择域会把拖选截在某一节里。
+                  child: CustomScrollView(
+                    key: SkillDetailDialog.bodyScrollKey,
+                    controller: _scroll,
+                    slivers: [
+                      SliverPadding(
+                        padding: const EdgeInsets.fromLTRB(24, 12, 24, 24),
+                        sliver: _bodySlivers(context),
+                      ),
+                    ],
                   ),
                 ),
               ),
-
-              // ④ 底部操作栏：固定。整段原文一键复制（粘到别处不用先全选）。
-              _bottomBar(context),
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _topBar(BuildContext context) {
-    final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 8, 8, 0),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              '技能 · ${widget.skill.name}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.titleLarge,
-            ),
-          ),
-          M3IconAction(
-            icon: Icons.close,
-            tooltip: M3Dialog.closeLabel,
-            onPressed: () => Navigator.of(context).pop(),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _bottomBar(BuildContext context) {
-    final theme = Theme.of(context);
-    // 底栏走 `band`（工具条）角色：与正文、凹槽都不同档，边界不靠画线。
-    return Material(
-      color: AppSurfaces.band(theme.colorScheme),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 6, 12, 6),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.end,
-          children: [
-            TextButton.icon(
-              onPressed: () => _copyBody(context),
-              icon: const Icon(Icons.copy, size: 18),
-              label: const Text('复制正文'),
-            ),
-            const SizedBox(width: 8),
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text(M3Dialog.closeLabel),
             ),
           ],
         ),
       ),
+      // ④ 底部操作栏：固定。整段原文一键复制（粘到别处不用先全选）。
+      actionsPadding: EdgeInsets.zero,
+      actions: [
+        M3DialogActionsBar(
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextButton.icon(
+                onPressed: () => _copyBody(context),
+                icon: const Icon(Icons.copy, size: 18),
+                label: const Text('复制正文'),
+              ),
+              const SizedBox(width: 8),
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text(M3Dialog.closeLabel),
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 
@@ -448,8 +382,10 @@ class _SkillDetailDialogState extends State<SkillDetailDialog> {
     ].join(' · ');
     final files = skill.files.map((f) => f.path).join('、');
 
+    // 左右 24 与标题行（`kM3DialogTitlePadding`）、正文同一条线：
+    // 弹窗里所有文字共用一个左缘，别再让这张表比标题多缩 4 像素。
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
+      padding: const EdgeInsets.fromLTRB(24, 8, 24, 4),
       child: Container(
         decoration: BoxDecoration(
           color: AppSurfaces.fill(scheme),
