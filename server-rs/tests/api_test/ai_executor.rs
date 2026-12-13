@@ -2738,6 +2738,78 @@ async fn an_empty_session_is_nudged_to_write_a_plan_after_the_first_tool() {
     gateway.abort();
 }
 
+/// 2026-12-13 P1 的后半段：这份计划是**上一跑写的**（之后又跑过一跑、一步没改），
+/// 这一跑第一次工具结果后面就要确定性地催更新。
+///
+/// 现场：计划停在 4/5、之后三个 Run 一次没改，最后几轮回复还在念"4/5 完成 / 5.[待办]"，
+/// 而任务早已从"审读"漂到"改画风卡"。判据是磁盘上的事实（状态的 `updated_at` ×
+/// `ai_runs.started_at`），不靠提示词 —— 所以这里种一份"旧时间"的状态与一条之后的 Run。
+#[tokio::test]
+async fn a_stale_plan_is_nudged_after_the_first_tool() {
+    let state = state();
+    seed_provider_and_model(&state);
+    std::fs::create_dir_all(state.project_root().join("comfyui").join("probe")).unwrap();
+    comfyhub_server_rs::tools::tool_cache::invalidate_all();
+
+    let dir =
+        comfyhub_server_rs::ai::session_state::dir(&state.media_dir().parent().unwrap().join("ai"));
+    let mut snapshot = comfyhub_server_rs::ai::session_state::SessionState::default();
+    snapshot.updated_at = "2026-06-01T00:00:00Z".into();
+    snapshot.task = "审读并修订 2.5D 纸面画风全身提示词".into();
+    snapshot.plan = vec![
+        comfyhub_server_rs::ai::session_state::PlanStep {
+            step: "读原提示词".into(),
+            status: "done".into(),
+        },
+        comfyhub_server_rs::ai::session_state::PlanStep {
+            step: "改画风段".into(),
+            status: "doing".into(),
+        },
+    ];
+    // `save_keeping_time`：状态的时间戳必须**留在过去**，否则"陈旧"这件事根本不存在。
+    comfyhub_server_rs::ai::session_state::save_keeping_time(&dir, "conv-0", &snapshot).unwrap();
+    // 状态写完之后又跑过一跑（`started_at` 晚于 `updated_at`）：本跑之前 `runs_since = 1`。
+    state
+        .write(|tx| {
+            tx.execute(
+                "INSERT OR IGNORE INTO ai_conversations (id) VALUES ('conv-0')",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO ai_runs (id, conversation_id, status, started_at) \
+                 VALUES ('stale-run-1', 'conv-0', 'completed', '2026-06-02T00:00:00.000Z')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let (base_url, gateway, seen) =
+        tool_call_then_reply_gateway("list_dir", serde_json::json!({}).to_string()).await;
+    point_at_gateway(&state, &base_url);
+    let (_run_id, assistant_id, run) = start_run_and_wait(&state, "接着改画风").await;
+    assert_eq!(run["status"], "completed", "{run}");
+
+    let body = seen.lock().unwrap().clone();
+    assert!(body.len() >= 2, "至少两轮：工具往返之后要再发一次");
+    let second = &body[1];
+    assert!(
+        second.contains("这份计划已经 1 跑没再更新过"),
+        "跨跑没动的计划要确定性催一次：{second}"
+    );
+    assert!(
+        second.contains("审读并修订 2.5D 纸面画风全身提示词"),
+        "要把旧任务文本念出来，模型才知道计划停在哪儿：{second}"
+    );
+    // 回执只发给模型：用户那条回复里不该出现这句话。
+    let text = assistant_text(&state, &assistant_id);
+    assert!(
+        !text.contains("没再更新过"),
+        "催更新的回执不该混进正文：{text}"
+    );
+    gateway.abort();
+}
+
 /// R2 的**兜底**：这一跑一个工具都没调（模型直接被要求收尾）时，结尾要把计划如实说出来。
 ///
 /// 以前这条路上模型一行计划都看不到 —— 模型没有理由去改状态，用户看到的计划就永远

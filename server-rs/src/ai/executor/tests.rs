@@ -570,3 +570,138 @@ fn 声称已记住但没写进去时要更正() {
     assert_eq!(memory_claim_note("记住了，先这样。"), None);
     assert_eq!(memory_claim_note("现在开始出图。"), None);
 }
+
+fn 陈旧计划快照() -> crate::ai::session_state::SessionState {
+    use crate::ai::session_state::{PlanStep, SessionState};
+    let mut snapshot = SessionState {
+        task: "审读并修订 2.5D 纸面画风全身提示词".into(),
+        ..Default::default()
+    };
+    snapshot.plan = vec![
+        PlanStep {
+            step: "读原提示词".into(),
+            status: "done".into(),
+        },
+        PlanStep {
+            step: "改画风段".into(),
+            status: "doing".into(),
+        },
+        PlanStep {
+            step: "接场景".into(),
+            status: "pending".into(),
+        },
+    ];
+    snapshot
+}
+
+/// 2026-12-13 真库 P1 的后半段：计划停在 4/5、之后三跑一次没改过，回复还在念
+/// "4/5 完成 / 5.[待办]"，而任务早已从"审读"漂到"改画风卡"。
+/// 判据：状态文件写完之后**启动过几个 Run**（不含本跑）—— 过阈值就在工具结果后面催。
+#[test]
+fn 计划跨跑没动时工具结果后面会催更新() {
+    let snapshot = 陈旧计划快照();
+    let nudge = stale_plan_nudge(&snapshot, STALE_PLAN_RUNS, 0).expect("上一跑之后没动过就该催");
+    assert!(nudge.contains("1 跑没再更新过"), "{nudge}");
+    assert!(
+        nudge.contains("还剩 2 步没标完成"),
+        "要点清还剩几步：{nudge}"
+    );
+    assert!(
+        nudge.contains("审读并修订 2.5D 纸面画风全身提示词"),
+        "要把当前任务念出来，模型才知道旧任务是什么：{nudge}"
+    );
+    assert!(nudge.contains("`session_state`"), "要点名工具：{nudge}");
+    assert_eq!(
+        nudge.trim().lines().count(),
+        1,
+        "回执挂在工具结果尾部，只占一行：{nudge}"
+    );
+
+    // 刚写过计划的那一跑（跨 0 跑）不催。
+    assert_eq!(stale_plan_nudge(&snapshot, 0, 0), None);
+
+    // 计划全做完：不催 —— 陈旧与否是状态卡与用户的事，不该在收口之后念它。
+    let mut done = 陈旧计划快照();
+    for step in &mut done.plan {
+        step.status = "done".into();
+    }
+    assert_eq!(stale_plan_nudge(&done, 5, 0), None);
+
+    // 一跑最多催两条：再多只是把每条工具结果刷满。
+    assert!(stale_plan_nudge(&snapshot, 3, MAX_STALE_PLAN_NUDGES - 1).is_some());
+    assert_eq!(stale_plan_nudge(&snapshot, 3, MAX_STALE_PLAN_NUDGES), None);
+}
+
+/// 收尾补计划的那句要**把陈旧说出来**：否则界面上的"4/5 完成"看着像最新进度。
+#[test]
+fn 收尾补计划时说明这份计划已经几跑没更新() {
+    let snapshot = 陈旧计划快照();
+    let note = plan_tail_note(&snapshot, false, "", 2).expect("有没做完的步骤就要补一句");
+    assert!(note.contains("会话状态里的计划："), "{note}");
+    assert!(note.contains("已经 2 跑没再更新过"), "{note}");
+    assert!(
+        note.contains("任务文本还停在「审读并修订 2.5D 纸面画风全身提示词」"),
+        "旧任务要原样念出来：{note}"
+    );
+    assert!(note.trim().ends_with('）'), "仍然是一句括注：{note}");
+
+    // 没跨跑：说法与以前一致，不额外念陈旧。
+    let fresh = plan_tail_note(&snapshot, false, "", 0).expect("有没做完的步骤就要补一句");
+    assert!(!fresh.contains("没再更新过"), "{fresh}");
+}
+
+/// 陈旧度按 `ai_runs.started_at` 与状态文件 `updated_at` 数：**不含本跑**。
+#[test]
+fn 状态写完之后启动过几个_run_按库里时间数() {
+    use crate::web::routes::AppState;
+
+    let dir = crate::infra::testpaths::scratch("stale-plan-runs");
+    std::fs::create_dir_all(dir.join("media")).unwrap();
+    let conn = crate::infra::db::open_memory().unwrap();
+    let schema = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("db")
+            .join("schema.sqlite.sql"),
+    )
+    .unwrap();
+    conn.execute_batch(&schema).unwrap();
+    let state = AppState::new(conn, ":memory:", dir.join("media"));
+    state
+        .write(|tx| {
+            tx.execute("INSERT INTO ai_conversations (id) VALUES ('c1')", [])?;
+            for (id, started) in [
+                ("r1", "2026-12-13T07:00:00.000Z"),
+                ("r2", "2026-12-13T09:20:00.000Z"),
+                ("r3", "2026-12-13T09:40:00Z"),
+            ] {
+                tx.execute(
+                    "INSERT INTO ai_runs (id, conversation_id, status, started_at) \
+                     VALUES (?1, 'c1', 'completed', ?2)",
+                    rusqlite::params![id, started],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    // 状态写于 09:15（r1 之后、r2 之前）：r2、r3 都算"之后启动的"，本跑要扣掉。
+    assert_eq!(
+        runs_since_state_update(&state, "c1", "r3", "2026-12-13T09:15:49Z"),
+        1
+    );
+    assert_eq!(
+        runs_since_state_update(&state, "c1", "r1", "2026-12-13T09:15:49Z"),
+        2,
+        "本跑是 r1：之后启动的 r2 / r3 都算（本跑自己被扣掉）"
+    );
+    // 状态比所有 Run 都新：一次都没动过也不催（刚写完）。
+    assert_eq!(
+        runs_since_state_update(&state, "c1", "r3", "2026-12-13T10:00:00Z"),
+        0
+    );
+    // 没有内容时间（从没写过状态）：没有基准，不判陈旧。
+    assert_eq!(runs_since_state_update(&state, "c1", "r3", ""), 0);
+
+    crate::infra::testpaths::cleanup(&dir);
+}

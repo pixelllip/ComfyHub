@@ -717,6 +717,17 @@ async fn run_once(
     let mut state_needs_kickoff = state_snapshot.needs_kickoff() && !state_unreadable;
     let mut kickoff_nudges = 0usize;
 
+    // 计划"跨 Run 没动"的确定性回执（P1 的后半段，2026-12-13）。
+    //
+    // 现场：计划写完就停在 4/5，之后三个 Run 一次都没再写过状态，最后几轮回复还在念
+    // "4/5 完成 / 5.[待办]"，而任务早已从"审读"漂到"改画风卡"。判据不靠提示词自觉：
+    // 数一数状态文件写完之后**启动过几个 Run**（不含本跑），过了阈值就在工具结果后面回执。
+    // `state_stamp_at_start` 用来判断"这一跑到底动过状态没有"：动过就不再算陈旧。
+    let state_stamp_at_start = state_snapshot.updated_at.clone();
+    let stale_plan_runs =
+        runs_since_state_update(state, &conversation_id, run_id, &state_stamp_at_start);
+    let mut stale_plan_nudges = 0usize;
+
     loop {
         // **安全点**：上一轮的正文已经说完、它要求的工具调用也跑完了，这里才是
         // "结束标记发回"的位置。硬取消（截断流）与软取消（跑完这一轮）都在这里收尾。
@@ -1200,6 +1211,16 @@ async fn run_once(
                     plan_seen_this_run = true;
                     reported_plan_this_run = line;
                 }
+                // 计划已经跨了几跑没动、而这一跑到现在**还没写过状态** → 再催一次。
+                // 以磁盘为准：这一跑写过状态（`updated_at` 变了）就不再算"没动"。
+                if snapshot.updated_at == state_stamp_at_start {
+                    if let Some(nudge) =
+                        stale_plan_nudge(&snapshot, stale_plan_runs, stale_plan_nudges)
+                    {
+                        tool_content.push_str(&nudge);
+                        stale_plan_nudges += 1;
+                    }
+                }
             }
             // 状态工具跑过之后重算"还没开工"：模型可能刚写完任务与计划，
             // 也可能只是读了一眼 —— 两种情况都要按磁盘上的事实决定还要不要催。
@@ -1293,7 +1314,12 @@ async fn run_once(
             if sink.has_question_card() {
                 None
             } else {
-                plan_tail_note(&snapshot, plan_seen_this_run, &reported_plan_this_run)
+                plan_tail_note(
+                    &snapshot,
+                    plan_seen_this_run,
+                    &reported_plan_this_run,
+                    stale_plan_runs,
+                )
             }
         };
         if let Some(note) = note {
@@ -1401,12 +1427,25 @@ fn plan_tail_note(
     snapshot: &crate::ai::session_state::SessionState,
     seen_this_run: bool,
     reported: &str,
+    stale_runs: usize,
 ) -> Option<String> {
     let line = crate::ai::session_state::progress_line(snapshot);
     if line.is_empty() || (seen_this_run && reported == line) {
         return None;
     }
     let mut note = format!("\n\n（会话状态里的计划：{line}");
+    // 这份计划已经跨了几跑没动过：让用户也看得见（否则界面上的"更新于"与
+    // 「4/5 完成」会一起撒谎 —— 计划停在旧任务上，回复却像在报最新进度）。
+    if stale_runs >= STALE_PLAN_RUNS {
+        note.push_str(&format!("。这份计划已经 {stale_runs} 跑没再更新过"));
+        let task = snapshot.task.trim();
+        if !task.is_empty() {
+            note.push_str(&format!(
+                "，任务文本还停在「{}」",
+                task.chars().take(40).collect::<String>()
+            ));
+        }
+    }
     if snapshot.plan.iter().any(|step| step.status == "doing") {
         note.push_str(
             "。最后一步如果已经做完，用 `session_state` 把它的 status 改成 done；\
@@ -1446,6 +1485,50 @@ fn memory_claim_note(text: &str) -> Option<String> {
 
 /// 一跑最多催几次开工：够模型看见，又不至于把每一条工具结果都刷满。
 const MAX_KICKOFF_NUDGES: usize = 3;
+
+/// 计划"跨几跑没动"才催：1 = 上一跑之后一次状态都没再写过（也就是两跑之间零更新）。
+pub const STALE_PLAN_RUNS: usize = 1;
+
+/// 陈旧计划一跑最多催两次：一条工具结果后面挂一次足够看见，多挂只是噪音。
+pub const MAX_STALE_PLAN_NUDGES: usize = 2;
+
+/// 计划跨了几跑没动 → 成功工具结果后面那行**催更新**的回执（纯函数，单测直接钉它）。
+///
+/// 为什么不靠提示词：现场那场对话的提示词里本来就写着"做完一步立刻改状态"，模型仍然
+/// 三跑没动过。判据只能来自磁盘 —— 状态文件的 `updated_at` 与 Run 的时间戳对不上，
+/// 就是"计划停在旧样子"的硬证据（2026-12-13 P1 的后半段）。
+fn stale_plan_nudge(
+    snapshot: &crate::ai::session_state::SessionState,
+    runs_since: usize,
+    already: usize,
+) -> Option<String> {
+    if runs_since < STALE_PLAN_RUNS || already >= MAX_STALE_PLAN_NUDGES {
+        return None;
+    }
+    let open = snapshot
+        .plan
+        .iter()
+        .filter(|step| step.status != "done")
+        .count();
+    // 没有没做完的步骤就不催：计划已经收口，旧不旧是用户与状态卡之间的事。
+    if open == 0 {
+        return None;
+    }
+    let task = snapshot.task.trim();
+    let task = if task.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "，当前任务还写着「{}」",
+            task.chars().take(40).collect::<String>()
+        )
+    };
+    Some(format!(
+        "\n\n（这份计划已经 {runs_since} 跑没再更新过{task}，还剩 {open} 步没标完成。\
+         做完的步骤现在就调 `session_state` 标 done；用户后来改过口径的，任务文本与剩下的\
+         步骤要一起改 —— 别让计划停在旧样子，下一跑它还会被当成事实。）"
+    ))
+}
 
 /// 还没有任务与计划时，成功工具结果后面那行**催开工**的回执（纯函数，单测直接钉它）。
 ///
@@ -1505,6 +1588,42 @@ fn first_user_message_text(state: &AppState, conversation_id: &str) -> Option<St
         })
         .ok()
         .flatten()
+}
+
+/// 状态文件写完之后**启动过几个 Run**（不含本跑）。
+///
+/// 用来回答"这份计划已经几跑没动过"：`updated_at` 是**内容时间**（改计数不顶新它，
+/// 见 `session_state::save_keeping_time`），所以它早于 `started_at` 的那些 Run
+/// 就是"读过计划、但一次也没改"的 Run。时间列同一口径（ISO-8601 UTC），
+/// 只比到秒（`substr(…, 1, 19)`）：小数位的有无不影响"哪一跑在前"。
+///
+/// 读不了库时按 0 处理并**如实记一行**：那说明"陈旧度未知"，不能凭它去催模型。
+fn runs_since_state_update(
+    state: &AppState,
+    conversation_id: &str,
+    run_id: &str,
+    updated_at: &str,
+) -> usize {
+    let stamp: String = updated_at.chars().take(19).collect();
+    if stamp.len() < 19 {
+        // 没有内容时间（老文件 / 从没写过）：没有可比的基准，不催。
+        return 0;
+    }
+    let count = state.with(|conn| {
+        conn.query_row(
+            "SELECT COUNT(*) FROM ai_runs \
+              WHERE conversation_id = ?1 AND id <> ?2 AND substr(started_at, 1, 19) > ?3",
+            rusqlite::params![conversation_id, run_id, stamp],
+            |row| row.get::<_, i64>(0),
+        )
+    });
+    match count {
+        Ok(n) => usize::try_from(n.max(0)).unwrap_or(0),
+        Err(error) => {
+            eprintln!("[ai] 统计计划陈旧度失败（按“不陈旧”处理）：{error:?}");
+            0
+        }
+    }
 }
 
 /// 首条请求消息 → 标题兜底：**去掉卡片槽位标记，取第一行前 20 字**。
