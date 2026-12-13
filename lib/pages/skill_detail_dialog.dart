@@ -349,7 +349,7 @@ class _SkillDetailDialogState extends State<SkillDetailDialog> {
           ),
           M3IconAction(
             icon: Icons.close,
-            tooltip: M3DialogFrame.closeLabel,
+            tooltip: M3Dialog.closeLabel,
             onPressed: () => Navigator.of(context).pop(),
           ),
         ],
@@ -375,7 +375,7 @@ class _SkillDetailDialogState extends State<SkillDetailDialog> {
             const SizedBox(width: 8),
             TextButton(
               onPressed: () => Navigator.of(context).pop(),
-              child: const Text(M3DialogFrame.closeLabel),
+              child: const Text(M3Dialog.closeLabel),
             ),
           ],
         ),

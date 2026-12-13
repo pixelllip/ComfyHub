@@ -1,0 +1,31 @@
+/// 右侧栏里的一块：统一的卡片容器 + 一行标题（[M3TitleRow]）+ 内容。
+///
+/// 外观与标题行都走 `m3.dart`（[M3PanelCard] / [M3TitleRow]）：同一个侧栏里几张卡
+/// 挨着排，标题行高度必须一样，否则有按钮的卡和没按钮的卡第一行落在不同高度上，
+/// 下面那几张卡的按钮也跟着错位（2026-12-12 用户报）。
+///
+/// 这里是侧栏自己的薄壳：保留"卡片"这个名字与既有的调用写法，尺寸仍由侧栏决定
+/// （内边距 10 比资料页紧凑一档，侧栏本来就窄）。
+class _PanelCard extends StatelessWidget {
+  /// 标题行（通常是 [M3TitleRow]）。为空则只画 [children]。
+  final Widget? header;
+
+  final List<Widget> children;
+
+  const _PanelCard({super.key, this.header, required this.children});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return DecoratedBox(
+      decoration: panelCardDecoration(theme),
+      child: Padding(
+        padding: const EdgeInsets.all(10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [?header, ...children],
+        ),
+      ),
+    );
+  }
+}

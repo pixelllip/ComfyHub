@@ -10,6 +10,10 @@
 //   · **一份**骨架（[M3DetailScaffold]）：标题在 AppBar、内容单列限宽、底部操作栏固定；
 //   · **一份**提示条（[M3Note]）：语义色容器 + 对应前景色，不叠透明度。
 //
+// 2026-12-12 补一条：对话框的三段（标题行 / 正文留白 / 操作行）也只收一份 ——
+// [M3DialogTitleRow] / [M3DialogCloseButton] / [kM3DialogBodyPadding] /
+// [M3DialogActionsBar]。自己拿 `Dialog` 拼内部的页面**不另起外壳**，只组装这三段。
+//
 // 视觉令牌仍然只从 `theme.dart` 取（[AppSurfaces] / [AppShapes] / [AppColors] /
 // [AppMotion]），这里不另造颜色与圆角。
 
@@ -143,16 +147,103 @@ class _BottomBar extends StatelessWidget {
   }
 }
 
-/// MD3 的**对话框外框**：标题行 + 可滚正文 + 可选操作行。
+/// MD3 对话框的**标题行**：标题 + 可选副标题 + 右上角关闭键。
+///
+/// 标题与正文同处左右 24 像素：自定义过 `title:` 的 `Dialog` 与 [M3Dialog] 都走这一份，
+/// 免得同一个 App 里两种对话框的字号与关闭键位置不一样。
+class M3DialogTitleRow extends StatelessWidget {
+  final String title;
+
+  /// 标题下面的补充说明（可选，最多两行）。
+  final String? subtitle;
+
+  const M3DialogTitleRow({super.key, required this.title, this.subtitle});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title, maxLines: 2, overflow: TextOverflow.ellipsis),
+              if (subtitle != null) ...[
+                const SizedBox(height: 4),
+                Text(
+                  subtitle!,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const M3DialogCloseButton(),
+      ],
+    );
+  }
+}
+
+/// 对话框标题行里的关闭键（48 命中区，桌面与触屏同一档）。
+class M3DialogCloseButton extends StatelessWidget {
+  const M3DialogCloseButton({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return IconButton(
+      tooltip: M3Dialog.closeLabel,
+      onPressed: () => Navigator.of(context).maybePop(),
+      icon: const Icon(Icons.close),
+      constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+    );
+  }
+}
+
+/// 对话框正文区的左右与上下留白（与标题行的 24 对齐）。
+const EdgeInsets kM3DialogBodyPadding = EdgeInsets.fromLTRB(24, 8, 24, 8);
+
+/// 对话框标题行自己的留白：上 20 是标题与弹窗顶边的距离，右 12 把关闭键的
+/// 48 命中区收回与正文右缘同一条线上。
+const EdgeInsets kM3DialogTitlePadding = EdgeInsets.fromLTRB(24, 20, 12, 0);
+
+/// 对话框 / 底部面板的操作行容器：**用角色底色分界，不画分隔线**（§10）。
+class M3DialogActionsBar extends StatelessWidget {
+  final Widget child;
+
+  const M3DialogActionsBar({super.key, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: AppSurfaces.band(Theme.of(context).colorScheme),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [child],
+        ),
+      ),
+    );
+  }
+}
+
+/// MD3 的**对话框**：标题行 + 可滚正文 + 可选操作行。
 ///
 /// 与 [M3DetailScaffold] 的区别只有"占不占整屏"：对话框用于"就地确认 / 小编辑"，
 /// 整屏页用于"要读完 / 要慢慢填"。两边共用同一套尺寸规则：
 ///   · 宽 = 屏幕宽 − 两侧留白（窄屏 16、宽屏 32），上限 [maxWidth]；
-///   · 高 = 屏幕可用高 − 上下留白，上限 [maxHeight]，**正文在这里面滚**。
+///   · 高 = 屏幕可用高 − 上下留白，上限 [maxHeight]，**正文在这里面滚**；
+///   · 三段走 `AlertDialog` 自己的 `title` / `content` / `actions`，不另起壳。
 ///
 /// 以前各页自己写 `SizedBox(width: 420/560/720)`：手机 360 宽时整块被裁，
 /// 而 `AlertDialog` 的自带留白又会让它再小一圈。这里把两件事都收掉。
-class M3DialogFrame extends StatelessWidget {
+class M3Dialog extends StatelessWidget {
   final String title;
 
   /// 标题下面的补充说明（可选，最多两行）。
@@ -170,7 +261,7 @@ class M3DialogFrame extends StatelessWidget {
   final double maxWidth;
   final double maxHeight;
 
-  const M3DialogFrame({
+  const M3Dialog({
     super.key,
     required this.title,
     required this.child,
@@ -189,7 +280,6 @@ class M3DialogFrame extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final media = MediaQuery.of(context);
     final margin = marginFor(media.size.width);
     final size = Size(
@@ -201,41 +291,13 @@ class M3DialogFrame extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       contentPadding: EdgeInsets.zero,
       titlePadding: const EdgeInsets.fromLTRB(24, 20, 12, 0),
-      title: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(title, maxLines: 2, overflow: TextOverflow.ellipsis),
-                if (subtitle != null) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    subtitle!,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-          IconButton(
-            tooltip: closeLabel,
-            onPressed: () => Navigator.of(context).maybePop(),
-            icon: const Icon(Icons.close),
-          ),
-        ],
-      ),
+      title: M3DialogTitleRow(title: title, subtitle: subtitle),
       content: SizedBox(
         width: size.width,
         height: size.height,
         child: scrollable
             ? SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(24, 8, 24, 8),
+                padding: kM3DialogBodyPadding,
                 child: child,
               )
             : child,
@@ -348,6 +410,144 @@ class M3Note extends StatelessWidget {
 ///
 /// 以前各页写 `constraints: BoxConstraints(minWidth: 28, minHeight: 28)` 配 16 px 图标，
 /// 触屏上几乎点不中，桌面鼠标也要反复对。尺寸只有一个真源，页面不再各写各的。
+///
+/// 紧凑档（[compact]）给**卡片标题行**用：命中区收到图标外面一小圈，高度正好等于
+/// 标题行那一格，图标右缘与正文右缘落在同一条线上（见 [compactInset]）。
+
+/// 侧栏卡片的**标题行**（2026-12-12）：文字 + 可选小字 + 右侧动作，**高度恒定**。
+///
+/// 同一个侧栏里几张卡挨着排，标题行如果一张一个高度（有的有按钮、有的没有；
+/// 有的按钮 40、有的转圈 12），每张卡的第一行就落在不同高度上，下面那几张卡的
+/// 刷新按钮也跟着错位（用户报的"顶部没有按钮的卡要对齐，最下面状态的刷新按钮
+/// 位置不对"）。这里把标题行收成一份骨架：[M3IconAction] 的紧凑档正好是
+/// `iconSize + 10`，与这一格同高，所以按钮不会把行撑高，转圈占的是同一格。
+///
+/// 只放**一个**右侧动作：标题行是卡片的脸面，塞两个以上就该用菜单。
+class M3TitleRow extends StatelessWidget {
+  /// 标题行的高度，也是右侧动作那一格的边长。
+  static const double height = 34;
+
+  /// 标题行的字号档：[M3TitleRowSize.headline] 用于卡片自己的标题（`labelLarge`），
+  /// [M3TitleRowSize.detail] 用于"卡里还有一层标题"（`labelMedium`，例如资源卡）。
+  final M3TitleRowSize size;
+
+  final String title;
+
+  /// 标题后面的小字（计数 / 摘要），最多一行，放不下用省略号。
+  final String? detail;
+
+  /// 右侧动作（[M3IconAction] 的紧凑档）。为空时右侧留白，但行高不变。
+  final Widget? trailing;
+
+  /// 标题行下面与正文之间的距离，算在高度里（不另加 `SizedBox`）。
+  static const double gap = 6;
+
+  const M3TitleRow({
+    super.key,
+    required this.title,
+    this.size = M3TitleRowSize.headline,
+    this.detail,
+    this.trailing,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final textStyle = size == M3TitleRowSize.headline
+        ? theme.textTheme.labelLarge
+        : theme.textTheme.labelMedium;
+    final detailStyle = theme.textTheme.labelSmall?.copyWith(
+      color: scheme.outline,
+    );
+    return SizedBox(
+      height: height,
+      child: Padding(
+        // 上下留出 [gap] 给标题与正文之间呼吸；**左右不留** —— 卡片自己的内边距
+        // 已经给过，标题文字、正文、右侧按钮才会落在同一条竖线上。
+        // 右侧按钮比图标多出来的那一圈由 [M3IconAction] 的紧凑档抵掉。
+        padding: const EdgeInsets.only(bottom: gap),
+        child: Row(
+          children: [
+            // 标题与小字都按**内容宽度**排，不许吃掉弹性空间 —— 否则它们会从
+            // [Spacer] 那里分走一份，右侧动作就贴不到卡片右缘（2026-12-12：
+            // `detail` 有多宽，按钮就比别的卡往左缩多少，实测缩了 10.4）。
+            // 放不下时由 [Spacer] 归零、`Text` 自己省略。
+            Flexible(
+              flex: 0,
+              child: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: textStyle,
+              ),
+            ),
+            if (detail != null && detail!.isNotEmpty) ...[
+              const SizedBox(width: 4),
+              Flexible(
+                flex: 0,
+                child: Text(
+                  detail!,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: detailStyle,
+                ),
+              ),
+            ],
+            const Spacer(),
+            ?trailing,
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// [M3TitleRow] 的字号档：卡片标题 / 卡内小标题。
+enum M3TitleRowSize { headline, detail }
+
+/// 侧栏 / 面板**卡片的外框**（2026-12-12）：底色与描边走主题里的卡片角色。
+///
+/// 以前各页各写一套 `Card` / `Container`：有的固定 `surfaceContainerHigh`（浅色下
+/// 每张卡比页面还深），有的自带留白、有的不带，于是同一栏里卡片的内边距都对不上。
+/// 这里只收"外壳"（底色、圆角、内边距），内容由调用方给。
+class M3PanelCard extends StatelessWidget {
+  /// 卡片标题行（通常是 [M3TitleRow]）。为空时整张卡只有内容。
+  final Widget? header;
+
+  final List<Widget> children;
+
+  /// 内边距。默认四周 16：侧栏卡片与设置页卡片同一档。
+  final EdgeInsetsGeometry padding;
+
+  const M3PanelCard({
+    super.key,
+    this.header,
+    required this.children,
+    this.padding = const EdgeInsets.fromLTRB(16, 14, 16, 14),
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return DecoratedBox(
+      decoration: AppSurfaces.raisedBox(
+        theme,
+        borderRadius: BorderRadius.circular(24),
+      ),
+      child: Padding(
+        padding: padding,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ?header,
+            ...children,
+          ],
+        ),
+      ),
+    );
+  }
+}
 class M3IconAction extends StatelessWidget {
   final IconData icon;
   final String tooltip;
@@ -359,6 +559,19 @@ class M3IconAction extends StatelessWidget {
   /// 图标本身的尺寸（命中区不跟着缩）。
   final double iconSize;
 
+  /// 卡片标题行里的小号按钮（2026-12-12）：命中区收到比 [iconSize] 稍大一点的
+  /// 一圈，不再吃满 [minTouchTarget]。侧栏卡片的标题行只有一张卡那么高，
+  /// 40 的按钮贴在标题右边会把标题挤得比别处矮一截。
+  ///
+  /// 只给**标题行 / 行内**用：工具条与列表行的动作仍然走默认尺寸。
+  final bool compact;
+
+  /// 紧凑档那一圈留白的宽度（[iconSize] + 10 再减掉图标本身）。
+  ///
+  /// 卡片标题行里的动作默认贴右：图标右缘与正文右缘同一条线，IconButton 自带的
+  /// 8 个水平留白由 [M3IconAction] 自己抵掉（见 [build]）。
+  static const double compactInset = 5;
+
   const M3IconAction({
     super.key,
     required this.icon,
@@ -366,19 +579,34 @@ class M3IconAction extends StatelessWidget {
     required this.onPressed,
     this.danger = false,
     this.iconSize = 20,
+    this.compact = false,
   });
 
   @override
   Widget build(BuildContext context) {
     final touch = useCollapsingPageTitle;
-    final size = minTouchTarget(touch: touch);
-    return IconButton(
-      tooltip: tooltip,
-      onPressed: onPressed,
-      icon: Icon(icon, size: iconSize),
-      visualDensity: VisualDensity.standard,
-      constraints: BoxConstraints(minWidth: size, minHeight: size),
-      color: danger ? Theme.of(context).colorScheme.error : null,
+    final size = compact
+        ? iconSize + 10
+        : minTouchTarget(touch: touch);
+    return SizedBox(
+      width: size,
+      height: size,
+      child: IconButton(
+        tooltip: tooltip,
+        onPressed: onPressed,
+        icon: Icon(icon, size: iconSize),
+        // 紧凑档：命中区就是这一格（[iconSize] + 10），图标居中；不再套
+        // `VisualDensity.compact` —— 它会让按钮在窄父级里按 40 的默认下限重排，
+        // 结果比同排的按钮少缩 10，右缘对不齐（2026-12-12 侧栏按钮错位）。
+        visualDensity: compact ? VisualDensity.standard : VisualDensity.standard,
+        constraints: BoxConstraints.tightFor(width: size, height: size),
+        padding: EdgeInsets.zero,
+        // 紧凑档是行内的小按钮：图标右缘与正文右缘对齐（见 compactInset）。
+        style: compact
+            ? IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap)
+            : null,
+        color: danger ? Theme.of(context).colorScheme.error : null,
+      ),
     );
   }
 }

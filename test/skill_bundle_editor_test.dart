@@ -112,6 +112,33 @@ void main() {
         reason: '没有 installed 就算缺 —— 但界面要按 isPattern 跳过这一句',
       );
     });
+
+    test('通配条目不进启用名单，改成后端展开的真名', () {
+      // `anima-prompting` 那一组：`anima-*` 在**默认**档，本机装了 2 份。
+      const bundle = AiSkillBundle(
+        name: 'anima-prompting',
+        skills: [
+          AiSkillBundleItem(
+            name: 'anima-*',
+            tier: AiSkillTier.defaultTier,
+            expansion: ['anima-prompt', 'anima-scene-prompt'],
+          ),
+        ],
+      );
+      final enabled = bundle.enabledFor(const []);
+      expect(
+        enabled,
+        ['anima-prompt', 'anima-scene-prompt'],
+        reason: '默认档的通配"装了几份就启用几份"，取消不掉，也不用勾',
+      );
+      expect(
+        enabled.where((n) => n.contains('*')),
+        isEmpty,
+        reason: '`anima-*` 不是一份 skill，进预览只会显示成"本机没有"的红条',
+      );
+      expect(bundle.enabledFor(const []), bundle.enabledFor(const ['anima-*']),
+          reason: '用户勾不勾这一行，结果都一样');
+    });
   });
 
   group('组合编辑器', () {

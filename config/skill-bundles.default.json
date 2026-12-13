@@ -1,9 +1,9 @@
 {
-  "$comment": "默认 Skill 组合的出厂定义（可读样例）。真源是 server-rs/src/ai/skill_bundles.rs 的 defaults()：这份文件与它逐字对应，改一边必须改另一边。用户的改动不进这份文件，落在 <storage>\\ai\\skill-bundles.json，形状与本文件里的 bundles 相同。",
-  "version": 1,
+  "$comment": "默认 Skill 组合的出厂定义（可读样例）。真源是 server-rs/src/ai/skill_bundles.rs 的 defaults()：这份文件与它逐字对应，改一边必须改另一边（用例钉住）。用户的改动不进这份文件，落在 <storage>\\ai\\skill-bundles.json，形状与本文件里的 bundles 相同。",
+  "version": 2,
   "howToRead": {
-    "required": "必载。命中这一组就必须 load_skill 取正文，缺任何一份都要先说出来。用户取消不掉。写成 anima-* 表示同一前缀下装在本机的成员全部算数。",
-    "default": "默认启用，允许在组合编辑器里取消。",
+    "required": "必载。命中这一组就必须 load_skill 取正文，缺任何一份都要先说出来。用户取消不掉。写成 anima-* 表示同一前缀下装在本机的成员全部算数，一份都没有就报缺。必载只放出厂包里就有的名字。",
+    "default": "默认启用，允许在组合编辑器里取消。用户自己装的 skill（Anima 一族、视频套路、音乐）只能落在这里或可选，因为它们换个数据目录就没装。",
     "optional": "只摆在编辑器里让人勾，默认不启用。",
     "precedence": "同一个名字同时出现在两档里时，按 必载 > 默认 > 可选 判，以更严的那一档为准。",
     "triggers": "用户这一轮的话里出现任意一个，就该启用这一组。"
@@ -15,7 +15,7 @@
       "triggers": ["角色卡", "画风卡", "提示词", "全身", "半身"],
       "required": ["prompt-engine"],
       "default": ["aesthetic-direction", "three-view-prompt"],
-      "optional": ["style-reverse", "card-writer", "img2img-reference"]
+      "optional": ["style-reverse", "card-writer", "img2img-reference", "r2i-prompt"]
     },
     {
       "name": "image-generation",
@@ -27,11 +27,11 @@
     },
     {
       "name": "character-assets",
-      "title": "角色设定图与训练集",
-      "triggers": ["三视图", "设定图", "部件表", "训练"],
-      "required": ["three-view-prompt", "anima-*"],
+      "title": "角色设定图与部件差分",
+      "triggers": ["三视图", "设定图", "部件表", "立绘", "差分"],
+      "required": ["three-view-prompt"],
       "default": ["part-asset-sheet", "card-writer"],
-      "optional": ["lora-training"]
+      "optional": ["lora-training", "img2img-reference"]
     },
     {
       "name": "style-direction",
@@ -40,6 +40,39 @@
       "required": [],
       "default": ["style-reverse", "aesthetic-direction"],
       "optional": ["card-writer"]
+    },
+    {
+      "name": "anima-prompting",
+      "title": "用 Anima 模型写提示词",
+      "triggers": ["anima", "Anima", "tag", "danbooru", "二次元"],
+      "required": [],
+      "default": ["anima-*"],
+      "optional": []
+    },
+    {
+      "name": "video-production",
+      "title": "视频套路与 H3 提示词",
+      "triggers": ["视频", "短片", "逐帧", "动画", "MV"],
+      "required": [],
+      "default": ["h3-prompt-writing"],
+      "optional": [
+        "3d-animation-short-generator",
+        "brand-promo-video-generator",
+        "co-op-game-intro-generator",
+        "handdrawn-live-video-generator",
+        "minimalist-product-ad-generator",
+        "paper-collage-explainer-generator",
+        "papercraft-stop-motion-explainer",
+        "music-video-subtitle-generator"
+      ]
+    },
+    {
+      "name": "music-production",
+      "title": "音乐 caption 与 MV 贴字",
+      "triggers": ["音乐", "配乐", "BGM", "歌词", "作曲"],
+      "required": [],
+      "default": ["music-caption-rewriter"],
+      "optional": ["music-video-subtitle-generator"]
     }
   ]
 }

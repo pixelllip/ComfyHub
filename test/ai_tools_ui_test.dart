@@ -1708,9 +1708,20 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('思考过程'), findsOneWidget);
-    // 默认折叠：只给一段摘要（开头能看到），完整正文铺不开（摘要限 160 字 + 省略号）
-    expect(find.textContaining('先看需求'), findsWidgets);
-    expect(find.textContaining('尾巴结论'), findsNothing);
+    expect(find.text('思考过程'), findsOneWidget);
+    // 默认折叠：只给一段摘要。生成结束后看的是**开头**（`(b3)` 钉的是"生成中看末尾"），
+    // 而摘要最多两行 —— 所以"这段在讲什么"看得见，最后那句"尾巴结论"铺不开。
+    final summary = tester.widget<Text>(find.textContaining('先看需求').first);
+    expect(summary.maxLines, 2, reason: '收起时摘要最多两行');
+    final summaryRect = tester.getRect(find.textContaining('先看需求').first);
+    final reasonRect = tester.getRect(
+      find.textContaining('思考过程').first,
+    );
+    expect(
+      summaryRect.height,
+      lessThanOrEqualTo(reasonRect.height * 2.6),
+      reason: '收起时摘要只占一两行，不许把整段思考铺开',
+    );
     await tester.tap(find.text('思考过程'));
     await tester.pumpAndSettle();
     expect(find.textContaining('尾巴结论。'), findsOneWidget);

@@ -485,6 +485,41 @@ void main() {
     expect(find.byKey(const Key('ask-answer-field')), findsOneWidget);
   });
 
+  // 2026-12-12 用户报："提问卡片需要外部边界，之前有，某次改动被删了。"
+  //
+  // 根因：提问卡嵌在**助手气泡**里，而气泡本身就是 `AppSurfaces.raised` 面；
+  // `raisedBox` 的描边是按"卡对页面"的对比度算出来的，同色时算出"不用画线"，
+  // 于是深色下这张卡和气泡糊成一片、只剩一块什么都没有的空白区。
+  //
+  // 判据是**看得见的两件事**：底色与父气泡不同（不再同色），且有一条描边。
+  testWidgets('提问卡自带外部边界：底色与气泡不同 + 有描边', (tester) async {
+    final store = await _openAsk(tester, _Fake());
+
+    final card = find.byKey(const Key('ai-ask-card'));
+    expect(card, findsOneWidget, reason: '提问卡要带自己的 key，才量得着边界');
+
+    final decoration =
+        tester.widget<Container>(card).decoration as BoxDecoration;
+    expect(
+      decoration.border,
+      isNotNull,
+      reason: '提问卡必须有描边（之前被删的就是它）',
+    );
+    expect((decoration.border! as Border).top.width, greaterThan(0));
+
+    // 卡片的底色不能和它所在的气泡同色：同色时描边之外没有任何区分。
+    final bubbleColor = tester
+        .widget<Container>(
+          find.byKey(ValueKey('ai-bubble-${store.messages.last.id}')),
+        )
+        .decoration;
+    expect(
+      decoration.color,
+      isNot((bubbleColor as BoxDecoration).color),
+      reason: '提问卡与气泡要能靠色差分得开，否则深色下就是"没有边界"',
+    );
+  });
+
   // 头部那个折叠/展开按钮这里**不点**：卡片与底部答题区各有一个"选择题"标题，
   // `tap` 的目标稳定不下来；而它的行为只改本地展示状态。要守住的是**默认值**：
   //   · 提问中 → 折叠，选项只在底部那一份（本用例）；

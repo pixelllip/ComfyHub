@@ -7,7 +7,7 @@ import 'dart:ui' as ui;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform;
-import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
+import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -71,6 +71,28 @@ String absoluteBackendUrl(String base, String url) {
     return trimmed;
   }
   return '$base$trimmed';
+}
+
+/// 程序自己发起的滚动（贴底跟随 / 回到最新消息 / 换会话的落位）有几层在跑。
+///
+/// 2026-12-12 路线 A 之后，`_StickyScrollController` **不再按锚点修正偏移**，
+/// 所以这个计数器不再参与任何判断；保留它只为记录"现在有几层程序滚动在跑"，
+/// 以后要按它做判断（例如暂停跟随）时有据可查。
+// ignore: unused_element
+int _programmaticScrolls = 0;
+
+/// 记一次程序性滚动：它同步派发的那次通知不要被当成总长重估。
+///
+/// `jumpTo` 在同一次调用里就把偏移改完并同步派发通知，所以包一层调用点就够；
+/// 动画之后的每一帧由 `_StickyScrollPosition` 活动类型继续认出来（见
+/// `_StickyScrollController._stabilize` 里"视口不在用户手上"那一段）。
+void _runProgrammaticScroll(VoidCallback move) {
+  _programmaticScrolls++;
+  try {
+    move();
+  } finally {
+    _programmaticScrolls--;
+  }
 }
 
 /// 附件预览取文本时带的头（配对令牌**现取**：空串不发，理由同 `AiApiClient._headers`）。
@@ -261,6 +283,58 @@ class _AiHomePageState extends State<AiHomePage> {
   /// 来龙去脉见 [_onScroll] 的注释。
   static const double _bottomEpsilon = 220;
 
+  /// 用户上一次动过视口之后，跟随还该不该继续。
+  ///
+  ///   · `true` —— 视口是**跟着内容**走到末尾的（发送、切会话、点「回到最新消息」、
+  ///     自己滚到底），新内容进来时跟着往下走；
+  ///   · `false` —— 用户**自己往上拉过**。从这一刻起，内容再怎么长都不许把他拽回去，
+  ///     直到他自己滚回底部，或点了「回到最新消息」。
+  ///
+  /// 内容变长不等于"该滚到底"：思考缩略每帧刷新时，视口停在哪里由用户决定；
+  /// 只有新消息进来、换会话才是"去看新的"。区别见 [_afterContentChanged] 的
+  /// `messagesChanged` / `switched` 两个参数。
+  bool _followAlong = true;
+
+  /// 用户上一次动过视口之前停在哪里（判"这一次是不是用户真的动了"，见 [_onScroll]）。
+  ///
+  /// 跟随动画自己走过的位置也记在这里：动画往前走不算用户动作。
+  double? _lastScrollPixels;
+
+  /// 这一通滚动**已经判定过的方向**（`idle` = 还没判定 / 这一通已经结束）。
+  ///
+  /// 为什么要锁：用户往上拉之后手指位移朝下，松手时 activity 会报"回弹方向"——
+  /// 与"用户把内容往哪边推"正好相反。不锁的话，往上拉之后的回弹被当成"用户往下拉"，
+  /// 跟随又被打开，位置随即被拽回底部（2026-12-12 用例实测）。
+  /// 只在位置回到 `Idle`（这一通滚完）时才清掉。
+  ScrollDirection _scrollDirectionHold = ScrollDirection.idle;
+
+  /// 上一帧排下的那次跟随：**起点 → 目的地**（null = 没有在跟）。
+  ///
+  /// 为什么要把目的地钉死：懒构建的列表在"视口一个多余像素都不剩"时不会按新总长
+  /// 重排（`RenderViewport.performLayout` 的短路），于是新内容插进来、`pixels`
+  /// 又是 0 时，总数一长再长而 `pixels` 一直不动。这时再 `animateTo(max)`，
+  /// 用户在上面看到的就是"被拽回最底部"。所以跟随只从"当时的末尾"滑向新的末尾。
+  ({double from, double to})? _pendingFollow;
+
+  /// 这一次跟随的起点。
+  ///
+  /// ⚠ 不能用"这一刻的 `pixels`"当起点：动画每帧都会改它。用户动视口时
+  /// （[_onScroll]）把它改回当前位置。
+  double _followFrom = 0;
+
+  /// 往上拉过之后**允许跟随到的终点上限**（null = 没有这回事）。
+  double? _followUntil;
+
+  /// 内容变长时最多跟到"末尾前 [_followBand]"为止 —— **跟随不会把用户拽出这个窗口**。
+  ///
+  /// "往上拉一下"和"懒构建下总长估不准"共用同一个窗口：分不清哪一次是用户手拉的、
+  /// 哪一次是估算抖动。所以跟随只负责把视口带到末尾前一个窗口；真正落到底
+  /// 由用户自己的滚动完成。
+  static const double _followBand = _bottomEpsilon;
+
+  /// 帧后跟随重排了几次（等布局用，最多几帧，见 [_scrollToBottom]）。
+  int _followRetries = 0;
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -330,29 +404,36 @@ class _AiHomePageState extends State<AiHomePage> {
   void _onStoreChanged() {
     if (!mounted) return;
     _applyHandoffIfAny();
-    // **贴底判定用"上一轮通知时"的状态**：下面 `_resetScrollForConversation` 会把
-    // `_atBottom` 置为 true（换会话要落到底），提前读它就等于"任何时候都贴底"。
-    final wasAtBottom = _atBottom;
     final id = _store.conversation?.id;
-    _resetScrollForConversation(id);
     final count = _store.messages.length;
-    if (_awaitingNewRound) {
+    // 这一次通知"变了什么"要在动手之前量：下面的换会话重置会把条数基准换掉。
+    final switched = id != _shownConversationId;
+    final countGrew = count > _lastMessageCount;
+    // "新消息"只认**消息 id 里出现了新的那条**：气泡条数与具体是哪几条都算。
+    // 生成中同一轮的消息实例会换（正文落库、`parts` 补全），条数也可能在一次
+    // 通知里涨了又落回去 —— 只有"多了没见过的 id"才是真的插了新气泡。
+    // ⚠ 不要用 `store.sending` 判：思考增量不改消息实例，那一刻 `sending` 可能
+    // 正好是 false，于是"思考缩略刷新"被当成"来了新消息"，一路直接拽到最底部。
+    final knownIds = _knownMessageIds;
+    final newIds = knownIds != null && count > knownIds.length
+        ? _store.messages
+              .where((m) => !knownIds.contains(m.id))
+              .map((m) => m.id)
+              .toList()
+        : const <String>[];
+    _knownMessageIds = {for (final m in _store.messages) m.id};
+    // 刚发出去、还没等到新气泡：这一位的用途就是"新气泡出现时跳过去"。
+    final messagesChanged =
+        switched || newIds.isNotEmpty || (_awaitingNewRound && countGrew);
+    _afterContentChanged(switched: switched, messagesChanged: messagesChanged);
+    _resetScrollForConversation(id);
+    if (_awaitingNewRound && countGrew) {
       // 只认"消息真的变多了"：发送过程中的建会话 / 清草稿也会通知，
       // 那时滚到底只会停在上一轮末尾（正是要修的那个现象）。
-      if (count > _lastMessageCount) {
-        _awaitingNewRound = false;
-        _lastMessageCount = count;
-        if (mounted) setState(() => _atBottom = true);
-        // `_scrollToBottom` 自己是**帧后**执行：这一刻新气泡已经插进树里并完成布局，
-        // 滚动目标才是新气泡下方的真实底部。
-        _scrollToBottom();
-      }
-    } else {
+      _awaitingNewRound = false;
       _lastMessageCount = count;
-      // 懒构建下"贴底"是带估算窗口的判据（见 `_onScroll`）：`_atBottom` 可能因为
-      // 估算抖动被清掉。所以这里补一条**位置事实**——真的在末尾（误差一个滚动条以内）
-      // 就继续跟随，不靠一个可能过时的布尔值。
-      if (wasAtBottom || _nearBottom()) _followIfAtBottom();
+    } else if (!_awaitingNewRound) {
+      _lastMessageCount = count;
     }
     if (id == _draftConversationId) return;
 
@@ -460,31 +541,115 @@ class _AiHomePageState extends State<AiHomePage> {
     // （表现为流式输出时不再跟随到底）。所以容差是 [_bottomEpsilon] 那一档
     // 估算窗口的量级：比它小的都算贴底，比它大的才算主动往上翻。
     //
-    // 双向都在**这一处**判：往下翻到底 → 恢复跟随；往上翻出窗口 → 停止跟随。
-    // （`ListView` 的滚动条位置在懒构建下不可信，所以"往上翻"的判据必须带上
-    //  估算窗口，不能要求"离末尾小于 1px 才算贴底"。）
+    // ⚠ 本函数**只**决定 [_atBottom]（按钮与"滚到底后恢复跟随"），
+    // **不**决定"跟随该不该继续"（那是 [_followAlong]，见 [_afterContentChanged]）。
+    //
+    // 另外**不要**在这里去动 `position`（比如"把在飞的动画按停"）：`UserScrollNotification`
+    // 是在 `ScrollDragController.update` 的中间派发的，此刻 `applyUserOffset` 正等着
+    // `setPixels`，任何 `jumpTo` / `hold` 都会把 `activity` 换成 Idle ——
+    // 结果是**拖动立即失效**，且 Flutter 会直接抛出
+    // `'activity!.isScrolling': is not true`（本机实测过）。
     if (!_scroll.hasClients) return;
     final distance = _scroll.position.maxScrollExtent - _scroll.position.pixels;
     final next = distance <= _bottomEpsilon;
+    final prevPixels = _lastScrollPixels;
+    _lastScrollPixels = _scroll.position.pixels;
+    // 这一次是不是**用户真的动过**：手指按着 / 在惯性里 / 回弹中。
+    //
+    // ⚠ 这里**不能**看 `pixels` 变没变来判：流式内容一变长，
+    // `_StickyScrollController` 会按锚点把 `pixels` 一起往前挪，那也是"动了"；
+    // 那一下会被当成"用户往上拉"、把跟随关掉 —— 表现是"贴着底的流式输出不再跟随"。
+    //
+    // ⚠ **方向不能拿"总长变大"判**，也不能全信 `userScrollDirection`：
+    //   · `userScrollDirection` 只在拖动 / 惯性 / 回弹期间由 activity 报，
+    //     位置一停下就回 `idle`。用例里推一帧、停一帧，判定那一帧常常正好落在
+    //     `idle` 上；
+    //   · 竖直列表默认 `axisDirection = down`：偏移**变大** = 内容往上走 = 用户
+    //     往上拉，对应 `ScrollDirection.reverse`。
+    // 所以能判出来的就用 activity 报的，判不出来（`idle`）再按偏移往哪边走补。
+    //
+    // ⚠ **一通滚动只认第一次报出来的方向**（[_scrollDirectionHold]）：用户松手回弹
+    // 那一下，activity 报的是回弹方向（往上拉之后手指位移朝下，回弹方向正好反过来），
+    // 而真正该算的是"用户把内容往哪边推"。不锁的话，往上拉之后的回弹被当成
+    // "用户往下拉"，跟随又打开、位置被拽回底部（2026-12-12 用例实测）。
+    final delta = prevPixels == null ? 0.0 : _scroll.position.pixels - prevPixels;
+    final scrolling = _scroll.position.isScrollingNotifier.value;
+    final reported = _scroll.position.userScrollDirection;
+    final direction = reported != ScrollDirection.idle
+        ? reported
+        : delta > 0.5
+        ? ScrollDirection.reverse
+        : delta < -0.5
+        ? ScrollDirection.forward
+        : ScrollDirection.idle;
+    if (direction != ScrollDirection.idle) {
+      _scrollDirectionHold = direction;
+    } else if (!scrolling) {
+      // 位置回到 `Idle`：这一通结束了，下一次重新判。
+      _scrollDirectionHold = ScrollDirection.idle;
+    }
+    final sessionDirection = _scrollDirectionHold;
+    if (scrolling || prevPixels == null) {
+      // 用户碰过视口：上一帧排下的那次跟随立刻作废，下一次跟随从**这里**重新起算。
+      _pendingFollow = null;
+      _followFrom = _scroll.position.pixels;
+      // **往上拉就停止跟随、停在末尾就恢复跟随**：用户真正动过视口的时刻只有
+      // 这里，加上 [_afterContentChanged] 的两个程序性入口，是 [_followAlong] 的
+      // **全部**写入点。别在别处按距离去改它。
+      if (sessionDirection == ScrollDirection.reverse) {
+        // 往上拉：从现在起不再跟随。为什么**不要**再补一段"收尾"：估算窗口里那一截
+        // 往上拉，正是用户想看的那一屏；这里一补，就等于把用户拉走的那一段推回去
+        // （2026-12-12 用户报的"思考缩略刷新时往上拉就回到底部"）。松手后的惯性 /
+        // 吸附回弹归物理管，跟不跟由用户滚到哪里决定。
+        _followAlong = false;
+        _followUntil = null;
+      } else if (!scrolling && distance <= _bottomEpsilon) {
+        // **停着、就停在末尾**（哪种方向都算）：跟随恢复。「回到最新消息」之后、
+        // 用户滚回底部之后都是这一种。
+        _followAlong = true;
+        _followUntil = null;
+      }
+    }
     if (next != _atBottom && mounted) setState(() => _atBottom = next);
   }
 
-  /// 只有"原本就在底部"时才跟随新内容滚动。
-  void _followIfAtBottom() {
-    if (!_atBottom && !_nearBottom()) return;
-    _scrollToBottom();
+  /// 内容变过之后要不要跟着这条消息往下走 —— **跟随的唯一判据**。
+  ///
+  /// 不知道内容有没有变时，最稳妥的做法是"**不打开**跟随"：多跟一次会把用户
+  /// 往上拉过的位置拽回去，少跟一次只是这一帧停在原处（下一块内容来了还按
+  /// [_followAlong] 继续跟或不跟）。
+  ///
+  /// 换会话不走这里（[_resetScrollForConversation] 自己会落到最新一条）。
+  void _afterContentChanged({bool switched = false, bool messagesChanged = false}) {
+    final switchNow = switched || _demandedSwitch;
+    final messagesNow = messagesChanged || _demandedMessages;
+    // **信用按每次通知重新算**：那一条新消息的跟随只兑现一次。攒着不消的表现是
+    // "用户往上拉过之后，后面每一条内容变长的通知都再被当成新消息、一路拽到底"。
+    _demandedMessages = false;
+    // **换会话这一位必须在处理它的那一次里消掉**：它一直留着的话，之后每一条通知
+    // 都会被当成"换了会话"（直接返回、什么都不做），发送之后的整段回复就不再跟随。
+    _demandedSwitch = false;
+    if (switchNow) return;
+    if (!messagesNow && !_followAlong) return;
+    _pendingFollow = null;
+    _followRetries = 0;
+    _followFrom = _scroll.hasClients ? _scroll.position.pixels : 0;
+    if (mounted) setState(() => _atBottom = true);
+    // `_scrollToBottom` 自己是**帧后**执行：这一刻新内容已经插进树里并完成布局，
+    // 滚动目标才是下方真实的末尾。
+    // **新消息一律直接到末尾**：这一刻列表可能刚建出来（`max` 还是 0），
+    // 按"窗口"算会把目的地算成原地，白白错过这一次跟随。内容变长则按
+    // "最多走一个窗口"（见 [_followBand]）。这一位随请求走，不留在字段上。
+    _scrollToBottom(toEnd: messagesNow);
   }
 
-  /// 视口是不是**真的**在末尾：容差是懒构建的估算窗口（[`_bottomEpsilon`]）。
-  ///
-  /// 与 [_onScroll] 的判据同一条：懒构建下 `maxScrollExtent` 有几百像素的估算浮动，
-  /// 用它判断"用户是不是已经翻上去了"会把贴底误判成"没贴底"。
-  bool _nearBottom() {
-    if (!_scroll.hasClients) return true;
-    final position = _scroll.position;
-    if (!position.hasContentDimensions) return true;
-    return position.maxScrollExtent - position.pixels <= _bottomEpsilon;
-  }
+  /// 从上一次通知算起，有没有"换会话"（[_demandedSwitch]）/ "新消息"
+  /// （[_demandedMessages]）还没被帧后回调消费掉。
+  bool _demandedSwitch = false;
+  bool _demandedMessages = false;
+
+  /// 上一次通知时消息区里有哪些消息 id（判"是不是插了新气泡"）。
+  Set<String>? _knownMessageIds;
 
   /// 换了会话（消息内容**整批被换掉**）时，把滚动位置重置到最新一条。
   ///
@@ -507,6 +672,10 @@ class _AiHomePageState extends State<AiHomePage> {
     // 换会话：消息条数的基准也跟着换。否则"上一轮有 20 条、新会话 0 条"会被
     // 误判成"消息变多"，在还没出现新气泡时就滚一次。
     _lastMessageCount = _store.messages.length;
+    // 换会话 = 去看这条会话的最新进展：跟随状态重新打开（否则刚在别的会话里往上翻过，
+    // 切过来之后新内容就不再跟着走了）。
+    _followAlong = true;
+    _pendingFollow = null;
     if (id == null) return;
     if (mounted) setState(() => _atBottom = true);
     // **懒构建下要落到底部两帧**：第一帧 `jumpTo(max)` 时总长还是"按已建子项估的"，
@@ -514,15 +683,19 @@ class _AiHomePageState extends State<AiHomePage> {
     // 才真的落在最后一条上。两帧都是 `jumpTo`（切换不是"滚一段"，中间过程不该被看见）。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scroll.hasClients) return;
-      _scroll.jumpTo(_scroll.position.maxScrollExtent);
+      _settleToEnd(_scroll.position);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || !_scroll.hasClients) return;
-        final position = _scroll.position;
-        if (position.pixels < position.maxScrollExtent - 0.5) {
-          position.jumpTo(position.maxScrollExtent);
-        }
+        _settleToEnd(_scroll.position);
       });
     });
+  }
+
+  /// 换会话时**把视口落到底**（`jumpTo`，不是动画：切换不该看见中间过程）。
+  ///
+  /// 路线 A 之后控制器不再按锚点补偿，落底这一步不需要再额外"打招呼"。
+  void _settleToEnd(ScrollPosition position) {
+    _runProgrammaticScroll(() => position.jumpTo(position.maxScrollExtent));
   }
 
   /// 回到最新消息（右下角按钮）。
@@ -530,24 +703,90 @@ class _AiHomePageState extends State<AiHomePage> {
     if (mounted) setState(() => _atBottom = true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scroll.hasClients) return;
-      _scroll.animateTo(
-        _scroll.position.maxScrollExtent,
-        // M3 动效令牌（AppMotion）：同一类"回到位置"的动作全 App 用同一档。
-        duration: AppMotion.medium,
-        curve: AppMotion.emphasized,
-      );
+      _runProgrammaticScroll(() {
+        _scroll.animateTo(
+          _scroll.position.maxScrollExtent,
+          // M3 动效令牌（AppMotion）：同一类"回到位置"的动作全 App 用同一档。
+          duration: AppMotion.medium,
+          curve: AppMotion.emphasized,
+        );
+      });
     });
   }
 
-  void _scrollToBottom() {
+  /// 跟到"新的末尾附近"（帧后执行）。
+  ///
+  /// 三个别踩的点：
+  ///
+  ///  ① **列表这一帧可能还没挂上**（`hasClients` 为 false）：从空会话发出第一条时，
+  ///     这一刻树上还是 `_EmptyThread`。不能把请求丢掉 —— 丢掉之后整段回复都不跟随。
+  ///     等一帧再看。
+  ///  ② **这一帧的总长可能还是旧的**（新气泡刚插进树里，`maxScrollExtent` 还没按
+  ///     新内容重排）。这时只认"直接到末尾"，不拿它去算"窗口"。
+  ///  ③ **起点被用户往上挪过时，一次只走 [_followBand]**：估算窗口之内分不清
+  ///     "用户拉了一下"和"总长估不准"，一路拖到最底部就是 2026-12-12 用户报的
+  ///     "往上拉就被拽回最底部"。所以目的地取"起点后一个窗口"，反复的跟随
+  ///     （下一块内容来了再跟）会把它一点点带到末尾，而用户随时一拉就能重新离开。
+  void _scrollToBottom({bool toEnd = false}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scroll.hasClients) {
+      if (!mounted) return;
+      // ① 列表还没挂上：等一帧。
+      if (!_scroll.hasClients) {
+        if (_followRetries++ < 4) _scrollToBottom(toEnd: toEnd);
+        return;
+      }
+      final position = _scroll.position;
+      final max = position.maxScrollExtent;
+      final pixels = position.pixels;
+      // ② 列表刚挂上、这一帧总长还是 0（新气泡刚插进树里）：内容还在路上。
+      // 再等一帧，让"跳到新气泡"的那一次跟随真的发生 —— 它只在这一次请求里有效。
+      if (toEnd && max <= 0 && _followRetries++ < 4) {
+        _scrollToBottom(toEnd: toEnd);
+        return;
+      }
+      // 这一次的起点：内容变长时是"上一帧看到的末尾"（视口还贴着底），新消息是
+      // "这一刻的 `pixels`"（可能就是 0，列表刚建出来）。
+      final start = toEnd ? pixels : math.max(_followFrom, pixels);
+      _followFrom = start;
+      final pending = _pendingFollow;
+      final gap = max - start;
+      // 用户不在看末尾（离末尾超过一个估算窗口）：没有"要跟"这回事。
+      // **判据只看这一刻的 `pixels`**：起点是"上一帧记的"，用户往上拉走之后它
+      // 已经过期，拿它判会把一次过期的请求补到底（2026-12-12 用户报）。
+      // 例外是"新消息"那一次（`toEnd`）：列表可能刚建出来、`max` 还是 0，这一位
+      // 本来就是"直接到末尾"的意思。
+      if (!toEnd && max - pixels > _bottomEpsilon) {
+        _pendingFollow = null;
+        return;
+      }
+      // 已经越过上一次跟随的目的地：不跟 —— 见 [_pendingFollow]。
+      if (pending != null && pixels > pending.to + 1.0) {
+        _pendingFollow = null;
+        return;
+      }
+      // ② 目的地：新消息直接到末尾；内容变长时起点离末尾超过一个窗口就只走一截。
+      var aim = toEnd || gap <= _followBand ? max : pixels + _followBand;
+      // 往上拉过之后的那次收尾：不许越过"拉走时末尾 + 一个窗口"。
+      final until = _followUntil;
+      if (until != null) aim = math.min(aim, until);
+      final to = math.min(aim, max);
+      if (to <= pixels + 0.5) {
+        _pendingFollow = null;
+        return;
+      }
+      // 下一次跟随从这一次的落点继续（只前进、不回退）。
+      _followFrom = to;
+      // 这一帧排下跟随：把"起点 + 目的地"钉在这里，见 [_pendingFollow]。
+      _pendingFollow = (from: to, to: to);
+      // 动画的每一帧都算"跟随自己走的"，不算用户动作（见 [_onScroll]）。
+      _lastScrollPixels = pixels;
+      _runProgrammaticScroll(() {
         _scroll.animateTo(
-          _scroll.position.maxScrollExtent,
+          to,
           duration: AppMotion.short,
           curve: AppMotion.emphasized,
         );
-      }
+      });
     });
   }
 
@@ -1649,49 +1888,20 @@ class _MessageList extends StatelessWidget {
 /// 估出来的，这个估算只要还在滚就会变，所以"滑块长度全程不变"与"懒构建"两者
 /// 不能同时成立。上一版选的是滑块稳定（`SingleChildScrollView + Column`），
 /// 代价是 800 条气泡时同一趟滚动 990ms；2026-12-12 按 `ui-conventions.md` §3
-/// 改回懒构建，这里负责把估算误差**收敛到一个能接受的范围**：
+/// 改回懒构建。
 ///
-/// * **贴底**（`pixels ≥ max − [lockBand]`）：先 `jumpTo(max)`，新内容进来了也一直在底部；
-/// * **往上翻 / 停在中间**：按"这一处离末尾多远"记锚点，总长重估时把 `pixels`
-///   修正到 `新 max − 锚点` —— 估算误差落在这个窗口里被抵消，滑块不再每滚一条跳一次；
-/// * **首部锁定带**：锚点进到 `[lockBand]` 以内时不再修正，直接用真实值。
+/// 2026-12-12（用户定稿，路线 A）：**不做按锚点的自动补偿**，只保留"贴底跟随"。
 ///
-/// ⚠ 只在**总长重估**（`pixels` 没动、`max` 变了）时修正；用户自己的滚动一律不动。
+/// * **贴底**：新内容进来时跟随到末尾（判据在 `_followIfAtBottom`）；
+/// * **其它任何位置**：视口放哪儿就是哪儿 —— 用户往上拉一段之后，总长重估
+///   不会再把他拉回去（现场：往上拉 40px 后离末尾 68px，一次重估补回 48px）。
 ///
-/// 判据（`test/ai_chat_perf_test.dart`）：往上翻一趟时滑块**长度的变化次数**
-/// 不超过"内容窗口上下两个缓存屏"的量级（旧实现是 18 次、摆动 31%），
-/// 位置单调不回跳；贴底与换会话仍然落在最后一条。
+/// 代价是懒构建的估算误差会让滚动条滑块在长会话里跳（这是"不碰用户位置"换来
+/// 的，判据见 `test/ai_chat_perf_test.dart`：只钉"用户拖到哪儿就停在哪儿"与
+/// "贴底与换会话仍然落在最后一条"）。
 class _StickyScrollController extends ScrollController {
-  /// 离末尾多近就不再修正（真实值更可信）。
-  static const double lockBand = 48;
-
-  /// 离末尾的距离（`max − pixels`），只在非贴底、且不在首部锁定带时有值。
-  double? _fromEnd;
-
-  /// 吸附到有效范围时的位置：下一次通知若 `pixels` 没变，说明是总长重估。
-  double _lastPixels = 0;
-
-  /// 上一次看到的 `max − pixels`（用来判断"这一次是不是用户往下翻"）。
-  double _lastDistance = 0;
-
-  bool _adjusting = false;
-
-  @override
-  void attach(ScrollPosition position) {
-    super.attach(position);
-    _lastPosition = position;
-    // 新挂上的 position 第一次布局时总长是 0（子项还没建）：不修正。
-    _fromEnd = null;
-    _lastPixels = 0;
-    _lastDistance = 0;
-  }
-
-  /// 最近一次挂上来的 position（列表重建时不跟着 `hasClients` 抖动）。
-  ScrollPosition? _lastPosition;
-
-  /// 控制器的**出入口都要接到修正上**：偏移变化走 `notifyListeners`；
-  /// 而"总长变了却没人滚"（子项建出来 / 回收、流式正文变长、换会话）不一定伴随通知，
-  /// 所以 position 侧也转发一次（见 `_StickyScrollPosition`）。
+  /// 偏移通知只转发给监听方（贴底判据），**不改偏移**：
+  /// `position.pixels` 在回调里读到的必须是"用户滚到的那个值"。
   @override
   ScrollPosition createScrollPosition(
     ScrollPhysics physics,
@@ -1702,131 +1912,12 @@ class _StickyScrollController extends ScrollController {
     context: context,
     oldPosition: oldPosition,
     onStabilize: _stabilize,
-    onLock: () => _scrollLocked = true,
-    onUnlock: () => _scrollLocked = false,
+    onLock: () {},
+    onUnlock: () {},
   );
 
-  @override
-  void notifyListeners() {
-    // ⚠ 先让监听方（贴底判据）拿到新值，再修正偏移：
-    // `position.pixels` 在回调里读到的必须是"用户滚到的那个值"。
-    super.notifyListeners();
-    _stabilize();
-  }
-
-  void _stabilize() {
-    final position = _lastPosition;
-    if (_adjusting || position == null) return;
-    if (!position.hasContentDimensions) return;
-    final max = position.maxScrollExtent;
-    final pixels = position.pixels;
-    if (max <= 0) {
-      _fromEnd = null;
-      _lastPixels = pixels;
-      return;
-    }
-    final distance = max - pixels;
-    final still = (pixels - _lastPixels).abs() <= 0.5;
-    final movedDown = !still && pixels > _lastPixels;
-
-    if (distance <= lockBand) {
-      // 贴底（含"内容变长了之后本来就在底"）：锚点失效，跟随到底。
-      _fromEnd = null;
-      if (pixels > max) _adjustTo(max, position);
-      _scrollLocked = false;
-      _snapshot(position, max);
-      return;
-    }
-
-    // 总长变化还没被布局吸收：那一刻不能判断"是用户滚动还是重估"，
-    // 锁住直到下一次布局之后。
-    if (_scrollLocked && still) {
-      _snapshot(position, max);
-      return;
-    }
-    _scrollLocked = false;
-
-    if (movedDown) {
-      // 用户往下翻：按"这一处"重新记锚点。
-      _fromEnd = distance;
-      _snapshot(position, max);
-      return;
-    }
-
-    if (still) {
-      final anchor = _fromEnd;
-      // `pixels` 把总长压小了：那是"滚到底之后内容变短"，不是重估。
-      if (anchor == null || max < pixels + _lastDistance - 0.5) {
-        _snapshot(position, max);
-        return;
-      }
-      final target = max - anchor;
-      // 锚点落进首部附近：往上翻时目标的长度与"已建子项"都在变，修正只有害处，
-      // 从这一刻起停手（首部没有未建子项，估算本来就准）。
-      if (target < lockBand * 4) {
-        _fromEnd = null;
-        _snapshot(position, max);
-        return;
-      }
-      _adjustTo(target, position);
-      _snapshot(position, max);
-      return;
-    }
-
-    // 用户往上翻：位置由用户决定，只更新锚点。
-    _fromEnd = distance;
-    _snapshot(position, max);
-  }
-
-  /// 一段布局正在进行 / 还没按"用户滚动"重新锚定：这期间看到的"偏移没动"不可信。
-  bool _scrollLocked = false;
-
-  void _snapshot(ScrollPosition position, double max) {
-    _lastPixels = position.pixels;
-    _lastDistance = max - position.pixels;
-  }
-
-  /// 修正偏移。
-  ///
-  /// ⚠ **绝不能在布局阶段改偏移**：`applyContentDimensions` 是在
-  /// `RenderViewport.performLayout` 里调用的，那里 `jumpTo` 会触发
-  /// `markNeedsLayout` → `A RenderViewport was mutated in its own performLayout`。
-  /// 所以总长重估引起的修正统一**推迟到下一帧**（帧后回调），布局永远不动偏移。
-  void _adjustTo(double target, ScrollPosition position) {
-    if ((position.pixels - target).abs() <= 0.5) return;
-    if (_pendingAdjust) {
-      _pendingTarget = target;
-      return;
-    }
-    _pendingAdjust = true;
-    _pendingTarget = target;
-    void apply() {
-      _pendingAdjust = false;
-      final aim = _pendingTarget;
-      if (aim == null || !position.hasPixels) return;
-      if ((position.pixels - aim).abs() <= 0.5) return;
-      _adjusting = true;
-      _scrollLocked = true;
-      try {
-        position.jumpTo(aim.clamp(0.0, position.maxScrollExtent));
-      } finally {
-        _adjusting = false;
-      }
-      _snapshot(position, position.maxScrollExtent);
-    }
-
-    final phase = SchedulerBinding.instance.schedulerPhase;
-    // 帧后回调里改偏移是安全的；布局 / 绘制期间一律推迟（会撞 `RenderViewport was mutated`）。
-    if (phase == SchedulerPhase.idle ||
-        phase == SchedulerPhase.postFrameCallbacks) {
-      apply();
-      return;
-    }
-    SchedulerBinding.instance.addPostFrameCallback((_) => apply());
-  }
-
-  bool _pendingAdjust = false;
-  double? _pendingTarget;
+  /// position 侧说"总长变了"：路线 A 之后**什么都不做**，不碰用户位置。
+  void _stabilize() {}
 }
 
 /// [_StickyScrollController] 用的 position：把"总长变了"这件事也交给控制器。
@@ -1879,6 +1970,10 @@ class _StickyScrollPosition extends ScrollPositionWithSingleContext {
     onLock();
     super.notifyListeners();
   }
+
+  /// 这一段现在只用来**记账**：路线 A 之后控制器不再改偏移（见
+  /// [_StickyScrollController]），总长变了既不修正也不锁定。
+  bool get idleActivity => activity is IdleScrollActivity;
 }
 
 /// 聊天气泡**真正被重建**的次数（回归用例用它证明"没变化的气泡不会跟着重建"）。
@@ -7421,25 +7516,21 @@ class _ComfyProgress extends StatelessWidget {
 BoxDecoration panelCardDecoration(ThemeData theme) =>
     AppSurfaces.raisedBox(theme, borderRadius: BorderRadius.circular(24));
 
-/// 右侧栏里的一块：统一的卡片容器 + 一行标题（可选右侧动作）。
+/// 右侧栏里的一块：统一的卡片容器 + 一行标题（[M3TitleRow]）+ 内容。
 ///
-/// 右侧栏除实时进度外的内容也使用相同容器分组。
-/// 包裹之后每块自己成一张卡，"哪几行属于同一块、到哪里算下一块"一眼可见。
+/// 外观与标题行都走 `m3.dart`（[M3PanelCard] / [M3TitleRow]）：同一个侧栏里几张卡
+/// 挨着排，标题行高度必须一样，否则有按钮的卡和没按钮的卡第一行落在不同高度上，
+/// 下面那几张卡的按钮也跟着错位（2026-12-12 用户报）。
+///
+/// 这里是侧栏自己的薄壳：保留"卡片"这个名字与既有的调用写法，尺寸仍由侧栏决定
+/// （内边距 10 比资料页紧凑一档，侧栏本来就窄）。
 class _PanelCard extends StatelessWidget {
-  /// 标题行左侧的文字（为空则只画 [children]，由内容自带标题）。
-  final String? title;
-
-  /// 标题行右侧的动作（例如 ComfyUI 的刷新按钮）。
-  final Widget? trailing;
+  /// 标题行（通常是 [M3TitleRow]）。为空则只画 [children]。
+  final Widget? header;
 
   final List<Widget> children;
 
-  const _PanelCard({
-    super.key,
-    this.title,
-    this.trailing,
-    required this.children,
-  });
+  const _PanelCard({super.key, this.header, required this.children});
 
   @override
   Widget build(BuildContext context) {
@@ -7447,21 +7538,12 @@ class _PanelCard extends StatelessWidget {
     return DecoratedBox(
       decoration: panelCardDecoration(theme),
       child: Padding(
+        // 左右 10 与上下一致：标题文字、正文、按钮所在的那一列都从这 10 开始，
+        // 按钮再自己抵掉图标外面那一圈，于是三者的边线落在同一条竖线上。
         padding: const EdgeInsets.all(10),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (title != null) ...[
-              Row(
-                children: [
-                  Text(title!, style: theme.textTheme.labelLarge),
-                  if (trailing != null) ...[const Spacer(), trailing!],
-                ],
-              ),
-              const SizedBox(height: 6),
-            ],
-            ...children,
-          ],
+          children: [?header, ...children],
         ),
       ),
     );
@@ -7620,17 +7702,12 @@ class _PendingApprovalsState extends State<_PendingApprovals> {
       padding: const EdgeInsets.only(bottom: 10),
       child: _PanelCard(
         key: const Key('ai-panel-card-pending'),
-        title: '待审批',
         // 条数只在**真有**待办时显示：列表空着的时候这一行整块只因"拉不到"而存在，
         // 那时写一个"0 条"既没意义，又和右侧栏别处的条数（长期记忆的"N 条"）撞脸。
-        trailing: approvals.isEmpty
-            ? null
-            : Text(
-                '${approvals.length} 项待批',
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: theme.colorScheme.outline,
-                ),
-              ),
+        header: M3TitleRow(
+          title: '待审批',
+          detail: approvals.isEmpty ? null : '${approvals.length} 项待批',
+        ),
         children: [
           if (error != null)
             Text(

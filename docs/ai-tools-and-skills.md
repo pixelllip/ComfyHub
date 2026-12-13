@@ -725,8 +725,58 @@ disable-model-invocation: false
   - 指纹是 16 位机器码：只在详情里出现，回答"当时用的是哪一版规则"。
 - 用户说的"不重启应用、新对话生效"就是这样满足的：提示词每次 Run 现渲染。
 
-### 4.4 安全（AIH-044/045）
+### 4.3.1 默认 Skill 组合（2026-12-12 重排）
 
+**是什么**：一组"同一次任务里要一起用上的 skill"，按**必载 / 默认 / 可选**三档摆好。
+出厂定义只有一个真源：`server-rs/src/ai/skill_bundles.rs` 的 `defaults()`（可读样例
+`config/skill-bundles.default.json` 与它逐组一致，用例钉住）。界面在「预设库 → 默认组合」，
+端点 `GET /api/ai/skills/bundles`，每个名字附带"本机装没装"与通配展开后的真名。
+
+| 组合 | 什么时候用 | 必载 | 默认 | 可选 |
+| --- | --- | --- | --- | --- |
+| `character-prompt` | 用角色卡 / 画风卡写成品提示词 | `prompt-engine` | `aesthetic-direction`、`three-view-prompt` | `style-reverse`、`card-writer`、`img2img-reference`、`r2i-prompt` |
+| `image-generation` | 生图、跑批与工作流选型 | `comfy-workflow-guide` | `krea-2`、`moss-image`、`comfy-workflow-audit` | `workflow-recipe`、`inpaint-composite` |
+| `character-assets` | 角色设定图与部件差分 | `three-view-prompt` | `part-asset-sheet`、`card-writer` | `lora-training`、`img2img-reference` |
+| `style-direction` | 定画风与反推画风 | — | `style-reverse`、`aesthetic-direction` | `card-writer` |
+| `anima-prompting` | 用 Anima 模型写提示词 | — | `anima-*` | — |
+| `video-production` | 视频套路与 H3 提示词 | — | `h3-prompt-writing` | 7 套视频套路 + `music-video-subtitle-generator` |
+| `music-production` | 音乐 caption 与 MV 贴字 | — | `music-caption-rewriter` | `music-video-subtitle-generator` |
+
+**这一版改了什么、为什么**（用户 2026-12-12："训练 skill 暂不考虑，然后允许增加新的预设"）：
+
+- **训练退出必载栏**。旧版 `character-assets` 的必载是 `three-view-prompt` + 通配 `anima-*`，
+  理由是"写 Anima 骨架提示词 = 要给 Anima 训 LoRA"。可训练本身还有一个没验证的环节
+  （anima-lora-next 能不能训 Krea-2 线），把一族 skill 钉成必载，用户只要一张三视图也会被
+  强推整族 Anima 方法论。现在必载**只放具体名字**，`lora-training` 落在可选档；Anima 一族
+  挪进独立的 `anima-prompting`，在默认档（写 Anima 提示词仍然默认可用，只是不再是"缺了就报"）。
+- **新增两个组合**：`video-production` 与 `music-production`。`<storage>\ai\skills` 里装着
+  10 份视频 / 音乐 skill，旧版出厂定义一份都没收，用户在编辑器里根本看不见它们。
+- **`r2i-prompt` 进了可选档**：它已并入 `prompt-engine`（正文开头写明"请改用 prompt-engine"），
+  但留着让人看得见比"装了却哪儿都翻不到"好。
+
+**四条硬规矩**（都有用例，见本节末）：
+
+1. **必载只能点出厂包里就有的名字**。点一个本机没有的名字，这一组永远是"跑不全"。
+   用户自己装的（Anima 一族、视频、音乐）因此只能落默认 / 可选 —— 换个数据目录就没装。
+2. **默认档的通配是"装了几份就启用几份"**，没装不算缺项；必载档的通配才是"缺了要报"。
+   `anima-prompting` 的 `anima-*` 属于前者。
+3. **同一份 skill 只出现在一个组合里**，例外（`card-writer` / `style-reverse` /
+   `aesthetic-direction` / `three-view-prompt` / `img2img-reference` / `r2i-prompt` /
+   `music-video-subtitle-generator`）逐个登记在用例里。同一个名字躺在两组里，编辑器里就
+   有两个勾选框，"我明明勾了"就无从核对。
+4. **触发词不许与别组里的 skill 名互含**（除非登记）。现在唯一的已知撞车是
+   `anima` ↔ `3d-animation-short-generator`（名字里带 anima 就算），属误报但无害。
+
+**界面侧**：「将启用的 skill」把通配换成后端给的 `expansion` 真名（`anima-*` 本身不是一份
+skill，写进预览只会显示成红条）；`AiSkillBundle.enabledFor` 与后端 `enabled_names` 同一套判据 ——
+必载无条件、默认看勾选、通配按本机展开、可选看勾选。
+
+**防线**：`skill_bundles/tests.rs` 的「必载项都是出厂包里就有的名字」「训练不进必载栏」
+「出厂定义覆盖了本机两处 skill 目录里的工作用 skill」「同一份 skill 只出现在一个组合里」
+「触发词不撞_除非登记在册」「默认档的通配装几份就启用几份」「可读配置样例与出厂常量逐组一致」；
+`test/skill_bundle_editor_test.dart` 的「通配条目不进启用名单，改成后端展开的真名」。
+
+### 4.4 安全（AIH-044/045）
 - **不执行任何 Skill 带来的脚本**：本期工具集里根本没有 shell/进程工具，`scripts/` 目录只是不可执行的资源。
 - **Skill 自带的引用文件可以读**：`read_skill_file(name, path)` 只允许该 Skill 目录内的相对路径
   （`..` / 绝对路径 / 符号链接越界一律拒），上限 4MB；平铺的单个 `.md` 没有附带文件。

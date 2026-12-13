@@ -2022,6 +2022,11 @@ async fn ai_skills(
 ///
 /// `missing` 只报**必载**里本机一份都对不上的条目（含通配模式原样）：
 /// 必载缺一份要当场说出来，默认 / 可选没装只是少了一个可选项。
+///
+/// `expansion` 把每个**通配条目**按本机清单展开成具体名字：编辑器那一行写的是
+/// `anima-*（装了的都算）`，"将启用的 skill"要给出的却是 `anima-prompt` 这种真名。
+/// 判据与必载的 `resolvedRequired` 同一条（[`skill_bundles::expand`]），
+/// 界面不用再写一份"怎么展开通配"。
 async fn ai_skill_bundles(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -2031,11 +2036,10 @@ async fn ai_skill_bundles(
     // 用的是同一个函数，于是"界面说会在、提示词里却没有"这种事不会发生。
     let (builtin, user) = crate::ai::skills::roots_of(&state);
     let disabled = crate::ai::skills::disabled_of(&state);
-    let installed: Vec<String> =
-        crate::ai::skills::catalog_with(&builtin, &user, &disabled)
-            .into_iter()
-            .map(|entry| entry.name)
-            .collect();
+    let installed: Vec<String> = crate::ai::skills::catalog_with(&builtin, &user, &disabled)
+        .into_iter()
+        .map(|entry| entry.name)
+        .collect();
 
     let items: Vec<serde_json::Value> = bundles
         .iter()
@@ -2046,6 +2050,11 @@ async fn ai_skill_bundles(
                 .into_iter()
                 .map(|name| {
                     let tier = bundle.classify(&name);
+                    let expansion = if name.contains(skill_bundles::WILDCARD) {
+                        skill_bundles::expand_name(&name, &installed)
+                    } else {
+                        Vec::new()
+                    };
                     serde_json::json!({
                         "name": name,
                         "tier": tier.map(|t| match t {
@@ -2058,6 +2067,7 @@ async fn ai_skill_bundles(
                         "installed": installed
                             .iter()
                             .any(|n| crate::ai::skills::name_matches(&name, n)),
+                        "expansion": expansion,
                     })
                 })
                 .collect();

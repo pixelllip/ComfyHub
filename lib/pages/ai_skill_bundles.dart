@@ -23,8 +23,8 @@ import '../widgets/m3.dart';
 
 /// 打开组合编辑器（`bundleName` 为空时打开第一组）。
 ///
-/// 用 `M3DialogFrame` 而不是 `AlertDialog`：三档名单可能十几行，窄窗口里正文要能滚，
-/// 关闭键与底部动作要固定住 —— 这几件事 `M3DialogFrame` 已经替所有页面统一了。
+/// 用 `M3Dialog` 而不是 `AlertDialog`：三档名单可能十几行，窄窗口里正文要能滚，
+/// 关闭键与底部动作要固定住 —— 这几件事 `M3Dialog` 已经替所有页面统一了。
 Future<void> showSkillBundleEditor(
   BuildContext context,
   String? bundleName,
@@ -78,7 +78,7 @@ class _SkillBundleEditorDialogState extends State<SkillBundleEditorDialog> {
     if (bundle != null && _selected != bundle.name) {
       _selected = bundle.name;
     }
-    return M3DialogFrame(
+    return M3Dialog(
       title: '默认 Skill 组合',
       subtitle: '必载的取消不掉，其余按这一轮要做的任务勾。',
       maxWidth: 860,

@@ -498,6 +498,83 @@ void main() {
     }
   });
 
+  /// 右侧栏卡片**对齐**（2026-12-12 用户报：顶部没有按钮的卡要对齐、预留高度，
+  /// 最下面会话状态的刷新按钮位置不对）。
+  ///
+  /// 判据两条：
+  ///  ① 每张卡的标题行都从同一高度开始（模型能力那张没有按钮也要占满同一格，
+  ///     资料卡与会话状态的标题写在内容里也一样）；
+  ///  ② 右侧那一列刷新 / 跳转按钮横向对齐（同一条右边缘）。
+  testWidgets('右侧栏卡片标题行等高，刷新与跳转按钮同一列', (tester) async {
+    // 要高一点：侧栏是懒构建的，窗口矮时下面几张卡还没建出来就量不到。
+    tester.view.physicalSize = const Size(1600, 2000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    // 会话状态卡要带上状态才画（假后端默认不下发，这张卡就不出现）。
+    await tester.pumpWidget(
+      await buildAiHomePage(
+        sessionState: {
+          'task': '把发色调成冷银',
+          'plan': const [],
+          'facts': const [],
+          'openQuestions': const [],
+          'doneSteps': 0,
+          'updatedAt': '2026-12-08T00:00:00Z',
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    const cards = [
+      ('ai-panel-card-model', '模型能力'),
+      ('ai-panel-card-comfy', 'ComfyUI'),
+      ('ai-panel-card-skills', 'Skills'),
+      ('ai-panel-card-memory', '长期记忆'),
+      ('ai-panel-card-session-state', '会话状态'),
+    ];
+    final topOffsets = <String, double>{};
+    for (final (key, title) in cards) {
+      final card = find.byKey(Key(key));
+      expect(card, findsOneWidget, reason: '$key 要画出来才量得到对齐');
+      final titleFinder = find.descendant(
+        of: card,
+        matching: find.text(title),
+      );
+      // 卡片顶端各不相同，对齐发生在卡内：比"卡顶 → 标题文字顶"的偏移。
+      topOffsets[key] =
+          tester.getRect(titleFinder).top - tester.getRect(card).top;
+    }
+    // ① 每张卡的标题行都从同一高度开始。
+    final reference = topOffsets['ai-panel-card-comfy']!;
+    for (final entry in topOffsets.entries) {
+      expect(
+        entry.value,
+        moreOrLessEquals(reference, epsilon: 0.5),
+        reason: '${entry.key} 的标题要与 ComfyUI 卡从同一高度开始',
+      );
+    }
+
+    // ② 右侧那一列按钮横向对齐。**纵向**不比：会话状态卡在侧栏最下面、
+    //    中间隔着另外几张卡的内容，它的按钮落在自己那张卡的第一行。
+    //
+    //    按**按钮自己的 key** 量，不按卡片里的第一个 IconButton 量：资料卡里
+    //    还留着同一个打开按钮的另一份，按"第一个"取会量错。
+    final rightEdges = [
+      tester.getRect(find.byKey(const Key('ai-comfy-refresh'))).right,
+      tester.getRect(find.byKey(const Key('ai-skills-open'))).right,
+      tester.getRect(find.byKey(const Key('ai-memory-open'))).right,
+      tester.getRect(find.byKey(const Key('ai-session-state-refresh'))).right,
+    ];
+    for (final edge in rightEdges.skip(1)) {
+      expect(
+        edge,
+        moreOrLessEquals(rightEdges.first, epsilon: 0.5),
+        reason: '刷新 / 跳转按钮要与 ComfyUI 那张卡同一条右边缘',
+      );
+    }
+  });
+
   /// 会话状态（S2）：右侧栏把任务 / 计划 / 事实 / 未决问题**各自成段**画出来
   /// （此前只画任务与计划，事实一条都不画 —— 只有事实时卡片像"什么都没记"）。
   /// 它只有刷新，没有编辑：写入只走模型的 `session_state` 工具（两条写路径会互相覆盖）。

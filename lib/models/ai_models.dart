@@ -1786,10 +1786,17 @@ class AiSkillBundleItem {
   /// 本机有没有这一份（后端按"能进对话的那份清单"判定，与系统提示同一口径）。
   final bool installed;
 
+  /// 通配条目在本机展开出来的具体名字（后端 `expansion`）。
+  ///
+  /// 只有名字里带 `*` 的条目才有：`anima-*` 这一行写的是"装了的都算"，
+  /// 「将启用的 skill」要给出的却是 `anima-prompt` 这种真名。具体名字恒为空表。
+  final List<String> expansion;
+
   const AiSkillBundleItem({
     required this.name,
     this.tier,
     this.installed = false,
+    this.expansion = const [],
   });
 
   factory AiSkillBundleItem.fromJson(Map<String, dynamic> json) =>
@@ -1797,6 +1804,9 @@ class AiSkillBundleItem {
         name: (json['name'] ?? '').toString(),
         tier: AiSkillTier.parse(json['tier']),
         installed: json['installed'] == true,
+        expansion:
+            (json['expansion'] as List?)?.map((e) => e.toString()).toList() ??
+            const [],
       );
 
   /// 名字里带通配（`anima-*`）：它代表一族，"装了没有"看 [installed]。
@@ -1871,6 +1881,10 @@ class AiSkillBundle {
     return out;
   }
 
+  /// 默认档的条目名（**含**通配条目 `anima-*` 原样）。
+  ///
+  /// 编辑器拿它当初始勾选：通配那一行在界面上是"取消不掉"的，原样带着即可；
+  /// 真正的启用名单归 [enabledFor]，它会把通配换成 [AiSkillBundleItem.expansion]。
   List<String> get defaultNames => [
     for (final item in skills)
       if (item.tier == AiSkillTier.defaultTier) item.name.trim(),
@@ -1884,18 +1898,40 @@ class AiSkillBundle {
   /// 这一轮真正会启用的名字：[chosen] 是用户在编辑器里勾上的那些。
   ///
   /// 必载项**无条件**在结果里 —— 这是这一组的定义，不是偏好。
+  ///
+  /// 通配条目（`anima-*`）有两条与具体名字不同的规矩，两边都按后端同一套判：
+  /// * 它**本身不进结果**：`anima-*` 不是一份 skill，写进去只会在预览里显示成
+  ///   "本机没有"的红条；
+  /// * 它按本机展开成 [AiSkillBundleItem.expansion] 里的真名：默认档的通配
+  ///   "装了几份就启用几份"，用户取消不掉一个前缀，所以在[chosen] 里勾没勾都算数。
   List<String> enabledFor(List<String> chosen) {
     final out = <String>[];
     void push(String name) {
       final trimmed = name.trim();
-      if (trimmed.isNotEmpty && !out.contains(trimmed)) out.add(trimmed);
+      if (trimmed.isNotEmpty && !trimmed.contains('*') && !out.contains(trimmed)) {
+        out.add(trimmed);
+      }
     }
 
+    for (final item in skills) {
+      if (item.tier == AiSkillTier.required && item.isPattern) {
+        for (final name in item.expansion) {
+          push(name);
+        }
+      }
+    }
     for (final name in requiredNames) {
       push(name);
     }
-    for (final name in defaultNames) {
-      if (chosen.contains(name)) push(name);
+    for (final item in skills) {
+      if (item.tier != AiSkillTier.defaultTier) continue;
+      if (item.isPattern) {
+        for (final name in item.expansion) {
+          push(name);
+        }
+      } else if (chosen.contains(item.name.trim())) {
+        push(item.name);
+      }
     }
     for (final name in chosen) {
       push(name);

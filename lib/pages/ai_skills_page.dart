@@ -23,7 +23,7 @@ import 'ai_skill_bundles.dart';
 ///   * 列表用 `AdaptiveColumnList`（宽屏多列、窄屏单列），长列表懒构建；
 ///   * 每一行是一张 `Card`（`raised` 角色），**点整行**打开详情；
 ///   * 触控区统一走 [M3IconAction]（桌面 40、触屏 48），不再是 28×16 的小按钮；
-///   * 删除确认用 [M3DialogFrame]（标题 + 动作），不再各页拼 `AlertDialog`。
+///   * 删除确认用 [M3Dialog]（标题 + 动作），不再各页拼 `AlertDialog`。
 class AiSkillsPage extends StatefulWidget {
   const AiSkillsPage({super.key});
 
@@ -327,7 +327,7 @@ class _AiSkillsPageState extends State<AiSkillsPage> {
   Future<void> _deleteSkill(AiWorkspaceStore store, AiSkill skill) async {
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => M3DialogFrame(
+      builder: (ctx) => M3Dialog(
         title: '删除 Skill「${skill.name}」？',
         subtitle: '会删掉磁盘上的那份文件，不能撤销。',
         maxWidth: 460,
@@ -523,7 +523,7 @@ Future<bool> _openInFileManager(String path) async {
 
 /// **单份技能**的详情：概览（元信息）与正文两个视图。
 ///
-/// 两个视图共用一个骨架：[M3DialogFrame]（标题行 + 可滚正文 + 底部动作）。
+/// 两个视图共用一个骨架：[M3Dialog]（标题行 + 可滚正文 + 底部动作）。
 /// 正文**整段**放在一个可滚区里（与聊天里那个快照阅读器的"按节折叠"刻意不同：
 /// 那是"读这次加载的规则"，这里是"这份文件长什么样"）。
 class AiSkillDetailDialog extends StatefulWidget {
@@ -574,27 +574,30 @@ class _AiSkillDetailDialogState extends State<AiSkillDetailDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final detail = _detail;
     final skill = detail?.skill;
-    return M3DialogFrame(
+    return M3Dialog(
       title: '技能 · ${widget.name}',
       subtitle: skill == null
           ? null
           : '${skill.sourceLabel}${skill.version == null ? '' : ' · v${skill.version}'}',
       maxWidth: 860,
       maxHeight: 760,
+      // 只换正文：标题行、关闭键、底部动作都留在原处（分级切换不能带着整块一起滚）。
       actions: [
-        SegmentedButton<bool>(
-          segments: const [
-            ButtonSegment(value: false, label: Text('概览')),
-            ButtonSegment(value: true, label: Text('正文')),
-          ],
-          selected: {_showContent},
-          onSelectionChanged: (v) => setState(() => _showContent = v.first),
-          showSelectedIcon: false,
-        ),
-        const SizedBox(width: 8),
+        if (skill != null) ...[
+          SegmentedButton<bool>(
+            key: const Key('skill-file-views'),
+            segments: const [
+              ButtonSegment(value: false, label: Text('概览')),
+              ButtonSegment(value: true, label: Text('正文')),
+            ],
+            selected: {_showContent},
+            onSelectionChanged: (v) => setState(() => _showContent = v.first),
+            showSelectedIcon: false,
+          ),
+          const SizedBox(width: 8),
+        ],
         TextButton.icon(
           onPressed: (detail?.content ?? '').isEmpty
               ? null
@@ -627,13 +630,14 @@ class _AiSkillDetailDialogState extends State<AiSkillDetailDialog> {
           : _showContent
           ? SelectableText(
               detail!.content.trim().isEmpty ? '（这份正文是空的）' : detail.content,
-              style: theme.textTheme.bodyMedium,
+              style: Theme.of(context).textTheme.bodyMedium,
             )
-          : _overview(theme, skill!),
+          : _overview(skill!),
     );
   }
 
-  Widget _overview(ThemeData theme, AiSkill skill) {
+  Widget _overview(AiSkill skill) {
+    final theme = Theme.of(context);
     final rows = <(String, String)>[
       ('名称', skill.name),
       ('来源', skill.sourceLabel),

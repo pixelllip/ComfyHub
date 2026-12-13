@@ -104,7 +104,7 @@ class _ContextPanelState extends State<_ContextPanel> {
     return CustomScrollView(
       slivers: [
         SliverPadding(
-          padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
+          padding: const EdgeInsets.fromLTRB(10, 12, 10, 10),
           sliver: SliverList.list(
             children: [
               // 跨端待审批（M5）：**有人等你点批准**放在最上面（比进度更需要动手），
@@ -118,7 +118,7 @@ class _ContextPanelState extends State<_ContextPanel> {
               const SizedBox(height: 10),
               _PanelCard(
                 key: const Key('ai-panel-card-model'),
-                title: '模型能力',
+                header: const M3TitleRow(title: '模型能力'),
                 children: [
                   if (model == null)
                     Text('未选择模型', style: theme.textTheme.bodySmall)
@@ -154,11 +154,16 @@ class _ContextPanelState extends State<_ContextPanel> {
               // 此前位于"上下文"标题右侧，显示为刷新整个面板。
               _PanelCard(
                 key: const Key('ai-panel-card-comfy'),
-                title: 'ComfyUI',
-                trailing: M3IconAction(
-                  icon: Icons.refresh,
-                  tooltip: '刷新 ComfyUI 状态',
-                  onPressed: _loading ? null : _refresh,
+                header: M3TitleRow(
+                  title: 'ComfyUI',
+                  trailing: M3IconAction(
+                    key: const Key('ai-comfy-refresh'),
+                    icon: Icons.refresh,
+                    tooltip: '刷新 ComfyUI 状态',
+                    onPressed: _loading ? null : _refresh,
+                    iconSize: 20,
+                    compact: true,
+                  ),
                 ),
                 children: [
                   if (_loading)
@@ -194,37 +199,59 @@ class _ContextPanelState extends State<_ContextPanel> {
         // Skills / 长期记忆：各一张卡片，**不展开**，右上角一个跳转按钮进独立窗口
         //（2026-12-08 用户定稿：列表与编辑都在窗口里，侧栏只留入口）。
         SliverPadding(
-          padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+          padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
           sliver: SliverToBoxAdapter(
             child: _PanelCard(
               key: const Key('ai-panel-card-skills'),
-              children: [
-                _ResourceCard(
-                  title: 'Skills',
-                  count: store.skills.isEmpty ? '' : '${store.skills.length} 个',
-                  error: store.skillsError,
+              header: M3TitleRow(
+                title: 'Skills',
+                detail: store.skills.isEmpty ? null : '${store.skills.length} 个',
+                trailing: M3IconAction(
+                  key: const Key('ai-skills-open'),
+                  icon: Icons.open_in_new,
                   tooltip: '打开 Skills 管理窗口',
-                  buttonKey: const Key('ai-skills-open'),
-                  onOpen: () => _openResource(AiResourceSection.skills),
+                  onPressed: () => _openResource(AiResourceSection.skills),
+                  iconSize: 20,
+                  compact: true,
                 ),
+              ),
+              children: [
+                if (store.skillsError != null)
+                  Text(
+                    store.skillsError!,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.error,
+                    ),
+                  ),
               ],
             ),
           ),
         ),
         SliverPadding(
-          padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+          padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
           sliver: SliverToBoxAdapter(
             child: _PanelCard(
               key: const Key('ai-panel-card-memory'),
-              children: [
-                _ResourceCard(
-                  title: '长期记忆',
-                  count: '${store.memory.entryCount} 条',
-                  error: store.memoryError,
+              header: M3TitleRow(
+                title: '长期记忆',
+                detail: '${store.memory.entryCount} 条',
+                trailing: M3IconAction(
+                  key: const Key('ai-memory-open'),
+                  icon: Icons.open_in_new,
                   tooltip: '打开长期记忆管理窗口',
-                  buttonKey: const Key('ai-memory-open'),
-                  onOpen: () => _openResource(AiResourceSection.memory),
+                  onPressed: () => _openResource(AiResourceSection.memory),
+                  iconSize: 20,
+                  compact: true,
                 ),
+              ),
+              children: [
+                if (store.memoryError != null)
+                  Text(
+                    store.memoryError!,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.error,
+                    ),
+                  ),
               ],
             ),
           ),
@@ -233,7 +260,7 @@ class _ContextPanelState extends State<_ContextPanel> {
         // 手机上不画：状态文件在桌面，这条端点也只服务桌面会话。
         if (!store.isLocal)
           SliverPadding(
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
+            padding: const EdgeInsets.fromLTRB(10, 0, 10, 16),
             sliver: SliverToBoxAdapter(
               child: _PanelCard(
                 key: const Key('ai-panel-card-session-state'),
@@ -270,66 +297,7 @@ class _ContextPanelState extends State<_ContextPanel> {
   }
 }
 
-/// 侧栏上的一张「资料入口」卡片：标题 + 数量 + 右上角的跳转按钮。
-///
-/// **不展开、不铺列表**（2026-12-08 用户定稿）：Skills 可达数十条、长期记忆上限
-/// 100 条，铺在侧栏会把实时进度与会话状态挤下去；跳转按钮进独立窗口看全文。
-class _ResourceCard extends StatelessWidget {
-  final String title;
-  final String count;
-  final String? error;
-  final String tooltip;
-  final Key buttonKey;
-  final VoidCallback onOpen;
-
-  const _ResourceCard({
-    required this.title,
-    required this.count,
-    required this.error,
-    required this.tooltip,
-    required this.buttonKey,
-    required this.onOpen,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Row(
-      children: [
-        Text(title, style: theme.textTheme.labelLarge),
-        if (count.isNotEmpty) ...[
-          const SizedBox(width: 6),
-          Text(
-            count,
-            style: theme.textTheme.labelSmall?.copyWith(
-              color: theme.colorScheme.outline,
-            ),
-          ),
-        ],
-        if (error != null)
-          Tooltip(
-            message: error!,
-            child: Padding(
-              padding: const EdgeInsets.only(left: 4),
-              child: Icon(
-                Icons.warning_amber_rounded,
-                size: 14,
-                color: theme.colorScheme.error,
-              ),
-            ),
-          ),
-        const Spacer(),
-        M3IconAction(
-          key: buttonKey,
-          icon: Icons.open_in_new,
-          tooltip: tooltip,
-          onPressed: onOpen,
-        ),
-      ],
-    );
-  }
-}
-
+/// 一行"名称 → 值"。
 class _KV extends StatelessWidget {
   final String k;
   final String v;
@@ -506,34 +474,33 @@ class _SessionStatePanelState extends State<_SessionStatePanel> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          children: [
-            Text('会话状态', style: theme.textTheme.labelLarge),
-            const SizedBox(width: 4),
-            Flexible(
-              child: Text(
-                state.isEmpty ? '空' : summary,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: theme.colorScheme.outline,
+        // 标题行与其它卡片**同一套**（2026-12-12 用户报"最下面状态的刷新按钮
+        // 标题行与其它卡片**同一套**（2026-12-12 用户报"最下面状态的刷新按钮
+        // 位置不对"）：走 [M3TitleRow]，行高与右侧动作那一格由它统一给。
+        // 转圈也占按钮那一格 —— 刷新期间标题行不许变矮、后面的字不许左右跳。
+        M3TitleRow(
+          title: '会话状态',
+          detail: state.isEmpty ? '空' : summary,
+          trailing: store.sessionStateBusy
+              ? const SizedBox(
+                  width: M3TitleRow.height - M3TitleRow.gap,
+                  height: M3TitleRow.height - M3TitleRow.gap,
+                  child: Center(
+                    child: SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  ),
+                )
+              : M3IconAction(
+                  key: const Key('ai-session-state-refresh'),
+                  icon: Icons.refresh,
+                  tooltip: '刷新会话状态',
+                  onPressed: () => store.loadSessionState(),
+                  iconSize: 20,
+                  compact: true,
                 ),
-              ),
-            ),
-            const Spacer(),
-            if (store.sessionStateBusy)
-              const SizedBox(
-                width: 12,
-                height: 12,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
-            else
-              M3IconAction(
-                icon: Icons.refresh,
-                tooltip: '刷新会话状态',
-                onPressed: () => store.loadSessionState(),
-              ),
-          ],
         ),
         if (store.sessionStateError != null)
           // 读不了就是"读不了"：原因原样给用户，并明说后端这次没有动那份文件

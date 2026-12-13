@@ -178,12 +178,15 @@ class _AskCardState extends State<_AskCard> {
     return Container(
       margin: const EdgeInsets.only(bottom: 6),
       padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-      // 提问卡与工具卡同一档：`raised` 角色（卡片 / 浮层），**不画半透明描边**
-      // （`ui-conventions.md` §10）。"等你回答"由首行图标与标题颜色表达。
-      decoration: AppSurfaces.raisedBox(
+      // 提问卡嵌在**助手气泡里**，而气泡本身就是 `raised` 面，[raisedBox] 会算出
+      // "同色、不用画线"—— 2026-12-12 用户报"提问卡片需要外部边界，之前有，某次
+      // 改动被删了"说的就是这里。改用 [nestedBox]：底色退一档 + 明确一条描边，
+      // "等你回答"仍由首行图标与标题颜色表达，边界不再靠父面碰巧不同色。
+      decoration: AppSurfaces.nestedBox(
         theme,
         borderRadius: AppShapes.of(context).smallRadius,
       ),
+      key: const Key('ai-ask-card'),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -739,11 +742,13 @@ class _AskFollowUpCardState extends State<_AskFollowUpCard> {
     final color = theme.colorScheme.primary;
     return Container(
       margin: const EdgeInsets.only(bottom: 6),
-      // 已回答的记录卡与工具卡、提问卡同一档：`raised` 角色，不画描边。
-      decoration: AppSurfaces.raisedBox(
+      // 记录卡也在助手气泡里：与提问卡同一套嵌套边界（见 [AppSurfaces.nestedBox]），
+      // 同色的 `raised` 在深色下会让它和气泡糊成一片。
+      decoration: AppSurfaces.nestedBox(
         theme,
         borderRadius: AppShapes.of(context).smallRadius,
       ),
+      key: const Key('ai-ask-follow-up-record'),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,

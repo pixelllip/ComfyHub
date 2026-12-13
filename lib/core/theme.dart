@@ -304,6 +304,27 @@ class AppSurfaces {
       border: border == null ? null : Border.all(color: border),
     );
   }
+
+  /// **嵌在另一块抬起面上的卡片**（例如气泡里的提问卡 / 工具卡）。
+  ///
+  /// 这类卡与它的父面**同色**（都是 [raised]），[raisedBox] 的对比度判据
+  /// 在这里永远得出"不用画线"—— 深色下它就真的没有边界了（2026-12-12 用户：
+  /// "提问卡片需要外部边界，之前有，某次改动被删了"）。
+  ///
+  /// 所以这里先把底色退一档到 [fill]（比抬起面更靠近页面），再补一条
+  /// [floatingBorder]：嵌套的卡片用**色差 + 描边**两件事同时说明它的边界，
+  /// 不靠父面恰好与它不同色。
+  static BoxDecoration nestedBox(
+    ThemeData theme, {
+    BorderRadius? borderRadius,
+  }) {
+    final scheme = theme.colorScheme;
+    return BoxDecoration(
+      color: fill(scheme),
+      borderRadius: borderRadius,
+      border: Border.all(color: floatingBorder(scheme)),
+    );
+  }
 }
 
 /// **语义色**（成功 / 警告 / 信息）。

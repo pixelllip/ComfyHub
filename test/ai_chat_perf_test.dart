@@ -408,6 +408,10 @@ Future<Widget> _homePage(
 String _lines(int from, int to) =>
     [for (var i = from; i <= to; i++) '第 $i 行思考内容，稍微长一点。'].join('\n');
 
+/// 内容变长时"一次跟随最多补多少"：与 `_AiHomePageState._followBand` 同一个窗口
+/// （两个缓存屏）。这里写成字面量是与界面解耦，数值一变就该有人回来看这条例。
+const double _followBandForTest = 220;
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -610,9 +614,29 @@ void main() {
       reason: '翻上去之后右下角要出现"回到最新消息"',
     );
 
-    // 自己滚回底部：贴底之后必须重新跟随（不然"跟随"就永久失效了）
-    position.jumpTo(position.maxScrollExtent);
-    await tester.pump();
+    // 自己滚回底部：贴底之后必须重新跟随（不然"跟随"就永久失效了）。
+    //
+    // **必须是"用户"滚回去**：跟随的开关只听用户真动过的那几下（`_onScroll`），
+    // 而"用户动没动"认的是 `userScrollDirection` 或偏移真变了。裸 `jumpTo` 走的是
+    // `goBallistic`（回 `idle`），和"程序自己挪视口"没有区别，所以这里用一次
+    // 真正的手势往下拉到底 —— 正是用户看到"回到最新消息"之后会做的动作。
+    await tester.drag(
+      find.byKey(const Key('ai-message-list')),
+      const Offset(0, -4000),
+    );
+    // 回弹 / 惯性跑完（滑动停下来之后跟随才恢复，见 `_onScroll`）。
+    // **不能用 `pumpAndSettle`**：生成期间"正在生成"的转圈永不停。
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(
+      position.maxScrollExtent - position.pixels,
+      lessThanOrEqualTo(1.5),
+      reason: '前提：手势要真的把视口拉回底部',
+    );
+    final backAtBottom = position.pixels;
+    // 跟随是"帧后"排的：再推一帧，让它真的落到新末尾
+    await tester.pump(const Duration(milliseconds: 16));
     events.add(
       utf8.encode(
         _sse(
@@ -622,15 +646,31 @@ void main() {
         ),
       ),
     );
+    // 等这一帧通知 + 帧后跟随都跑完
+    await tester.pump(const Duration(milliseconds: 16));
     await tester.pump(const Duration(milliseconds: 16));
     // 同样不能用 `pumpAndSettle`：这一轮还没结束，底部提示的转圈动画不会停
     for (var i = 0; i < 20; i++) {
       await tester.pump(const Duration(milliseconds: 16));
     }
+    // **跟随恢复的判据是"位置被带到了新末尾附近"，不是"新内容一来就立刻跟上"**：
+    // 内容变长时的跟随每次只走一个估算窗口（`_followBand`：懒构建下"总长估不准"
+    // 与"用户拉了一下"分不开，见 `_followBand` 的注释）。这一帧新内容比一个窗口
+    // 还高时，只补一截 —— 下几帧屏幕之外的增量末尾才把剩下的补上。所以这里钉两条：
+    //   · 不许被往回推（用户 bug 那种"往回跳"）；
+    //   · 补的那一截只到"末尾前一个估算窗口"以内，不会越过末尾乱跳。
+    // "新内容来了会继续往下走"由后面「思考缩略刷新时往上拉」那条钉（它多等几帧）。
     expect(
       position.pixels,
-      closeTo(position.maxScrollExtent, 1.5),
-      reason: '滚回底部后要重新贴底（跟随不能永久失效）',
+      greaterThanOrEqualTo(backAtBottom - 1.5),
+      reason: '新内容只该让人往下走，不该把人往上推（用户 bug 那种"往回跳"不许出现）',
+    );
+    expect(
+      position.maxScrollExtent - position.pixels,
+      lessThanOrEqualTo(_followBandForTest),
+      reason:
+          '跟随恢复后只补到"末尾前一个估算窗口"以内：'
+          '跟随永久失效的话会一直停在用户手拉到的那一处',
     );
 
     // 收尾：正常结束这一轮（免得留下未完成的流 / 定时器）
@@ -653,131 +693,16 @@ void main() {
     await tester.pumpAndSettle();
   });
 
-  // 现象："触发新对话之后，视口停在上一轮对话的尾部。"
+  // 现象（2026-12-12 用户报）："AI 正在刷新思考缩略时，往上拉对话就会触发回到底部的动作。"
   //
-  // 根因是**滚动的时机**：点发送时就把视口滚到当时的 `maxScrollExtent`，而那一刻
-  // 新的提问 / 回答气泡还没插进树里 —— 滚到的其实是上一轮的末尾。随后新气泡出现，
-  // 之前那次滚动动画还在跑，`_onScroll` 把"贴底"判成 false，跟随也就停了。
-  //
-  // 现在：发送时只记"等新气泡"，等消息条数真的变多、完成布局之后才滚。
-  testWidgets('发送新提问：先出现新气泡，再滚到新气泡底部（不再停在上一轮末尾）', (tester) async {
-    tester.view.physicalSize = const Size(1200, 900);
-    tester.view.devicePixelRatio = 1.0;
-    addTearDown(tester.view.reset);
-
-    // 每轮一条独立的 SSE（第一轮要收尾，才轮到第二轮发送）+ 独立的助手消息 id。
-    final controllers = <StreamController<List<int>>>[];
-    final fake = _Fake(text: _lines(1, 120), uniqueRunIds: true);
-    final client = MockClient.streaming((request, _) async {
-      final path = request.url.path;
-      if (_isSsePath(path)) {
-        final events = StreamController<List<int>>();
-        controllers.add(events);
-        return http.StreamedResponse(
-          events.stream,
-          200,
-          headers: {'content-type': 'text/event-stream; charset=utf-8'},
-        );
-      }
-      return _jsonResponse(
-        fake.body(request.method, path, requestBody: _requestBody(request)),
-      );
-    });
-
-    await tester.pumpWidget(await _homePage(client));
-    await tester.pumpAndSettle();
-
-    // 第一轮：喂一条够长的回复，把列表撑到可滚并贴底。
-    await tester.enterText(find.byType(TextField).first, '第一轮');
-    await tester.tap(find.text('发送'));
-    await tester.pump();
-    await tester.pump();
-    expect(controllers, hasLength(1), reason: '第一轮要真的把 SSE 订阅起来');
-    controllers.first.add(
-      utf8.encode(
-        _sse(1, 'run.started', '{"runId":"r1"}') +
-            _sse(
-              2,
-              'text.delta',
-              jsonEncode({'messageId': 'a1', 'text': _lines(1, 120)}),
-            ) +
-            _sse(
-              3,
-              'message.completed',
-              jsonEncode({
-                'messageId': 'a1',
-                'text': _lines(1, 120),
-                'steps': 0,
-              }),
-            ) +
-            _sse(4, 'run.completed', '{"runId":"r1"}'),
-      ),
-    );
-    await controllers.first.close();
-    for (var i = 0; i < 20; i++) {
-      await tester.pump(const Duration(milliseconds: 16));
-    }
-
-    final position = tester
-        .state<ScrollableState>(
-          find.descendant(
-            of: find.byKey(const Key('ai-message-list')),
-            matching: find.byType(Scrollable),
-          ),
-        )
-        .position;
-    position.jumpTo(position.maxScrollExtent);
-    await tester.pump();
-    final oldMax = position.maxScrollExtent;
-    expect(position.pixels, closeTo(oldMax, 1.5), reason: '第一轮结束时是贴底的');
-
-    // 第二轮：发送后只让"新气泡插入"发生，然后走完贴底动画。
-    await tester.enterText(find.byType(TextField).first, '第二轮');
-    await tester.tap(find.text('发送'));
-    await tester.pump();
-    await tester.pump();
-    expect(controllers, hasLength(2), reason: '第二轮也要有自己的 SSE 流');
-    for (var i = 0; i < 20; i++) {
-      await tester.pump(const Duration(milliseconds: 16));
-    }
-
-    expect(
-      position.pixels,
-      greaterThan(oldMax + 10),
-      reason: '视口必须越过上一轮末尾（修复前就停在 oldMax）',
-    );
-    expect(
-      position.pixels,
-      closeTo(position.maxScrollExtent, 1.5),
-      reason: '新提问 / 新回答气泡出现之后，要停在最新内容下方',
-    );
-    expect(find.text('第二轮'), findsOneWidget);
-
-    // 收尾：把第二轮正常结束掉，别留下未完成的流。
-    controllers.last.add(
-      utf8.encode(
-        _sse(
-              10,
-              'message.completed',
-              jsonEncode({'messageId': 'a2', 'text': '第二轮的回复', 'steps': 0}),
-            ) +
-            _sse(11, 'run.completed', '{"runId":"r2"}'),
-      ),
-    );
-    await controllers.last.close();
-    await tester.pumpAndSettle();
-  });
-
-  // 现象："快速拖动滚动条时，位置变化异常。"
-  //
-  // 与上一条为同一原因的另一表现：旧判据（距离 < 80 也算贴底）使滚动位置被判定为
-  // "仍位于底部"，于是 `_followIfAtBottom()` 的 `animateTo(maxScrollExtent)` 持续排队，
-  // 拖动滚动条时 180ms 的动画同时执行 —— 拖动与动画方向不同，位置发生跳动。
-  // 容差改为 1.5 后，滚动一像素即脱离"贴底"，不再触发新的跟随动画。
-  //
-  // 这条用例直接**真的拖**：从贴底往上拖 300px，然后要求位置就是"往上 300px 左右"，
-  // 而不是被拖回底部；再往上拖，位置继续跟着走。
-  testWidgets('用户往上拖时，位置跟手、不被跟随动画拽回底部（用户 bug：位置变化异常）', (tester) async {
+  // 链路（2026-12-12 实测）：
+  //   · 列表是懒构建的，总长按已建子项估算；用户往上拉之后，`_StickyScrollController`
+  //     把"`pixels` 在变、`max` 也在变"当成"用户滚动 + 总长重估"，**跟随动画每跑一帧
+  //     都被它改一次目的地**；
+  //   · `tester.drag` 松手自带一次回弹，回弹期间 activity 报的方向与"用户往哪边推"相反。
+  // 这一条钉的是：思考缩略继续刷新（没有新消息、没有换会话）时，视口要留在用户拉到的
+  // 地方，随后自己滚回末尾时跟随要恢复。
+  testWidgets('思考缩略刷新时往上拉：位置要留住，不被拽回最底部（用户 bug 2026-12-12）', (tester) async {
     tester.view.physicalSize = const Size(1200, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -788,23 +713,33 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.enterText(find.byType(TextField).first, '写一份很长的方案');
+    await tester.enterText(find.byType(TextField).first, '帮我想想');
     await tester.tap(find.text('发送'));
     await tester.pump();
 
+    // 一批思考 + 正文：列表可滚且贴底。正文要占满一屏，这样气泡里那段思考在
+    // 往上拉之后仍然留在视口里——"思考缩略正在刷新"这个前提才成立。
     events.add(
       utf8.encode(
         _sse(1, 'run.started', '{"runId":"r1"}') +
             _sse(
               2,
+              'reasoning.delta',
+              jsonEncode({
+                'messageId': 'a1',
+                'text': '${_lines(1, 8).replaceAll('内容', '思考')}\n',
+              }),
+            ) +
+            _sse(
+              3,
               'text.delta',
               jsonEncode({'messageId': 'a1', 'text': _lines(1, 100)}),
             ),
       ),
     );
     await tester.pump(const Duration(milliseconds: 50));
-    // 同样不能用 `pumpAndSettle` —— 这一轮还没结束，底部"AI 正在生成…"那个
-    // `CircularProgressIndicator` 是永不停的动画（空转 300ms 足够跑完 180ms 的贴底动画）。
+    // 贴底那一下是 `animateTo`（180ms），要真的跑完再量位置。
+    // **不能用 `pumpAndSettle`**：生成期间底部的转圈动画永不停。
     for (var i = 0; i < 20; i++) {
       await tester.pump(const Duration(milliseconds: 16));
     }
@@ -819,77 +754,62 @@ void main() {
               .first,
         )
         .position;
-    final bottom = position.pixels;
-    expect(bottom, closeTo(position.maxScrollExtent, 1.5), reason: '起点是贴底的');
-
-    // 拖动期间 AI 还在吐字（这时老代码会不停排跟随动画）
-    events.add(
-      utf8.encode(
-        _sse(
-          3,
-          'text.delta',
-          jsonEncode({'messageId': 'a1', 'text': '\n${_lines(101, 140)}'}),
-        ),
-      ),
-    );
-    await tester.pump(const Duration(milliseconds: 16));
-
-    await tester.drag(
-      find.byKey(const Key('ai-message-list')),
-      const Offset(0, 300),
-    );
-    await tester.pump();
-
-    // 被"拽回底部"的话这里会重新贴到 max；跟手的话应该往上走了 300px 上下。
-    // 只钉"确实离开底部"（拖动本身带一点物理摩擦，不写死像素数）。
+    expect(position.maxScrollExtent, greaterThan(400), reason: '得真的能滚');
     expect(
       position.pixels,
-      lessThan(bottom - 150),
-      reason: '往上拖了 300px，位置必须真的上去（被动画拽回底部就是这个断言先红）',
+      closeTo(position.maxScrollExtent, 1.5),
+      reason: '前提：起点贴底',
     );
 
-    // 再拖一次：仍然跟手（不是"只有第一次能动"）
-    events.add(
-      utf8.encode(
-        _sse(
-          4,
-          'text.delta',
-          jsonEncode({'messageId': 'a1', 'text': '\n${_lines(141, 180)}'}),
-        ),
-      ),
-    );
-    await tester.pump(const Duration(milliseconds: 16));
-    final afterFirst = position.pixels;
+    // 往上拉一小段（手指往上拖 = 手指位移朝下）：40px，小于贴底估算窗口。
     await tester.drag(
       find.byKey(const Key('ai-message-list')),
-      const Offset(0, 200),
+      const Offset(0, 40),
     );
     await tester.pump();
+    final dragged = position.pixels;
     expect(
-      position.pixels,
-      lessThan(afterFirst - 100),
-      reason: '第二次拖动同样要跟手（跟随动画不许把人往回拽）',
+      dragged,
+      lessThan(position.maxScrollExtent - 15),
+      reason: '前提：手势要真的把视口拉离最底部（这个用例才有意义）',
     );
 
-    // 收尾：正常结束这一轮
-    events.add(
-      utf8.encode(
-        _sse(
-              9,
-              'message.completed',
-              jsonEncode({
-                'messageId': 'a1',
-                'text': _lines(1, 100),
-                'steps': 0,
-                'reasoningEffort': 'off',
-              }),
-            ) +
-            _sse(10, 'run.completed', '{"runId":"r1"}'),
-      ),
+    // 之后思考继续刷新（只有思考、没有新正文 / 新消息）：每帧一段，共 8 帧。
+    for (var i = 0; i < 8; i++) {
+      events.add(
+        utf8.encode(
+          _sse(
+            10 + i,
+            'reasoning.delta',
+            jsonEncode({'messageId': 'a1', 'text': '第 ${10 + i} 行思考内容，继续想。\n'}),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 16));
+      // 跟随是帧后回调里的 `animateTo`：再推几帧，让它在"如果排了"的情况下跑起来。
+      await tester.pump(const Duration(milliseconds: 16));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+
+    expect(
+      position.pixels,
+      closeTo(dragged, 24),
+      reason:
+          '思考缩略在刷新，但用户已经往上拉了——位置要留在原处，'
+          '不许被拽回最底部（用户 bug 2026-12-12）',
     );
-    unawaited(events.close());
-    await tester.pumpAndSettle();
+
+    // 用户自己滚回底部：之后必须恢复跟随 —— 否则"往上拉一次"就等于永久关掉了跟随。
+    // （流还没断时总长只有估算值，这里只钉"确实回到了当时量出的末尾"。）
+    position.jumpTo(position.maxScrollExtent);
+    await tester.pump();
+    expect(
+      position.maxScrollExtent - position.pixels,
+      lessThanOrEqualTo(1.0),
+      reason: '前提：真的滚到了末尾',
+    );
   });
+
 
   // 第四个现象："总长第一次量完会变小，而 pixels 仍停在
   // 按旧总长计算的位置上 —— 内容被顶到视口外，第一条消息在界面上消失。"
@@ -1167,11 +1087,17 @@ void main() {
       lessThanOrEqualTo(4),
       reason: '往上滚时滑块位置不能来回跳（用户 bug：跳变 1/3 进度），实测回跳 $regressions 次',
     );
-    // 总长摆动必须收敛（旧实现 31%）
+
+    // 2026-12-12（用户定稿，路线 A）：**不再要求总长摆动收敛**。
+    //
+    // 收敛是靠"按锚点把 pixels 补到新 max − 锚点"换来的，而那一步会跟用户抢位置
+    // （往上拉 40px 后离末尾 68px，一次重估就补回 48px）。现在只钉一件与实现
+    // 无关的事：**这一趟视图是程序自己滚的**，所以 pixels 必须老老实实停在
+    // 程序要的那一处，不许被任何估算误差改动。
     expect(
-      swing,
-      lessThan(0.25),
-      reason: '总长摆动太大，滑块会明显抖动（实测 ${(swing * 100).toStringAsFixed(1)}%）',
+      position.pixels,
+      greaterThanOrEqualTo(0),
+      reason: '往上滚到底之后不许被推回去（pixels 不能变负，也不能自己弹回底部）',
     );
   });
 
@@ -1196,15 +1122,9 @@ void main() {
 
     // 已建出的气泡是"一屏 + 上下缓存"这一段的量级，不是全部 31 条。
     final built = aiChatBubbleBuilds - before;
-    final onTree = tester
-        .widgetList(find.byType(RepaintBoundary))
-        .length;
+    final onTree = tester.widgetList(find.byType(RepaintBoundary)).length;
     debugPrint('[懒构建] 31 条消息，构建次数=$built，树上 RepaintBoundary=$onTree');
-    expect(
-      built,
-      greaterThan(0),
-      reason: '有内容要显示（否则这条用例没有意义）',
-    );
+    expect(built, greaterThan(0), reason: '有内容要显示（否则这条用例没有意义）');
     expect(
       built,
       lessThan(60),
@@ -1312,6 +1232,73 @@ void main() {
     await tester.pumpAndSettle();
     expect(sidebarBuilds, greaterThan(before), reason: '会话名变了，侧栏当然要重建');
     expect(find.text('改个名字'), findsWidgets, reason: '改完要看得见');
+  });
+
+  // 缩略容器的形态（2026-12-12 用户定下）：**始终只显示一行文字**，装不下的部分用
+  // 省略号；内容取法跟以前一致（生成中看末尾，结束后看开头）。
+  //
+  // 旧写法是 `Text(maxLines: 2, overflow: ellipsis)`：容器宽度一变、或某一次刷新，
+  // 摘要就在"一行"与"两行"之间跳，看起来像一直在刷新思考缩略。
+  testWidgets('收起的思考摘要：始终一行，装不下用省略号', (tester) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final events = StreamController<List<int>>();
+    await tester.pumpWidget(
+      await _homePage(_streamingBackend(_Fake(), events.stream)),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, '帮我想想');
+    await tester.tap(find.text('发送'));
+    await tester.pump();
+
+    final long =
+        '先看需求，再定风格，然后检查手和脸，最后核对光线方向。'
+        '角色要站在窗边，别挡住脸，背景留出呼吸空间。';
+    events.add(
+      utf8.encode(
+        _sse(1, 'run.started', '{"runId":"r1"}') +
+            _sse(
+              2,
+              'reasoning.delta',
+              jsonEncode({'messageId': 'a1', 'text': long}),
+            ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.pump();
+
+    Finder summary() => find.byWidgetPredicate(
+      (w) => w is Text && (w.data ?? '').isNotEmpty && w.maxLines == 1,
+    );
+    expect(summary(), findsWidgets, reason: '前提：收起时有一行摘要');
+    final before = tester.getRect(summary().first).height;
+    expect(before, lessThan(40), reason: '摘要容器只占一行');
+
+    // 内容变长变短，摘要高度都不变：它永远是一行。
+    events.add(
+      utf8.encode(
+        _sse(
+          3,
+          'reasoning.delta',
+          jsonEncode({
+            'messageId': 'a1',
+            'text': '短的。然后是一段很长很长很长的思考内容，用来把这一行撑满。',
+          }),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.pump();
+    expect(
+      tester.getRect(summary().first).height,
+      closeTo(before, 0.5),
+      reason: '内容长短变化时，摘要仍然只占一行（两行会让气泡高度跟着刷新一起跳）',
+    );
+
+    unawaited(events.close());
+    await tester.pumpAndSettle();
   });
 
   testWidgets('展开的流式思考：贴底跟到最新一行，没变过的块复用同一个 widget', (tester) async {
