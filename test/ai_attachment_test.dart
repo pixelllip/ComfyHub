@@ -423,6 +423,40 @@ void main() {
     );
   });
 
+  testWidgets('托盘的移除按钮压在缩略图里，不悬到格子外面', (tester) async {
+    // 2026-12-13 用户报"附件取消按钮过于靠外"：它原来是 `top: -6 / right: -6`，
+    // 整颗悬在 92 见方的格子外面 —— 相邻两格挨着时会盖到别人身上，也容易被
+    // 输入区上沿裁掉一半。判据是几何：按钮的矩形必须落在缩略图矩形内。
+    final store = await _pump(
+      tester,
+      client: _backend(uploadItems: [_dto('att-1', 'cat.png', 'image')]),
+    );
+    await tester.runAsync(() => store.attachFiles([_tempFile('cat.png')]));
+    await tester.pumpAndSettle();
+
+    // 缩略图是 `Image.network` + `cacheWidth`：真正的 provider 外面还包着 `ResizeImage`。
+    final thumb = find.byWidgetPredicate((widget) {
+      if (widget is! Image) return false;
+      final provider = widget.image;
+      final inner = provider is ResizeImage
+          ? provider.imageProvider
+          : provider;
+      return inner is NetworkImage && inner.url.endsWith('/thumb');
+    });
+    expect(thumb, findsOneWidget, reason: '前提：托盘里真的画了缩略图');
+    final thumbRect = tester.getRect(thumb);
+    final removeRect = tester.getRect(find.byTooltip('移除附件'));
+
+    expect(
+      thumbRect.contains(removeRect.topLeft) &&
+          thumbRect.contains(removeRect.bottomRight - const Offset(0.5, 0.5)),
+      isTrue,
+      reason:
+          '移除按钮要压在缩略图自己的角落（缩略图 $thumbRect，按钮 $removeRect）—— '
+          '悬在格子外面会盖到相邻附件',
+    );
+  });
+
   testWidgets('非图片附件：视频用预览帧 + 播放角标，音频/文档落回文件图标', (tester) async {
     final store = await _pump(
       tester,

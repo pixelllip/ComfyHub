@@ -1260,7 +1260,11 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
         _editCard(theme, node),
         const SizedBox(height: 16),
         if (note) ...[
-          _sectionHeader(theme, '内容'),
+          _sectionHeader(
+            theme,
+            '内容',
+            trailing: _copyButton(theme, _noteText(node), label: '注释正文'),
+          ),
           const SizedBox(height: 6),
           _noteCard(theme, node),
         ] else ...[
@@ -1280,8 +1284,13 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
     );
   }
 
-  /// 分区标题（右侧可以带条数）。
-  Widget _sectionHeader(ThemeData theme, String title, {int? count}) {
+  /// 分区标题（右侧可以带条数与一个动作，比如「内容」那一格的复制按钮）。
+  Widget _sectionHeader(
+    ThemeData theme,
+    String title, {
+    int? count,
+    Widget? trailing,
+  }) {
     return Row(
       children: [
         Text(
@@ -1308,7 +1317,34 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
             ),
           ),
         ],
+        if (trailing != null) ...[const Spacer(), trailing],
       ],
+    );
+  }
+
+  /// 文本类内容的复制按钮（注释正文 / 参数值共用）。
+  ///
+  /// 为什么要有它：提示词、注释这类内容本来就是"拿去别处用"的东西，
+  /// 只给选中复制还得先拖一遍（长文本在检查器里拖选很容易漏首尾）。
+  Widget _copyButton(ThemeData theme, String text, {required String label}) {
+    return IconButton(
+      tooltip: '复制$label',
+      iconSize: 14,
+      visualDensity: VisualDensity.compact,
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints.tightFor(width: 26, height: 26),
+      onPressed: text.trim().isEmpty
+          ? null
+          : () async {
+              await Clipboard.setData(ClipboardData(text: text));
+              if (!mounted) return;
+              _toast('$label已复制');
+            },
+      icon: Icon(
+        Icons.copy_rounded,
+        size: 14,
+        color: theme.colorScheme.outline,
+      ),
     );
   }
 
@@ -1453,9 +1489,7 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
 
   /// 注释类节点的正文（`Note` / `MarkdownNote` 只有一个整段字符串）。
   Widget _noteCard(ThemeData theme, BlueprintNode node) {
-    final text = node.widgets.isEmpty
-        ? ''
-        : blueprintWidgetText(node.widgets.first.value);
+    final text = _noteText(node);
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(12),
@@ -1474,6 +1508,10 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
           : SelectableText(text, style: theme.textTheme.bodySmall),
     );
   }
+
+  /// 注释节点的正文（空节点给空串；复制按钮与正文卡共用这一份）。
+  String _noteText(BlueprintNode node) =>
+      node.widgets.isEmpty ? '' : blueprintWidgetText(node.widgets.first.value);
 
   Widget _paramCard(ThemeData theme, BlueprintNode node) {
     if (node.widgets.isEmpty) {
@@ -1664,9 +1702,8 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
 
   Widget _valueView(ThemeData theme, Object? value, {required bool editing}) {
     final text = blueprintWidgetText(value);
-    final long = value is String && (value.contains('\n') || value.length > 48);
     // 这一行正在展开编辑时，值由下面的输入框承接，这里只显示一行提示，
-    // 避免和输入框重复；没展开时按完整内容显示（长文本最多 6 行）。
+    // 避免和输入框重复；没展开时按完整内容显示。
     final display = editing
         ? text.replaceAll(RegExp(r'\s+'), ' ').trim()
         : text;
@@ -1680,12 +1717,23 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
         ),
       );
     }
-    return SelectableText(
-      display.isEmpty ? '—' : display,
-      // 一段提示词在面板里只露三行等于看不到内容；多行文本给到 6 行，
-      // 再长的仍然靠滚动看（列表本身就能滚）。
-      maxLines: long ? 6 : 3,
-      style: theme.textTheme.bodySmall,
+    final empty = display.trim().isEmpty;
+    // ⚠ 多行文本**不设行数上限**（2026-12-13 用户报：详情里一段提示词只能看到 6 行）。
+    // 检查器本身是 `ListView`，长文由整页滚动承接；截断只会让人看不到自己写了什么。
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: SelectableText(
+            empty ? '—' : display,
+            style: theme.textTheme.bodySmall,
+          ),
+        ),
+        // 文本类参数（提示词 / 反推结果 / 文件名）给一个复制按钮：
+        // 这些内容本来就是拿去别处用的，在检查器里长按拖选很容易漏掉首尾。
+        if (!empty && value is String)
+          _copyButton(theme, text, label: '参数值'),
+      ],
     );
   }
 
@@ -1878,8 +1926,10 @@ class _PanelWidgetFieldState extends State<_PanelWidgetField> {
                 )
               : TextInputType.multiline,
           // 多行就真的给多行：以前不管值里有没有换行都是单行框。
+          // 行数**不设上限**（2026-12-13）：提示词动辄几十行，框到 10 行就只能靠框内滚动
+          // 改一段看一段；框跟着内容长、整页滚动才是看得全的改法。
           minLines: widget.multiline ? 3 : 1,
-          maxLines: widget.multiline ? 10 : 1,
+          maxLines: widget.multiline ? null : 1,
           textInputAction: widget.multiline
               ? TextInputAction.newline
               : TextInputAction.done,

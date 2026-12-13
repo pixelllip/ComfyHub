@@ -410,6 +410,27 @@ String _renderedText(WidgetTester tester) {
   return buffer.toString();
 }
 
+/// 拦下剪贴板写入，返回收集到的文本（与附件那边的用例同一套做法）。
+List<String> _captureClipboard(WidgetTester tester) {
+  final copied = <String>[];
+  tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+    SystemChannels.platform,
+    (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied.add((call.arguments as Map)['text'] as String);
+      }
+      return null;
+    },
+  );
+  addTearDown(
+    () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      null,
+    ),
+  );
+  return copied;
+}
+
 /// 打开一份只有"一个布尔 + 一段多行文本"的蓝图（就地/面板编辑的判据靠它）。
 Future<void> _pumpTypedBlueprint(WidgetTester tester, List<String> seen) async {
   tester.view.physicalSize = const Size(1200, 900);
@@ -879,6 +900,48 @@ void main() {
       expect(seen.last, contains('"type": "Note"'));
     });
 
+    testWidgets('注释节点的正文整段显示，并且有复制按钮', (tester) async {
+      tester.view.physicalSize = const Size(1600, 1100);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final copied = _captureClipboard(tester);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: WorkflowBlueprintPage(
+            title: '测试',
+            raw: _uiRaw,
+            diagnose: (raw, {bool diagnose = true}) async => _blueprintJson(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 点 Note 节点（id 4）的标题条：右侧检查器切到它。
+      final blueprint = WorkflowBlueprint.fromJson(_blueprintJson());
+      final box = BlueprintLayout.of(blueprint).boxOf('4')!;
+      await tester.tapAt(
+        // ⚠ 传 `json`：不传的话 `_screenPointOf` 会按 `_typedJson` 的包围盒算原点。
+        _screenPointOf(
+          tester,
+          box.topLeft + const Offset(16, 12),
+          json: _blueprintJson(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 注释正文**整段**都在（不再被行数上限截掉），并且能一键复制。
+      expect(
+        find.text('Note · 节点 #4'),
+        findsOneWidget,
+        reason: '前提：检查器真的切到了 Note 节点',
+      );
+      expect(find.textContaining('备注'), findsWidgets);
+      await tester.tap(find.byTooltip('复制注释正文'));
+      await tester.pumpAndSettle();
+      expect(copied.single, '备注', reason: '复制的是正文原文，不是卡名');
+    });
+
     testWidgets('打开就把内容缩放对齐到画布中心 —— 不是跑到右上角', (tester) async {
       // 现象："蓝图打开后默认位于右上角，应缩放对齐窗口。"
       // 真因：适配用的是**整个 body** 的尺寸（含右侧 380 面板与上方横幅），
@@ -1148,8 +1211,8 @@ void main() {
       final textField = tester.widget<TextField>(field);
       expect(
         textField.maxLines,
-        greaterThan(1),
-        reason: '带换行的值必须给多行输入框，不能塞进单行',
+        isNull,
+        reason: '带换行的值必须给多行输入框，而且**行数不设上限**（长提示词要整段能改）',
       );
 
       await tester.enterText(field, '甲\n乙\n丙');
@@ -1157,6 +1220,52 @@ void main() {
       await tester.pump(const Duration(milliseconds: 500));
       await tester.pumpAndSettle();
       expect(_widgetValuesOf(seen.last, 0)[1], '甲\n乙\n丙');
+    });
+
+    testWidgets('详情里的多行文本不截断：整段都露出来', (tester) async {
+      // 2026-12-13 用户报："工作流蓝图里多行文本要限制行数（尤其详情）的地方去掉上限"。
+      // 以前面板里给到 6 行，一段提示词只能看到前面几条 —— 检查器看不到自己写了什么。
+      final seen = <String>[];
+      await _pumpTypedBlueprint(tester, seen);
+      await tester.tapAt(_nodeHeaderPoint(tester));
+      await tester.pumpAndSettle();
+
+      final body = tester.widget<SelectableText>(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is SelectableText &&
+              (widget.data ?? '').contains('第一行'),
+        ),
+      );
+      expect(body.maxLines, isNull, reason: '多行文本在检查器里不许有行数上限');
+      expect(
+        body.data,
+        '第一行\n第二行\n第三行\n第四行',
+        reason: '整段都要在，不是只露前面几行',
+      );
+    });
+
+    testWidgets('文本类参数有复制按钮，布尔与选项不凑热闹', (tester) async {
+      // 提示词这种内容是"拿去别处用"的：只给选中复制还得在很长的段落里拖一遍。
+      final copied = _captureClipboard(tester);
+      final seen = <String>[];
+      await _pumpTypedBlueprint(tester, seen);
+      await tester.tapAt(_nodeHeaderPoint(tester));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byTooltip('复制参数值'),
+        findsOneWidget,
+        reason: '这一节点里只有 text 是文本参数（布尔 / 选项不该各长一颗按钮）',
+      );
+      await tester.tap(find.byTooltip('复制参数值'));
+      await tester.pumpAndSettle();
+      expect(copied.single, '第一行\n第二行\n第三行\n第四行');
+      expect(
+        find.text('参数值已复制'),
+        findsOneWidget,
+        reason: '复制完要有一句回执，不能静默',
+      );
     });
 
     testWidgets('画布上点布尔参数 = 当场切换，不弹任何输入框', (tester) async {

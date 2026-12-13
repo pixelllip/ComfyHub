@@ -7075,20 +7075,28 @@ class _AttachmentTile extends StatelessWidget {
                           ),
                         ),
                       ),
+                    // 移除按钮**压在缩略图自己的右上角**（2026-12-13 用户报"过于靠外"）：
+                    // 以前是 `-6 / -6`，整颗悬在格子外面 —— 相邻两格挨着时会盖到别人身上，
+                    // 也容易被输入区上沿裁掉一半。压在图上必须自带深底：白图标在浅色照片上会消失。
                     Positioned(
-                      top: -6,
-                      right: -6,
-                      child: IconButton(
-                        tooltip: '移除附件',
-                        iconSize: 15,
-                        visualDensity: VisualDensity.compact,
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints.tightFor(
-                          width: 24,
-                          height: 24,
+                      top: 3,
+                      right: 3,
+                      child: Material(
+                        color: Colors.black54,
+                        shape: const CircleBorder(),
+                        clipBehavior: Clip.antiAlias,
+                        child: IconButton(
+                          tooltip: '移除附件',
+                          iconSize: 14,
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints.tightFor(
+                            width: 24,
+                            height: 24,
+                          ),
+                          onPressed: onRemove,
+                          icon: const Icon(Icons.cancel, color: Colors.white),
                         ),
-                        onPressed: onRemove,
-                        icon: const Icon(Icons.cancel),
                       ),
                     ),
                   ],
