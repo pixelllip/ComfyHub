@@ -43,6 +43,44 @@ fn blocks_are_not_empty_and_trimmed() {
     assert!(TITLE_INSTRUCTION.contains("[标题]"));
 }
 
+/// 第 18 条：画风卡挂着示例时，开工顺序是**固定的四步**（2026-12-13）。
+///
+/// 现场：五六个回合都从空白拼提示词，直到用户骂了才第一次
+/// `search_style_cards → view_card_examples → search_prompts(2387)` 拿示例底稿做同构填空。
+/// 这条顺序以前只在 skill 正文与长期记忆里，系统提示一个字都没有 —— 所以这里钉住它：
+/// 少任何一步，模型就会退回"先凭空写一版再对照卡"。
+#[test]
+fn 第18条钉住画风卡的开工顺序() {
+    let persona = persona_block();
+    assert!(
+        persona.contains("开工顺序是固定的"),
+        "少了「开工顺序」这句，模型会把顺序当成建议：\n{persona}"
+    );
+    for step in [
+        "`search_style_cards`",
+        "`view_card_examples`",
+        "`search_prompts(id=N)`",
+        "同构填空",
+    ] {
+        assert!(persona.contains(step), "开工顺序里缺了 {step}");
+    }
+    // 顺序本身就是判据：四步的先后不能靠"看心情"。
+    let card = persona.find("找到卡 → `view_card_examples`");
+    let full = persona.find("`search_prompts(id=N)` 取那一版");
+    assert!(
+        card.is_some() && full.is_some() && card < full,
+        "画风卡 → 示例 → 全文 → 同构填空，顺序不许倒"
+    );
+    assert!(
+        persona.contains("不许先凭空写一版再"),
+        "要把反例写出来，否则模型会「先写再对照」"
+    );
+    assert!(
+        persona.contains("卡上没挂示例时才可以照卡自己写"),
+        "没有示例的那条路也要给出，不然模型会卡在这里"
+    );
+}
+
 /// 第 5 条：任务命中技能时，**先加载正文再动笔**；目录摘要不能当规则用。
 ///
 /// 2026-11-11 用户报的现象："给 AI 发布任务之后，它的第一件事是臆测，而不是先加载

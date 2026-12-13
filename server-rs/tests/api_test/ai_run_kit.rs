@@ -77,7 +77,11 @@ async fn run_kit_ships_every_rule_the_phone_needs() {
     // v94（2026-12-11）：开工引导改看"有没有任务与计划"，自动字段不再顶掉它；未决问题提前。
     // v95（2026-12-13）：第 9.1 条改成"该问就问"；「会话状态」段把开工 / 每步更新写成
     //   必须执行的动作；`ask_user_question` 的工具描述同步改。
-    assert_eq!(body["promptVersion"], "v95");
+    // v96（2026-12-13）：第 11 条补"说了已记住就必须真的调用过 remember"（现场：工具调用
+    //   0 次、回复写"记了四条"，记忆文件一条没变）；`remember` 超长改成后端自动拆条。
+    // v97（2026-12-13）：第 18 条把"画风卡 → 示例 → 生成提示词全文 → 同构填空"写成开工顺序
+    //   （现场：五六个回合都从空白拼提示词，示例底稿一直在库里）。
+    assert_eq!(body["promptVersion"], "v97");
     assert_eq!(body["nsfwEnabled"], false, "夹具里没开 NSFW");
     assert_eq!(body["inlineBudget"]["perImageBytes"], 8388608, "单图 8MB");
     assert_eq!(body["inlineBudget"]["totalBytes"], 20971520, "合计 20MB");

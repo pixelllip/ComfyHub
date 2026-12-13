@@ -399,3 +399,23 @@ Skills 是文件、角色卡/画风卡/提示词库是 SQLite 表、工具结果
   - 用例：`executor/tests.rs` 1 条（催促的四个分支 + 一跑上限）、`api_test` 1 条
     （新会话第一次工具结果后面真的带催促，且不进用户正文）、`system_prompt/tests.rs`
     开工引导与「开工顺序」断言、`run_kit` 与 `/api/ai/run-kit` 版本断言。
+- **2026-12-13 同日的两处补漏（v97）**：v95 只解决了"开工不建计划"，"建完不管"和"不按顺序开工"
+  都还在。
+  - **计划跨 Run 没动（P1 后半段）**：现场那份计划写完停在 4/5，之后三个 Run 一次没改，
+    最后几轮回复还在念"4/5 完成 / 5.[待办]"，而任务早已从"审读"漂到"改画风卡"。提示词里
+    "做完一步立刻改状态"写了也没人执行 —— 所以判据改成磁盘事实：Run 开头数一遍
+    "状态文件写完之后启动过几个 Run"（`ai_runs.started_at` 与状态 `updated_at` 比到秒，
+    **不含本跑**），过 `STALE_PLAN_RUNS = 1` 且计划里还有没做完的步骤，就在成功工具结果后面
+    附一行 `stale_plan_nudge`（点名当前任务文本与剩余步数，一跑最多 2 次；这一跑写过状态就不算陈旧）。
+    收尾补计划那一句也写明"这份计划已经 N 跑没再更新过、任务文本还停在「…」"—— 界面上的
+    「4/5 完成」不再看着像最新进度。
+  - **画风卡开工顺序（P3）**：现场五六个回合都从空白拼提示词，直到用户骂了才第一次
+    `search_style_cards → view_card_examples → search_prompts(2387)` 拿示例底稿做同构填空。
+    这条顺序以前只落在长期记忆里（而且还因为超长没写进去），系统提示与 skill 都没有。
+    现在第 18 条写死四步并给出反例，`skills/builtin/prompt-engine/SKILL.md` 开头新增
+    `OPENING SEQUENCE (开工顺序)`（skill `version: 2`）；两边都要有 —— skill 要 `load_skill`
+    之后才读得到。
+  - `PROMPT_VERSION` v96 → v97（系统提示与 run-kit 签名跟着动）。
+  - 用例：`executor/tests.rs` 3 条（陈旧回执的分支与上限、收尾那句把陈旧说出来、按库里的
+    `started_at` 数陈旧度且扣掉本跑）、`nsfw_prompt/tests.rs` 1 条（四步顺序与反例都在）、
+    `run_kit` 版本断言。lib 1070 passed / 0 failed。
