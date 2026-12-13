@@ -522,3 +522,32 @@ fn retry_replays_the_reference_image_the_model_had_seen() {
     );
     crate::infra::testpaths::cleanup(&root);
 }
+
+/// 2026-12-13：这个会话还没有任务与计划时，成功工具结果后面要**催一次开工** ——
+/// 旧的计划进度回执在没有计划时是空串，新会话一次提醒都收不到（用户报"更新不积极"）。
+#[test]
+fn 没有任务与计划时工具结果后面会催开工() {
+    let nudge = kickoff_nudge(true, 0, "list_dir").expect("第一次工具调用就该催");
+    assert!(nudge.contains("还没有任务与计划"), "{nudge}");
+    assert!(nudge.contains("`session_state`"), "要点名工具：{nudge}");
+    assert!(nudge.contains("3~7 步计划"), "要给具体做法：{nudge}");
+    assert!(
+        nudge.contains("`ask_user_question`"),
+        "方向没定时也要把实时提问卡带上：{nudge}"
+    );
+    // 全文只有一行（回执挂在工具结果尾部，别撑成一段）。
+    assert_eq!(nudge.trim().lines().count(), 1);
+
+    // 已经有任务与计划（needs_kickoff = false）：一个字都不加，别打扰。
+    assert_eq!(kickoff_nudge(false, 0, "list_dir"), None);
+    // 状态工具自己不要催（它的结果就是整份状态）。
+    assert_eq!(kickoff_nudge(true, 0, "session_state"), None);
+    // 收尾提问一返回这一轮就结束，催了也传不回模型。
+    assert_eq!(kickoff_nudge(true, 0, "ask_follow_up"), None);
+    // 一跑最多催 3 次：再多只是把每一条工具结果刷满。
+    assert!(kickoff_nudge(true, MAX_KICKOFF_NUDGES - 1, "list_dir").is_some());
+    assert_eq!(kickoff_nudge(true, MAX_KICKOFF_NUDGES, "list_dir"), None);
+
+    // 实时提问卡本身（`ask_user_question`）要催：用户刚答完取舍，正是该把结论写进状态的时候。
+    assert!(kickoff_nudge(true, 0, "ask_user_question").is_some());
+}

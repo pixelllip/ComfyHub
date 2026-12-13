@@ -276,16 +276,16 @@ fn 会话状态按数据注入_空状态给开工引导_没有这个工具就整
         "状态段在人格 / NSFW 段之前"
     );
 
-    // 空状态：段**在**，写的是"先建任务与计划"，而不是一个空壳数据块。
+    // 空状态：段**在**，写的是"开工第一件事是先建任务与计划"，而不是一个空壳数据块。
     let empty = render_state("   ", true);
     assert!(empty.contains("## 会话状态"));
     assert!(
-        empty.contains("开工前先用"),
+        empty.contains("开工第一件事"),
         "空状态要有开工引导：\n{empty}"
     );
-    assert!(empty.contains("每完成一步就把那一步的 `status` 改成 done"));
+    assert!(empty.contains("做完一步就立刻把那一步改成 done"));
     assert!(
-        !empty.contains("任务或计划变了就用 `session_state` 更新它"),
+        !empty.contains("`session_state` 更新它"),
         "还没有数据时不该说「更新它」，那会让模型以为已经有状态了"
     );
 
@@ -296,14 +296,21 @@ fn 会话状态按数据注入_空状态给开工引导_没有这个工具就整
         true,
     );
     assert!(
-        auto_only.contains("开工前先用"),
+        auto_only.contains("开工第一件事"),
         "自动字段不许顶掉开工引导：\n{auto_only}"
     );
     assert!(
         auto_only.contains("anima-prompt（3f5c04eb）"),
         "自动字段本身仍要注入"
     );
-    assert!(auto_only.contains("任务或计划变了就用 `session_state` 更新它"));
+    assert!(auto_only.contains("`session_state` 更新它"));
+
+    // 2026-12-13：有这件工具时，「开工顺序」里要写明"两步以上的任务先建计划"；
+    // 没有这件工具（手机）时那一条不许出现 —— 否则等于让它调一个不存在的工具。
+    assert!(
+        with.contains("先用 `session_state` 写下任务与 3~7 步计划"),
+        "开工顺序里要有建计划这一条：\n{with}"
+    );
 
     // 桌面之外（手机）没有这件工具：整段不出现，空状态也不出现。
     let mobile: Vec<ToolView<'_>> = MOBILE_TOOLS.iter().map(ToolView::from).collect();
@@ -323,7 +330,8 @@ fn 会话状态按数据注入_空状态给开工引导_没有这个工具就整
         false,
     );
     assert!(!without.contains("## 会话状态"));
-    assert!(!without.contains("开工前先用"));
+    assert!(!without.contains("开工第一件事"));
+    assert!(!without.contains("写下任务与 3~7 步计划"));
 }
 
 fn session_state_tool() -> ToolView<'static> {
@@ -334,6 +342,29 @@ fn session_state_tool() -> ToolView<'static> {
         access: "allow",
         mutating: true,
     }
+}
+
+/// 2026-12-13：提问口径从**阈值制**（"不问是常态，三项都过才许问"）改成"**该问就问**"。
+///
+/// 现场：实时提问卡只在"按设定图生成角色卡"那条流程（第 25 条硬性要求逐部位确认）里被调用，
+/// 别的任务一律自己猜着做。回归判据：阈值制那两句一旦回到提示词里，就说明口径被改回去了。
+#[test]
+fn 提问口径是该问就问而不是阈值制() {
+    let text = render_with(&policy("{}"), false, "");
+    assert!(
+        text.contains("**该问就问**"),
+        "提示词里要有「该问就问」这条口径"
+    );
+    assert!(
+        text.contains("先开一张提问卡一次问全"),
+        "要给出具体做法（动手前一次问全），否则只是换了个说法"
+    );
+    assert!(
+        text.contains("不问的只有两种"),
+        "要写清什么时候才不问，否则模型会重新退回「一律不问」"
+    );
+    assert!(!text.contains("不问是常态"), "阈值制那句必须删掉");
+    assert!(!text.contains("三项都过才许问"), "阈值制那句必须删掉");
 }
 
 fn recall_memory_tool() -> ToolView<'static> {

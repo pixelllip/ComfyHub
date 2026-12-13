@@ -75,7 +75,9 @@ async fn run_kit_ships_every_rule_the_phone_needs() {
     // v92（2026-12-08）：手机工具清单新增 recall_memory。
     // v93（2026-12-08）：会话状态为空时也注入开工引导（先写任务与计划）。
     // v94（2026-12-11）：开工引导改看"有没有任务与计划"，自动字段不再顶掉它；未决问题提前。
-    assert_eq!(body["promptVersion"], "v94");
+    // v95（2026-12-13）：第 9.1 条改成"该问就问"；「会话状态」段把开工 / 每步更新写成
+    //   必须执行的动作；`ask_user_question` 的工具描述同步改。
+    assert_eq!(body["promptVersion"], "v95");
     assert_eq!(body["nsfwEnabled"], false, "夹具里没开 NSFW");
     assert_eq!(body["inlineBudget"]["perImageBytes"], 8388608, "单图 8MB");
     assert_eq!(body["inlineBudget"]["totalBytes"], 20971520, "合计 20MB");

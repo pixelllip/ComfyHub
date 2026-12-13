@@ -2688,6 +2688,53 @@ async fn progress_line_reaches_the_next_upstream_round_after_a_tool() {
         second.contains("计划进度 1/2") && second.contains("PROGRESS_E2E_STEP"),
         "工具结果后面必须附计划进度，模型本轮才看得到回报：{second}"
     );
+    // 已经有任务与计划：不许再催"开工"（那条只给还没建过计划的会话）。
+    assert!(
+        !second.contains("还没有任务与计划"),
+        "已经建过计划的会话不该被催开工：{second}"
+    );
+    gateway.abort();
+}
+
+/// 2026-12-13：新会话（还没有任务与计划）里，第一次成功工具调用之后要**催一次开工**。
+///
+/// 现场：系统提示里的开工引导整 Run 只渲染一次，模型一开始调工具就只盯工具结果；
+/// 旧的进度回执在"没有计划"这条路上是空串，于是新会话一次提醒都收不到 ——
+/// 用户报的"AI 更新会话状态不积极"。
+#[tokio::test]
+async fn an_empty_session_is_nudged_to_write_a_plan_after_the_first_tool() {
+    let state = state();
+    seed_provider_and_model(&state);
+    std::fs::create_dir_all(state.project_root().join("comfyui").join("probe")).unwrap();
+    comfyhub_server_rs::tools::tool_cache::invalidate_all();
+    let (base_url, gateway, seen) =
+        tool_call_then_reply_gateway("list_dir", serde_json::json!({}).to_string()).await;
+    point_at_gateway(&state, &base_url);
+
+    let (_run_id, assistant_id, run) = start_run_and_wait(&state, "先看看目录").await;
+    assert_eq!(run["status"], "completed", "{run}");
+
+    let body = seen.lock().unwrap().clone();
+    assert!(body.len() >= 2, "至少两轮：工具往返之后要再发一次");
+    let second = &body[1];
+    assert!(
+        second.contains("还没有任务与计划"),
+        "新会话的第一次工具结果后面要催开工：{second}"
+    );
+    assert!(
+        second.contains("3~7 步计划") && second.contains("`session_state`"),
+        "催促要给具体做法、点名工具：{second}"
+    );
+    assert!(
+        second.contains("`ask_user_question`"),
+        "方向没定时也要把实时提问卡带上：{second}"
+    );
+    // 这条回执只发给模型，不该出现在用户看到的那条回复里。
+    let text = assistant_text(&state, &assistant_id);
+    assert!(
+        !text.contains("还没有任务与计划"),
+        "催促是给模型的回执，不该混进正文：{text}"
+    );
     gateway.abort();
 }
 

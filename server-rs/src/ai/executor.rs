@@ -389,9 +389,12 @@ async fn run_once(
         &crate::ai::session_state::dir(&storage.join("ai")),
         &conversation_id,
     );
-    if let Some(warning) = state_warning {
+    if let Some(warning) = &state_warning {
         eprintln!("[ai] {warning}");
     }
+    // 状态文件在、但读不了：工具那边的写也会被 `STATE_READ_FAILED` 挡下，
+    // 这时催"开工"只会让模型反复撞同一面墙 —— 不催，等它拿到工具的错误说明。
+    let state_unreadable = state_warning.is_some();
     let state_block = crate::ai::session_state::prompt(&state_snapshot);
 
     // 工具清单：**只下发这一批真的实现了的**（`declaredTo = 清单 ∩ 本地实现`），
@@ -698,6 +701,15 @@ async fn run_once(
     // 所以收尾时如果本轮从没给模型看过计划，就在回复末尾**如实说一句**（也给用户看）。
     let mut plan_seen_this_run = false;
     let mut reported_plan_this_run = String::new();
+
+    // 这个会话还没有任务与计划时，成功工具结果后面那行**催开工**的回执（2026-12-13）。
+    //
+    // 系统提示里的开工引导整 Run 只渲染一次；模型一旦开始调工具，注意力就全在工具结果上。
+    // 旧的进度回执只挂在"已有计划"这条路上（`progress_line` 没有计划就返回空串），
+    // 于是新会话一次提醒都收不到 —— 用户报的"AI 更新会话状态不积极"就是这一段。
+    // 写过一次状态之后以**磁盘**为准重算，不拿 Run 开头那份快照当事实。
+    let mut state_needs_kickoff = state_snapshot.needs_kickoff() && !state_unreadable;
+    let mut kickoff_nudges = 0usize;
 
     loop {
         // **安全点**：上一轮的正文已经说完、它要求的工具调用也跑完了，这里才是
@@ -1181,6 +1193,28 @@ async fn run_once(
                     reported_plan_this_run = line;
                 }
             }
+            // 状态工具跑过之后重算"还没开工"：模型可能刚写完任务与计划，
+            // 也可能只是读了一眼 —— 两种情况都要按磁盘上的事实决定还要不要催。
+            if outcome.ok && call.name == "session_state" {
+                let (snapshot, warning) = crate::ai::session_state::read(
+                    &crate::ai::session_state::dir(&storage.join("ai")),
+                    &conversation_id,
+                );
+                if let Some(warning) = &warning {
+                    eprintln!("[ai] {warning}");
+                }
+                // 读不了时不改判：那时磁盘上的状态未知，不能当成"已经写好了"。
+                if warning.is_none() {
+                    state_needs_kickoff = snapshot.needs_kickoff();
+                }
+            }
+            if outcome.ok {
+                if let Some(nudge) = kickoff_nudge(state_needs_kickoff, kickoff_nudges, &call.name)
+                {
+                    tool_content.push_str(nudge);
+                    kickoff_nudges += 1;
+                }
+            }
             trailing.push(ChatTurn {
                 role: "tool".into(),
                 content: tool_content,
@@ -1356,6 +1390,30 @@ fn plan_tail_note(
     }
     note.push_str("。）");
     Some(note)
+}
+
+/// 一跑最多催几次开工：够模型看见，又不至于把每一条工具结果都刷满。
+const MAX_KICKOFF_NUDGES: usize = 3;
+
+/// 还没有任务与计划时，成功工具结果后面那行**催开工**的回执（纯函数，单测直接钉它）。
+///
+/// 为什么挂在工具结果上：系统提示整个 Run 只渲染一次，新会话里模型一旦开始调工具，
+/// 注意力就全在工具结果上。它与 R2 的「计划进度」是同一个挂点，但那条在**没有计划**时
+/// 返回空串 —— 新会话正好落在它管不到的那一段（2026-12-13 用户报"更新会话状态不积极"）。
+fn kickoff_nudge(needs_kickoff: bool, already: usize, call_name: &str) -> Option<&'static str> {
+    if !needs_kickoff || already >= MAX_KICKOFF_NUDGES {
+        return None;
+    }
+    // `session_state` 自己就是状态工具；`ask_follow_up` 一返回这一轮就结束了，
+    // 之后再怎么催也传不回模型。这两条不催。
+    if matches!(call_name, "session_state" | "ask_follow_up") {
+        return None;
+    }
+    Some(
+        "\n\n（会话状态里还没有任务与计划：先用 `session_state` 写下当前任务与 3~7 步计划，\
+         再接着做，之后每完成一步就把那一步的 status 改成 done。如果方向还没定，\
+         先用 `ask_user_question` 一次问全再动手。）",
+    )
 }
 
 /// "接着写"最多来几轮（Kotlin `HarnessRunner.MAX_CONTINUATIONS`）。

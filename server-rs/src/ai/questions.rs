@@ -28,7 +28,7 @@ use crate::web::routes::{ApiError, AppState};
 
 /// 一张提问卡最多几个问题（Kotlin `ToolContext.MAX_QUESTIONS_PER_CARD`，上限为 5）。
 pub const MAX_QUESTIONS_PER_CARD: usize = 5;
-/// 一窗（一次回复）最多开几张提问卡（阈值制：**不问是常态**）。
+/// 一窗（一次回复）最多开几张提问卡（2026-12-13：该问就问，但一轮只开一张，避免连环弹卡）。
 pub const MAX_ASK_CARDS_PER_WINDOW: i64 = 1;
 /// 一次 Run 中因"完成作答"重置工具预算的最大次数。
 pub const MAX_BUDGET_RESETS: i64 = 4;
