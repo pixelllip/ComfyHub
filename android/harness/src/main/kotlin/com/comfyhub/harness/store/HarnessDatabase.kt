@@ -95,6 +95,13 @@ class HarnessDatabase private constructor(val session: SqlSession) : AutoCloseab
                 // 少了这一列会让整批镜像行被拒绝（不报错，只是永远同步不下来）。
                 "nsfw" to "INTEGER NOT NULL DEFAULT 0",
             ),
+            // 前缀指纹（2026-12-14，桌面 schema v17）：`ai_runs` 三列。
+            // 手机不解释它们，但**镜像行是整行覆盖的** —— 少一列就整批落不进来。
+            "ai_runs" to listOf(
+                "prompt_hash" to "TEXT NULL",
+                "history_hash" to "TEXT NULL",
+                "prompt_parts" to "TEXT NULL",
+            ),
         )
 
         private fun userVersion(session: SqlSession): Int =

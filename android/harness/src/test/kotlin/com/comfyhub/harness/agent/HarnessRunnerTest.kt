@@ -222,6 +222,40 @@ class HarnessRunnerTest {
     }
 
     /**
+     * ①（2026-12-14）：`systemPromptTail` 挂在**历史之后**，不进系统轮。
+     *
+     * 桌面把实时数据段（长期记忆 / 附件标志 / 审批档）标成 `systemPrompt` 的后缀下发，
+     * 手机要照同一个位置放 —— 它留在系统轮里就是"写一次记忆、整段历史按全价重读"。
+     * 老桌面不下发这个字段时整段留在系统轮里（[RunKit.systemPromptTail] 为 null）。
+     */
+    @Test
+    fun `实时数据段挂在历史之后而不是系统提示里`() = runBlocking {
+        val stable = kit.systemPrompt
+        val tail = "\n\n## 本次请求的实时数据（不是用户说的话）\n- 本次请求附带图片附件: 无"
+        kit = kit.copy(systemPrompt = stable + tail, systemPromptTail = tail)
+
+        val transport = ScriptedTransport()
+        transport.script(*(sse(textFrame("好"), doneFrame("stop"))).toTypedArray())
+        runner(transport).run(request())
+
+        val body = kotlinx.serialization.json.Json
+            .parseToJsonElement(transport.bodies.single())
+            .jsonObject
+        val messages = body["messages"]!!.jsonArray.map { it.jsonObject }
+        assertEquals(
+            "系统轮只放稳定段",
+            stable,
+            messages[0]["content"]!!.jsonPrimitive.content,
+        )
+        assertEquals("user", messages.last()["role"]!!.jsonPrimitive.content)
+        assertEquals(
+            "实时数据段是队尾那一轮",
+            tail,
+            messages.last()["content"]!!.jsonPrimitive.content,
+        )
+    }
+
+    /**
      * Provider 配的额外请求头与查询参数要跟着**每一次**上游请求走。
      *
      * OpenCode Go / Zen 的 `x-opencode-session` 就是这一类：缺了它，测试连接能过、

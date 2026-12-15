@@ -31,6 +31,17 @@ data class RunKit(
     val schemaVersion: Int,
     /** 渲染好的系统提示正文（整段，不是片段）。 */
     val systemPrompt: String,
+    /**
+     * 实时数据段（①，2026-12-14）：它是 [systemPrompt] 的**后缀**，要挂在**历史之后**。
+     *
+     * 为什么拆：系统提示是前缀，后面紧跟整段历史 —— 长期记忆 / 会话状态 / 附件标志
+     * 只要还在系统轮里，写一次状态就是一次从头全量 miss（桌面实测 89% → 68%）。
+     * 桌面把它放在**队尾的用户轮**里，手机照同一个位置放，两端规则才真的一致。
+     *
+     * 为 `null`（老桌面没下发这个字段）时**整段留在系统轮里** —— 行为与改造前一致，
+     * 一条记忆都不丢。宁可少省一点缓存，也不能让手机上少一段规则。
+     */
+    val systemPromptTail: String? = null,
     /** 规则正文版本（`SystemPrompt.VERSION`）。 */
     val promptVersion: String,
     val nsfwEnabled: Boolean,
@@ -168,6 +179,8 @@ object RunKitCodec {
             kitVersion = kitVersion,
             schemaVersion = (root["schemaVersion"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0,
             systemPrompt = systemPrompt,
+            // 可空：老桌面不下发它（整段仍是完整的系统提示，见字段注释）。
+            systemPromptTail = root.str("systemPromptTail")?.takeIf { it.isNotBlank() },
             promptVersion = promptVersion,
             nsfwEnabled = root.bool("nsfwEnabled") ?: false,
             tools = tools,
@@ -189,6 +202,7 @@ object RunKitCodec {
         put("kitVersion", kit.kitVersion)
         put("schemaVersion", kit.schemaVersion)
         put("systemPrompt", kit.systemPrompt)
+        kit.systemPromptTail?.let { put("systemPromptTail", it) }
         put("promptVersion", kit.promptVersion)
         put("nsfwEnabled", kit.nsfwEnabled)
         put("tools", buildJsonArray {

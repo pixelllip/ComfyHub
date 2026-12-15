@@ -28,6 +28,7 @@ GET /api/ai/run-kit/status  → { current: "2026-09-23.1", revoked: ["2026-09-22
 | `kitVersion` | string | 见 §3 | 每次 Run 记进运行快照（对应今天 `promptVersion` 的可追溯性） |
 | `schemaVersion` | int | `PRAGMA user_version` | 与 `/api/sync/manifest` 同一个数（同步契约 §1） |
 | `systemPrompt` | string | `SystemPrompt.render(...)`（`HarnessRunner.kt:1313`） | **整段渲染好的正文**，不是片段 |
+| `systemPromptTail` | string? | 同上（`Rendered.volatile`） | **`systemPrompt` 的后缀**：实时数据段（长期记忆 / 附件标志 / 审批档）。手机按它把这一段挪到**历史之后**；缺这个键的老客户端整段放系统轮，行为与改造前一致 |
 | `promptVersion` | string | `SystemPrompt.VERSION` | 改系统提示**必须 bump 它**（R12） |
 | `nsfwEnabled` | bool | `app_settings` 的 `ai.nsfw` | 决定 `systemPrompt` 里有没有注入 `NsfwPrompt` 那段 |
 | `tools[]` | array | `ToolRegistry`（R12） | 每项 `{ name, description, inputSchema, scope, access }`。**已按端过滤**（ToolScope 契约）；`access` = `ALLOW` / `ASK` / `DENY`，手机据此决定执行前要不要等人批 |
@@ -44,6 +45,9 @@ GET /api/ai/run-kit/status  → { current: "2026-09-23.1", revoked: ["2026-09-22
 - 拿到的 `tools[]` 里的 `scope` 必须是 `MOBILE` 或 `BOTH`
   （桌面专属的那些**不该出现在手机清单里** —— 这正是 ToolScope 契约 §3 的作用）。
 - `kitVersion` / `promptVersion` 都要**随 Run 记录**，否则事后无法回答"这次回答是哪版规则"。
+- `systemPromptTail` 只许**追加**：`systemPrompt` 仍是完整正文（含实时段在内），
+  客户端只做"去掉这个后缀 + 把它挂到历史之后"这一件事。判据见
+  [`ai-tools-wiring.md`](ai-tools-wiring.md) §8 的 v98 两条。
 
 ---
 

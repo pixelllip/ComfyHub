@@ -399,6 +399,14 @@ data class SkillSummary(
     val file: File,
     /** frontmatter 非法时**照样列出来但不可加载**（与桌面同纪律：不静默忽略）。 */
     val validationError: String? = null,
+    /**
+     * `required-references`：必须**随正文一起**给到模型的细则（相对路径）。
+     *
+     * 与桌面 `skills.rs` 的 `ParsedSkill.required_references` 同一口径。
+     * 手机没有 `read_skill_file` 这件工具，所以不预加载就等于**永远读不到** ——
+     * 手机上的这几份比桌面更依赖这个字段。
+     */
+    val requiredReferences: List<String> = emptyList(),
 )
 
 /**
@@ -473,6 +481,7 @@ class SkillCatalog(private val dir: File) {
             val header = text.substring(3, end).trim()
             var name: String? = null
             var description: String? = null
+            var requiredRefs: List<String> = emptyList()
             val lines = header.lines()
             var i = 0
             while (i < lines.size) {
@@ -494,6 +503,7 @@ class SkillCatalog(private val dir: File) {
                         i = j
                         continue
                     }
+                    key == "required-references" -> requiredRefs = splitRequiredRefs(rawValue)
                     key == "name" -> name = rawValue.trim('"', '\'')
                     key == "description" -> description = rawValue.trim('"', '\'')
                 }
@@ -506,7 +516,7 @@ class SkillCatalog(private val dir: File) {
                 description == null -> "frontmatter 缺少 description"
                 else -> null
             }
-            return SkillSummary(finalName, finalDesc, file, error)
+            return SkillSummary(finalName, finalDesc, file, error, requiredRefs)
         }
     }
 }
@@ -578,7 +588,13 @@ class LoadSkillTool : MobileTool {
             val body = summary.file.readText(Charsets.UTF_8)
             // 附件清单拼在正文后（与桌面 `attachment_catalog` 同一口径，2026-12-05）：
             // 正文里写着"配方在 references/"，而模型只收到正文，看不到目录 → 附件等于不存在。
-            return ToolOutcome.success(ToolResults.whole(body + attachmentCatalog(summary.file)))
+            //
+            // 必读细则先预加载（2026-12-13）：手机没有 `read_skill_file`，不拼进正文就等于
+            // 这几份细则在手机上永远读不到，而正文里写着"每次动笔前都要读"。
+            val (requiredBlock, preloaded) = requiredReferencesBlock(summary)
+            return ToolOutcome.success(
+                ToolResults.whole(body + requiredBlock + attachmentCatalog(summary.file, preloaded)),
+            )
         }
         val remote = runCatching { ctx.remoteSkills?.body(wanted) }.getOrNull()
         return when (remote) {
@@ -604,6 +620,62 @@ class LoadSkillTool : MobileTool {
 //  ask_user_question（提问闸门）
 // ---------------------------------------------------------------------------
 
+/** 预加载的必读细则**总字数**上限（与桌面 `MAX_PRELOAD_CHARS` 同值，按字符）。 */
+private const val MAX_PRELOAD_CHARS = 48_000
+
+/**
+ * `required-references: a.md, references/b.md` → 相对路径列表。
+ *
+ * 与桌面 `parse_required_references` 同一口径：只认**单行逗号分隔**；绝对路径、
+ * 含 `..` 的、带盘符的一律丢掉（写错不该让整份 skill 不可加载）。
+ */
+internal fun splitRequiredRefs(raw: String): List<String> =
+    raw.split(',')
+        .map { it.trim().replace('\\', '/') }
+        .filter { it.isNotEmpty() }
+        .map { if (it.startsWith("./")) it.removePrefix("./") else it }
+        .filter { !it.startsWith("/") && !it.contains("..") && !it.contains(':') }
+
+/**
+ * 必读细则：整份拼进正文（与桌面 `required_references_block` 同一口径）。
+ *
+ * 返回 (块, 装进来的路径)。读不到 / 超预算的会在块尾点名 —— 不许悄悄少给一份。
+ * ⚠ 只对目录版（`<name>/SKILL.md`）生效：平铺 `.md` 的父目录是整个投放口，
+ * 对着它读 `required-references` 会读到别人的文件。
+ */
+internal fun requiredReferencesBlock(summary: SkillSummary): Pair<String, List<String>> {
+    if (summary.requiredReferences.isEmpty()) return "" to emptyList()
+    if (!summary.file.name.equals("SKILL.md", ignoreCase = true)) return "" to emptyList()
+    val root = summary.file.parentFile ?: return "" to emptyList()
+    val loaded = mutableListOf<String>()
+    val missing = mutableListOf<String>()
+    val sb = StringBuilder()
+    sb.append("\n---\n\n")
+    sb.append("以下细则在这个 skill 里声明为**必读**，已经整份随正文一起给到你，")
+    sb.append("不需要再调 `read_skill_file`：\n\n")
+    var used = 0
+    for (rel in summary.requiredReferences) {
+        val text = runCatching {
+            File(root, rel).takeIf { it.isFile }?.readText(Charsets.UTF_8)
+        }.getOrNull()
+        if (text == null) {
+            missing += rel
+            continue
+        }
+        if (used + text.length > MAX_PRELOAD_CHARS) {
+            missing += rel
+            continue
+        }
+        used += text.length
+        sb.append("### `").append(rel).append("`\n\n").append(text.trim()).append("\n\n")
+        loaded += rel
+    }
+    if (missing.isNotEmpty()) {
+        sb.append("（这几份必读没能随正文加载：").append(missing.joinToString("、")).append("）\n\n")
+    }
+    return sb.toString() to loaded
+}
+
 /**
  * 附件清单：拼在 `load_skill` 正文后面，告诉模型"这个 skill 还有哪些附带文件、各管什么"。
  *
@@ -612,12 +684,14 @@ class LoadSkillTool : MobileTool {
  *
  * **只列不载**：清单不算正文，真读仍要调 `read_skill_file` ——
  * 预加载会把几十万字一次灌进上下文，正是这条清单要避免的事。
+ * 例外是 frontmatter 里 `required-references` 声明的那几份：它们已经由
+ * [requiredReferencesBlock] 整份拼进正文，这里只标一句"已随正文加载"。
  *
  * ⚠ **只对目录版（`<name>/SKILL.md`）生效**。平铺的 `<name>.md` 没有 bundle，
  * 它的父目录是整个投放口 —— 对着它扫会把**所有别的 skill** 当成附件列出来
  * （2026-12-05 实测：平铺 skill 的清单里混进了别人的长正文）。
  */
-internal fun attachmentCatalog(skillFile: File): String {
+internal fun attachmentCatalog(skillFile: File, preloaded: List<String> = emptyList()): String {
     // 目录版：文件名必须是 SKILL.md；平铺版没有 bundle，直接返回空。
     if (!skillFile.name.equals("SKILL.md", ignoreCase = true)) return ""
     val root = skillFile.parentFile ?: return ""
@@ -631,12 +705,14 @@ internal fun attachmentCatalog(skillFile: File): String {
     if (files.isEmpty()) return ""
     return buildString {
         append("\n---\n\n")
-        append("这个 skill 还带有附带文件。正文里提到 `references/` 之类的位置时，")
-        append("用 `read_skill_file`（参数 `name` + `path`）去读；这里只是目录，**没有把内容装进来**。\n\n")
+        append("这个 skill 还带有附带文件。标了「必读·已随正文加载」的已经在上面给出全文，不用再读；")
+        append("其余按正文里的时机用 `read_skill_file`（参数 `name` + `path`）去读 —— ")
+        append("这里只是目录，**没有把内容装进来**。\n\n")
         for ((path, size) in files) {
             append("- `").append(path).append("` — ").append(size).append(" 字节")
             val gist = fileGist(root.resolve(path))
             if (gist.isNotEmpty()) append(" — ").append(gist)
+            if (preloaded.any { it == path }) append(" —— 必读·已随正文加载")
             append('\n')
         }
         append("\n按正文里的时机读，不要一次全读完；读之前先确认这份文件的用途与当前任务对得上。\n")

@@ -33,7 +33,7 @@ object MobileSchema {
 
     /**
      * 手机侧本地库的结构版本 —— ⚠ **它必须与桌面的 `SCHEMA_VERSION` 同值**
-     * （`server-rs/src/infra/db.rs`，2026-11-15 起是 **16**）。
+     * （`server-rs/src/infra/db.rs`，2026-12-14 起是 **17**）。
      *
      * ## 这个数代表什么（2026-09-27 拍板；理由写在这里，免得两边各说各话）
      *
@@ -56,7 +56,7 @@ object MobileSchema {
      * （`SyncPullClient.MODE_BOOTSTRAP`）。本地库自己的 `PRAGMA user_version` 是同一个数的
      * 记号（`HarnessDatabase.from` 幂等建完表之后写上它）。
      */
-    const val VERSION = 16
+    const val VERSION = 17
 
     /** 镜像表的同步范围与主键形态（`/api/sync` 那三条读端点的 apply 也按它走）。 */
     enum class PkKind { SINGLE, COMPOSITE }
@@ -356,6 +356,10 @@ object MobileSchema {
           prompt_version       TEXT    NULL,
           retry_of_run_id      TEXT    NULL,
           reasoning_effort     TEXT    NULL,
+          -- 2026-12-14：桌面 SCHEMA_VERSION 17 的列（前缀指纹，纯观测；手机只镜像不解释）
+          prompt_hash          TEXT    NULL,
+          history_hash         TEXT    NULL,
+          prompt_parts         TEXT    NULL,
           error_code           TEXT    NULL,
           error_message        TEXT    NULL,
           usage_json           TEXT    NULL,

@@ -637,16 +637,24 @@ class HarnessRunner(
             while (true) {
                 // 取消检查：`HttpURLConnection` 的阻塞读不是协程取消点，不主动查就一直跑到底
                 currentCoroutineContext().ensureActive()
-                // 上下文拼装：system → **起标题指令（第 2 条）** → 历史 → 工具轮 → 续写指令
+                // 上下文拼装：system（**稳定段**）→ **起标题指令（第 2 条）** → 历史 →
+                // **实时数据段** → 工具轮 → 续写指令
                 //
                 // ⚠ 起标题指令的位置**必须**在系统提示之后、历史之前：挂到末尾会挡住
                 // "最后一条消息是工具结果"这个事实，模型靠它判断"工具跑完了、该收口"（AGENTS §10.1）。
+                //
+                // ①（2026-12-14）：`systemPromptTail` 是桌面拆出来的**实时数据段**
+                // （长期记忆 / 附件标志 / 审批档）。它挂在**历史之后**，所以它怎么变都只废
+                // 自己，不会把整段历史一起作废 —— 与桌面 `executor::run_once` 同一个位置。
+                // 老桌面不下发它（`null`）时整段仍在系统提示里，行为与改造前一致。
+                val (stablePrompt, realtimeBlock) = splitSystemPrompt(request.kit)
                 val roundTurns = buildList {
-                    add(ChatTurn("system", request.kit.systemPrompt))
+                    add(ChatTurn("system", stablePrompt))
                     if (titleStripper != null && titleStripper.title == null) {
                         add(ChatTurn("system", request.kit.titleInstruction.orEmpty()))
                     }
                     addAll(historyTurns)
+                    if (realtimeBlock.isNotEmpty()) add(ChatTurn("user", realtimeBlock))
                     addAll(toolTurns)
                     continueFrom?.let { add(ChatTurn("system", request.kit.continueInstruction.orEmpty())) }
                 }
@@ -1132,6 +1140,24 @@ class HarnessRunner(
             return 0
         }
     }
+}
+
+/**
+ * 把 kit 的 `systemPrompt` 拆成（稳定段, 实时数据段）。
+ *
+ * 桌面把实时段拼在整份正文的**末尾**（Rust `system_prompt::Rendered::full`），
+ * 手机只需确认"它真的是后缀"，然后把它挪到历史之后 —— 两端的系统提示因此仍是
+ * **同一份逐字正文**，只是摆放位置一样地分成了两截（①2026-12-14）。
+ *
+ * ⚠ 判据是**后缀必须真的是后缀**：两端版本错位（旧桌面 / 新手机）或字段为空时
+ * **一个字都不切**，整段留在系统轮里 —— 宁可少省一点缓存，也不能把规则切走。
+ */
+private fun splitSystemPrompt(kit: RunKit): Pair<String, String> {
+    val tail = kit.systemPromptTail.orEmpty()
+    if (tail.isEmpty() || tail == kit.systemPrompt || !kit.systemPrompt.endsWith(tail)) {
+        return kit.systemPrompt to ""
+    }
+    return kit.systemPrompt.dropLast(tail.length) to tail
 }
 
 /**

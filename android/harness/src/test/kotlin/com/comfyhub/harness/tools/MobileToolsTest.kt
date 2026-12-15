@@ -651,6 +651,33 @@ class MobileToolsTest {
         assertTrue("平铺 skill 不该拼附件清单", !flat.content.contains("read_skill_file"))
     }
 
+    /**
+     * 必读细则**随正文预加载**（2026-12-13，与桌面同一口径）。
+     *
+     * 手机上比桌面更严重：没有 `read_skill_file`，不预加载 = 正文写着"每次动笔前都要读"
+     * 的那几份**永远读不到**。同时守住"没声明的附件仍然不预加载"。
+     */
+    @Test
+    fun `load_skill 预加载必读细则_读不到的如实点名`() = runBlocking {
+        val bundle = File(files.skillsDir, "req-skill")
+        val refs = File(bundle, "references")
+        refs.mkdirs()
+        File(bundle, "SKILL.md").writeText(
+            "---\nname: req-skill\ndescription: 必读预加载用例\n" +
+                "required-references: references/must.md, references/gone.md\n---\n正文",
+            Charsets.UTF_8,
+        )
+        File(refs, "must.md").writeText("REQUIRED_MARKER 必读细则\n", Charsets.UTF_8)
+        File(refs, "other.md").writeText("OTHER_MARKER 其余附件\n", Charsets.UTF_8)
+
+        val loaded = LoadSkillTool().invoke(buildJsonObject { put("name", "req-skill") }, context())
+        assertTrue(loaded.ok)
+        assertTrue("必读细则要预加载进正文", loaded.content.contains("REQUIRED_MARKER"))
+        assertTrue("读不到的必读要如实点名", loaded.content.contains("references/gone.md"))
+        assertTrue("没声明的附件不许预加载", !loaded.content.contains("OTHER_MARKER"))
+        assertTrue("附件目录要标出已加载", loaded.content.contains("必读·已随正文加载"))
+    }
+
     /** 假桌面：只认 [bodies] 里有的名字；[unreachable] 模拟"连不上"。 */
     private class FakeRemoteSkills(
         private val bodies: Map<String, String> = emptyMap(),
