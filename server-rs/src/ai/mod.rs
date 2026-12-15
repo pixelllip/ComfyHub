@@ -26,3 +26,4 @@ pub mod skills;
 pub mod step_mark;
 pub mod system_prompt;
 pub mod title_strip;
+pub mod tool_collapse;

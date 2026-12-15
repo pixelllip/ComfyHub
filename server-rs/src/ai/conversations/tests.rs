@@ -85,7 +85,8 @@ fn long_text(tag: &str) -> String {
 fn seed_long_conversation(state: &AppState, rounds: usize) {
     for i in 0..rounds {
         let ask = format!("提问 {i}");
-        let reply = format!("终稿正文 {i}");
+        // 终稿正文也故意写长：它属于用户真正要读的内容，不能被精简成"开头 + 省略号"。
+        let reply = format!("终稿正文 {i}{}", "文".repeat(BODY_PART_KEEP_CHARS + 50));
         let append = |id: String, role: &str, text: String, parts: Vec<AiMessagePartDto>| {
             append_message(
                 state,
@@ -226,20 +227,25 @@ fn 打开会话只给最后几条的完整正文_其余只留位置() {
         );
         assert_eq!(result["capturedPromptId"].as_i64(), Some(200 + (i / 2) as i64));
         assert_eq!(result["truncated"], true);
-        // 正文块只留开头（气泡看的正是开头；整段正文在 `message.text` 里给全）
+        // 正文块**原样全给**：不能截成"开头 + 省略号"（会显示成回复被压缩了）
         let text_part = m.parts[3].text.as_deref().unwrap_or_default();
         assert!(
-            text_part.chars().count() <= BODY_PART_KEEP_CHARS + 1,
-            "较早回复的正文块只留开头"
+            text_part.chars().count() > BODY_PART_KEEP_CHARS,
+            "较早回复的正文块也要完整下发"
         );
+        assert!(!text_part.ends_with('…'), "正文块末尾不能是截断省略号");
         // 终稿正文照旧**全给**：不展开也读得懂这段对话
         assert_eq!(
-            m.text,
-            format!("终稿正文 {}", i / 2),
+            text_part,
+            m.text.as_str(),
+            "正文块与 message.text 必须是同一份完整正文"
+        );
+        assert!(
+            m.text.chars().count() > BODY_PART_KEEP_CHARS,
             "终稿正文（预览用）照旧给全"
         );
     }
-    for (i, m) in messages[tail_from..].iter().enumerate() {
+    for (_, m) in messages[tail_from..].iter().enumerate() {
         if m.role != "assistant" {
             continue;
         }
@@ -286,7 +292,13 @@ fn 展开全文取回的是完整有序块() {
         "工具输出原文也要原样取回"
     );
     assert!(full[1].json_payload.as_ref().is_some_and(|v| v.get("arguments").is_some()));
-    assert_eq!(full[3].text.as_deref(), Some("终稿正文 0"));
+    assert!(
+        full[3]
+            .text
+            .as_deref()
+            .is_some_and(|t| t.chars().count() > BODY_PART_KEEP_CHARS),
+        "完整路径同样要原样取回长终稿正文"
+    );
 }
 
 /// **执行器入口 `list_messages_for_run`**：与界面入口分开，一条都不精简。
@@ -388,4 +400,3 @@ fn 追加消息读回的是完整正文() {
     assert!(appended.parts_total.is_none());
     assert!(appended.parts[0].text.as_deref().unwrap().chars().count() > BODY_PART_KEEP_CHARS);
 }
-

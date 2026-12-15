@@ -178,6 +178,7 @@ fn completions_tool_turns() {
         images: Vec::new(),
         // 这一轮也想过了：completions 适配器**一个字节都不发**（见 ChatTurn::reasoning）
         reasoning: Some("先想一下".into()),
+        cache_anchor: false,
     };
     let result = ChatTurn {
         role: "tool".into(),
@@ -186,6 +187,7 @@ fn completions_tool_turns() {
         tool_call_id: Some("call_1".into()),
         images: Vec::new(),
         reasoning: None,
+        cache_anchor: false,
     };
     let body = adapter.build_body(
         "m",
@@ -401,6 +403,7 @@ fn responses_body_shape() {
                 tool_call_id: None,
                 images: Vec::new(),
                 reasoning: None,
+                cache_anchor: false,
             },
             ChatTurn {
                 role: "tool".into(),
@@ -409,6 +412,7 @@ fn responses_body_shape() {
                 tool_call_id: Some("call_1".into()),
                 images: Vec::new(),
                 reasoning: None,
+                cache_anchor: false,
             },
         ],
         &[ToolSpec {
@@ -862,6 +866,7 @@ fn anthropic_body_shape() {
                 tool_call_id: Some("toolu_1".into()),
                 images: Vec::new(),
                 reasoning: None,
+                cache_anchor: false,
             },
         ],
         &[ToolSpec {
@@ -899,6 +904,7 @@ fn anthropic_body_shape() {
             tool_call_id: None,
             images: Vec::new(),
             reasoning: None,
+            cache_anchor: false,
         }],
         &[],
         &ReasoningRequest::default(),
@@ -1095,6 +1101,66 @@ fn anthropic_prompt_cache_breakpoints() {
     assert!(bare["messages"][0]["content"][0]
         .get("cache_control")
         .is_some());
+}
+
+/// **稳定前缀末尾的断点**（`ChatTurn::cache_anchor`，2026-12-14 审计）。
+///
+/// 现场：实时数据段接在历史之后，唯一的滚动断点打在它身上；下一跑那一段被换掉，
+/// 上一跑写在"历史末尾"的缓存条目就再也找不到，整段历史按全价重读。
+/// 这条用例钉住：锚点那一轮（历史最后一条）自己也有一个断点，实时段不许顶替它。
+#[test]
+fn anthropic_历史末尾也打缓存断点() {
+    let adapter = AnthropicMessagesAdapter;
+    let turns = vec![
+        turn("system", "规则"),
+        turn("user", "上一轮的提问"),
+        ChatTurn {
+            role: "assistant".into(),
+            content: "上一轮的回答".into(),
+            ..Default::default()
+        },
+        ChatTurn {
+            role: "user".into(),
+            content: "这一轮的提问".into(),
+            // 执行器（`mark_history_anchor`）就是这么标的
+            cache_anchor: true,
+            ..Default::default()
+        },
+        // 实时数据段：每跑都变，接在历史之后
+        turn("user", "## 本次请求的实时数据"),
+    ];
+    let body = adapter.build_body("claude", &turns, &[], &ReasoningRequest::default(), None);
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 4, "系统提示不铺进 messages");
+
+    let ephemeral = json!({ "type": "ephemeral" });
+    assert_eq!(
+        messages[2]["content"][0]["cache_control"], ephemeral,
+        "历史最后一条（锚点）必须带断点：下一跑要靠它接上历史"
+    );
+    assert_eq!(
+        messages[3]["content"][0]["cache_control"], ephemeral,
+        "滚动断点照旧打在最后一条上（同一跑的后续轮次靠它）"
+    );
+    assert!(
+        messages[0]["content"][0].get("cache_control").is_none()
+            && messages[1]["content"][0].get("cache_control").is_none(),
+        "断点不许撒满整段历史（上限 4 个，撒多了反而写不进缓存）"
+    );
+
+    // 没有锚点时只剩滚动断点（老调用方 / 其它入口不受影响）
+    let plain = vec![
+        turn("system", "规则"),
+        turn("user", "hi"),
+        turn("assistant", "嗯"),
+    ];
+    let body = adapter.build_body("claude", &plain, &[], &ReasoningRequest::default(), None);
+    let messages = body["messages"].as_array().unwrap();
+    assert!(messages[0]["content"][0].get("cache_control").is_none());
+    assert_eq!(
+        messages[1]["content"][0]["cache_control"], ephemeral,
+        "没有锚点时滚动断点照旧打在最后一条上"
+    );
 }
 
 /// 递归抹掉 `cache_control`（**只用于前缀比较**：它是元数据，见下面那条用例的注释）。

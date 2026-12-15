@@ -194,6 +194,15 @@ pub struct ChatTurn {
     ///
     /// [DeepSeek Responses API 指南]: https://api-docs.deepseek.com/zh-cn/guides/responses_api
     pub reasoning: Option<String>,
+    /// **稳定前缀到此为止**：把这家协议"显式缓存"的断点打在这一轮的最后一个内容块上。
+    ///
+    /// 只有 Anthropic 用（OpenAI 系是自动缓存，忽略这个字段）。执行器把它标在
+    /// **历史的最后一条**上（`executor::run_once`），理由是下一跑的请求是
+    /// `系统提示 + 这一跑的历史 + 新的实时数据段`：实时数据段每次都不一样，唯一
+    /// 的滚动断点若只打在它身上，下一跑就找不到"历史末尾"那个缓存条目，整段历史
+    /// 只能按全价重读（2026-12-14 审计）。标在历史末尾之后，下一跑在这个位置
+    /// 向前回看（Anthropic 的 lookback）就能命中上一跑写下的那一份。
+    pub cache_anchor: bool,
 }
 
 /// 一张内联进请求体的图片（适配器只管按各家的形状铺开）。
@@ -1037,10 +1046,12 @@ fn mark_last_block_for_cache(messages: Option<&mut Value>) {
     let Some(last_message) = items.last_mut() else {
         return;
     };
-    let Some(blocks) = last_message
-        .get_mut("content")
-        .and_then(Value::as_array_mut)
-    else {
+    mark_message_for_cache(last_message);
+}
+
+/// 把断点打在**这一条消息的最后一个内容块**上（内容块数组为空时什么都不做）。
+fn mark_message_for_cache(message: &mut Value) {
+    let Some(blocks) = message.get_mut("content").and_then(Value::as_array_mut) else {
         return;
     };
     if let Some(last_block) = blocks.last_mut() {
@@ -1061,12 +1072,15 @@ fn mark_last_block_for_cache(messages: Option<&mut Value>) {
 /// 而工具往返循环每一轮都把"系统提示 + 整段历史"重发一遍，那是这个仓库里最贵的一笔输入。
 /// 另外两家（OpenAI 系）是**自动**的，什么都不用发。
 ///
-/// 断点打在**两处**（上限 4 个，这里刻意只用 2 个）：
+/// 断点打在**三处**（上限 4 个，这里刻意只用 3 个）：
 ///
 /// 1. **最后一个工具**：把 `tools[]` 整段钉进缓存（它们每个 Run 都逐字节相同）；
 /// 2. **最后一条消息的最后一个内容块**：这是"滚动断点"—— 下一轮的上下文是这一轮的
 ///    **超集**，前缀逐字节相同，所以整段（工具 + 系统提示 + 历史）直接命中，
 ///    只有新增的那几条按 1.25× 写一次。
+/// 3. **稳定前缀的末尾**（[`ChatTurn::cache_anchor`]）：执行器标在**历史最后一条**上。
+///    实时数据段每跑都变，只靠第 2 条的话，下一跑在历史末尾找不到缓存条目，
+///    整段历史按全价重读；有了这一条，下一跑在这个位置回看就能接上（2026-12-14 审计）。
 ///
 /// ⚠ **不动 `system` 的形状**（它本可以写成带断点的块数组，那样能多一个断点）：
 /// 从字符串改成数组是**线上的形状变更**，而第三方 anthropic 兼容网关未必都收；
@@ -1107,7 +1121,10 @@ impl Adapter for AnthropicMessagesAdapter {
         }
 
         let mut messages: Vec<Value> = Vec::new();
+        // 稳定前缀（历史）的末尾落在哪一条消息上：见类型文档的第 3 个断点。
+        let mut anchor_at: Option<usize> = None;
         for turn in turns.iter().filter(|t| t.role != "system") {
+            let index = messages.len();
             match turn.role.as_str() {
                 "tool" => {
                     // 工具结果是**请求轮**里的 `tool_result` 块
@@ -1152,8 +1169,22 @@ impl Adapter for AnthropicMessagesAdapter {
                     }
                 }
             }
+            // 只有真的铺出了一条消息才算锚点（空正文的轮次不会出现在请求里）。
+            if turn.cache_anchor && messages.len() > index {
+                anchor_at = Some(index);
+            }
         }
         root.insert("messages".into(), Value::Array(messages));
+        // 稳定前缀末尾的常住断点：下一跑的历史到这个位置逐字节相同，回看即可命中。
+        if let Some(index) = anchor_at {
+            if let Some(message) = root
+                .get_mut("messages")
+                .and_then(Value::as_array_mut)
+                .and_then(|items| items.get_mut(index))
+            {
+                mark_message_for_cache(message);
+            }
+        }
         // 滚动缓存断点：打在**最后一条消息的最后一个内容块**上（见类型文档）。
         // 下一轮的上下文是这一轮的超集，所以整段（工具 + 系统提示 + 历史）直接命中。
         mark_last_block_for_cache(root.get_mut("messages"));

@@ -4,6 +4,166 @@
 
 use super::common::*;
 
+/// **大工具结果"读过即降级"**（2026-12-14）：最新一轮完整，跨跑之后收成开头 + 取回方式。
+///
+/// 现场：那个一跑 87 万输入 token 的会话里，`load_skill`（29,774 字符）与
+/// `search_style_cards`（21,043 字符）占了后续每轮上下文的一半以上 —— 而它们只是"读一次"。
+///
+/// 这条用例盯**接线**（规则与纯函数在 `executor/tests.rs` 的「旧的大工具结果降级…」）：
+/// 刚读到的那一轮必须完整（模型正要拿它干活），等到**又有一个 assistant 轮压在它后面**时
+/// 才收起来。所以第一跑要跑两轮（读 → 收口）、第二跑再答一次，第三跑才看得见收起。
+/// 去掉 `round_turns` 里的那次降级，最后一次请求里就找不到「工具结果已收回」。
+#[tokio::test]
+async fn big_tool_results_collapse_after_the_next_round_but_not_before() {
+    let state = state();
+    seed_provider_and_model(&state);
+    // 一份够大的 skill 正文（> 阈值 8000 字符）
+    let (_, user_root) = skill_dirs(&state);
+    std::fs::create_dir_all(user_root.join("big-skill")).unwrap();
+    let body = "写提示词的规则。".repeat(2_000);
+    std::fs::write(
+        user_root.join("big-skill").join("SKILL.md"),
+        format!("---\nname: big-skill\ndescription: 大正文\n---\n{body}"),
+    )
+    .unwrap();
+
+    let (base_url, gateway, seen) =
+        tool_call_then_reply_gateway("load_skill", r#"{"name":"big-skill"}"#.to_string()).await;
+    point_at_gateway(&state, &base_url);
+
+    // 第一跑：第 1 次请求 → load_skill；第 2 次请求带着完整结果收口
+    let (status, body) = send_json(
+        router_for(state.clone()),
+        "POST",
+        "/api/ai/conversations/conv-0/runs",
+        serde_json::json!({ "text": "照技能做", "providerId": "goat", "modelId": "m1" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let run_id = body["runId"].as_str().unwrap().to_string();
+    wait_for_run(&state, &run_id).await;
+
+    let first = seen.lock().unwrap().clone();
+    assert_eq!(first.len(), 2, "两轮上游请求：要工具 → 回填工具结果后收口");
+    assert!(
+        first[1].contains(&"写提示词的规则。".repeat(100)),
+        "刚读到的那一轮必须**完整**发给模型（模型正要拿它干活）"
+    );
+    assert!(
+        !first[1].contains("工具结果已收回"),
+        "最新一轮的结果不许被收"
+    );
+
+    // 第二跑：它的 assistant 轮已经是历史里的**最后一个**，所以这一次仍然完整 ——
+    // 这一条同时钉住"跨跑前缀逐字节一致"：上一跑最后一次请求发的是完整的那一份。
+    let (status, body) = send_json(
+        router_for(state.clone()),
+        "POST",
+        "/api/ai/conversations/conv-0/runs",
+        serde_json::json!({ "text": "接着做", "providerId": "goat", "modelId": "m1" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let second_run = body["runId"].as_str().unwrap().to_string();
+    wait_for_run(&state, &second_run).await;
+    let after_second = seen.lock().unwrap().clone();
+    let second_replay = after_second.last().expect("第二跑至少发过一次");
+    assert!(
+        second_replay.contains(&"写提示词的规则。".repeat(100)),
+        "刚刚读到的那份仍然是『最新一轮』，必须完整（与上一跑最后一次请求逐字节相同）"
+    );
+
+    // 第三跑：第二跑的 assistant 轮压在它后面了 → 这一次收起来
+    let (status, body) = send_json(
+        router_for(state.clone()),
+        "POST",
+        "/api/ai/conversations/conv-0/runs",
+        serde_json::json!({ "text": "再接着做", "providerId": "goat", "modelId": "m1" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let third_run = body["runId"].as_str().unwrap().to_string();
+    wait_for_run(&state, &third_run).await;
+    let all = seen.lock().unwrap().clone();
+    let replay = all.last().expect("第三跑至少发过一次");
+    assert!(
+        replay.contains("工具结果已收回"),
+        "有新的 assistant 轮压上来之后，那份大正文必须收起来（每轮白背 1.5 万~4 万字符就是这次要治的病）"
+    );
+    assert!(
+        replay.contains("`load_skill`"),
+        "收起时要点名是哪个工具，模型才知道怎么取回"
+    );
+    assert!(
+        !replay.contains(&"写提示词的规则。".repeat(200)),
+        "收起之后正文不该整段还在"
+    );
+
+    gateway.abort();
+}
+
+/// ① 实时数据段发在**历史之后**，系统提示里一个字都不带（2026-12-14，前缀缓存）。
+///
+/// 判据只有一条：系统提示是前缀，它后面紧跟整段历史 —— 记忆 / 会话状态 / 附件标志
+/// 只要还在系统轮里，写一次状态就是一次从头全量 miss（真库实测 89% → 68%）。
+///
+/// 去掉"挪到历史之后"这个行为（比如把 `volatile` 拼回 `stable`）必红。
+#[tokio::test]
+async fn real_time_data_goes_after_history_not_into_the_system_prompt() {
+    let (base_url, gateway, seen) = fake_gateway_recording().await;
+    let state = state();
+    seed_provider_and_model(&state);
+    point_at_gateway(&state, &base_url);
+
+    let (_, body) = send_json(
+        router_for(state.clone()),
+        "POST",
+        "/api/ai/conversations/conv-0/runs",
+        serde_json::json!({ "text": "你好", "providerId": "goat", "modelId": "m1" }),
+    )
+    .await;
+    let run_id = body["runId"].as_str().unwrap().to_string();
+    wait_for_run(&state, &run_id).await;
+
+    let bodies = seen.lock().unwrap().clone();
+    assert!(!bodies.is_empty(), "假网关一次请求都没收到");
+    let payload = bodies[0]
+        .split_once("\r\n\r\n")
+        .map(|(_, body)| body)
+        .unwrap_or(bodies[0].as_str());
+    let request: serde_json::Value =
+        serde_json::from_str(payload.trim()).expect("请求体是 JSON（openai-completions）");
+    let messages = request["messages"].as_array().expect("messages 数组");
+
+    let system = messages[0]["content"].as_str().unwrap_or_default();
+    assert!(
+        system.contains("事实纪律（不要猜本机状态）"),
+        "第一条是系统提示的稳定段：{system}"
+    );
+    assert!(
+        !system.contains("## 本次请求的实时数据"),
+        "实时数据段不许留在系统提示里（它是前缀）"
+    );
+    assert!(
+        !system.contains("- 本次请求附带图片附件: "),
+        "附件标志会随每次带图 / 不带图翻，不许进前缀"
+    );
+
+    let last = messages.last().expect("至少要有历史那一轮");
+    assert_eq!(last["role"], "user", "实时数据段是挂在队尾的用户轮");
+    let tail = last["content"].as_str().unwrap_or_default();
+    assert!(
+        tail.starts_with("\n\n## 本次请求的实时数据"),
+        "队尾那一轮就是实时数据段：{tail}"
+    );
+    assert!(
+        tail.contains("- 本次请求附带图片附件: 无"),
+        "附件标志在这里如实写：{tail}"
+    );
+
+    gateway.abort();
+}
+
 /// 一次完整的流式 Run：正文逐字到达、有序块按序落库、usage 与终态都对。
 #[tokio::test]
 async fn executor_streams_a_reply_and_persists_parts_in_order() {
@@ -302,15 +462,31 @@ async fn executor_runs_a_tool_round_trip_and_orders_the_parts() {
     );
     // 结果块的 payload 键集合**就是历史回放的契约**（Kotlin `HarnessRunner:762`）：
     // 少了 `ok`，一条成功的调用在重开 App 之后会被画成失败。
+    //
+    // `replayText`（②，2026-12-14）：这一轮**真正发给上游的那一份**（含计划进度 / 催开工
+    // 那句回执）。落它才有"下一跑回填的历史与上一跑发出去的逐字节相同"。
     let result_payload = &assistant["parts"][1]["jsonPayload"];
     assert_eq!(
         keys(result_payload),
-        vec!["approval", "code", "elapsedMs", "name", "ok"],
+        vec!["approval", "code", "elapsedMs", "name", "ok", "replayText"],
         "{result_payload}"
     );
     assert_eq!(result_payload["ok"], true);
     assert_eq!(result_payload["approval"], "not_required");
     assert_eq!(result_payload["name"], "list_skills");
+    // 回执挂在 `replayText` 上，**不在** `text` 里：界面照旧只显示工具原文。
+    let replay = result_payload["replayText"].as_str().unwrap();
+    assert!(
+        replay.contains("session_state"),
+        "这一跑还没开工，回执里应当有催开工那句：{replay}"
+    );
+    assert!(
+        !assistant["parts"][1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("先用 `session_state`"),
+        "界面读的 text 不许带回执"
+    );
 
     // 事件：`tool.requested` **每一个调用都发**（只读工具带 `approval:not_required`）——
     // 界面靠它给工具卡排位置（流式期间"思考 → 工具 → 正文"的交错）

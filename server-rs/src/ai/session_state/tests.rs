@@ -390,3 +390,73 @@ fn 计划进度一行报当前步骤() {
     }
     assert!(progress_line(&state).contains("计划全部完成（3/3）"));
 }
+
+/// 自检闸门：登记幂等、排在计划之前注入、必须带证据才能勾过、换任务自动清账。
+///
+/// 这一组守的是"B 端唯一能真的拦住提交的东西"：`comfy_submit` 入口读的就是
+/// [`pending_gate_labels`]，所以"待过"的判定与清账规则必须在这里钉死。
+#[test]
+fn 自检闸门_登记幂等_带证据才能过_换任务清账() {
+    let mut state = SessionState::default();
+    state.task = "石阶全身 2.5D".into();
+
+    // 登记：同名不重复，passed 也不会被重置回待办
+    let labels = vec!["构图与空间".to_string(), "画风脊椎".to_string()];
+    let first = register_gates(&mut state, &labels, "skill:prompt-engine")
+        .expect("第一次登记要告诉模型登记了哪几条");
+    assert!(first.contains("构图与空间") && first.contains("画风脊椎"), "{first}");
+    assert!(first.contains("comfy_submit"), "要说明没过完会被拒：{first}");
+    let again = register_gates(&mut state, &labels, "skill:prompt-engine");
+    assert!(again.is_none(), "重复加载同一份不该再报一次");
+    assert_eq!(state.gates.len(), 2);
+
+    // 没过之前两条都在待办里
+    assert_eq!(
+        state.pending_gates().map(|g| g.label.clone()).collect::<Vec<_>>(),
+        vec!["构图与空间", "画风脊椎"]
+    );
+
+    // 没写证据 -> 拒，且整次更新不落（状态还是两条待办）
+    let bad = serde_json::json!({ "gates": [{ "label": "构图与空间", "status": "passed" }] });
+    let err = apply_update(&mut state, &bad).unwrap_err();
+    assert_eq!(err.code, "GATE_EVIDENCE_REQUIRED");
+    assert!(err.message.contains("evidence"));
+    assert_eq!(state.pending_gates().count(), 2);
+
+    // 证据太短同样拒（8 字下限）
+    let short = serde_json::json!({
+        "gates": [{ "label": "构图与空间", "status": "passed", "evidence": "过了" }]
+    });
+    assert_eq!(
+        apply_update(&mut state, &short).unwrap_err().code,
+        "GATE_EVIDENCE_REQUIRED"
+    );
+
+    // 带证据 -> 过一条，剩一条
+    let ok = serde_json::json!({
+        "gates": [{
+            "label": "构图与空间",
+            "status": "passed",
+            "evidence": "全身容纳句与 slot4 细节密度按远景档核对过"
+        }]
+    });
+    apply_update(&mut state, &ok).unwrap();
+    assert_eq!(state.pending_gates().count(), 1);
+    assert_eq!(state.passed_gates(), 1);
+
+    // 注入顺序：闸门在计划之前（截断从尾部删，排后面就第一个被丢）
+    state.plan = vec![PlanStep {
+        step: "写提示词".into(),
+        status: "doing".into(),
+    }];
+    let text = prompt(&state);
+    let gate_at = text.find("自检闸门").expect("提示词里要有闸门");
+    let plan_at = text.find("计划").expect("提示词里要有计划");
+    assert!(gate_at < plan_at, "闸门必须排在计划之前：{text}");
+    assert!(text.contains("[待过] 画风脊椎"), "{text}");
+
+    // 换任务：上一单没勾完的闸门不许把新任务卡死
+    let switched = serde_json::json!({ "task": "换一张竖幅全身" });
+    apply_update(&mut state, &switched).unwrap();
+    assert!(state.gates.is_empty(), "换任务后旧闸门应当清掉");
+}

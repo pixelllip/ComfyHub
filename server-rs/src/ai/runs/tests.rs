@@ -84,3 +84,59 @@ fn null_columns_fall_back_to_missing_keys() {
         "键集合：只有三个非空键"
     );
 }
+
+/// 前缀指纹（④）：**同一份输入必须同一个 hash**，而且稳定段 / 实时段 / 历史三段分开。
+///
+/// 判据是"能不能一句话回答『这一跑为什么没命中』"：三段各有各的 hash，
+/// 日志里点名变的是哪一段，就不用再往提示词里猜。
+#[test]
+fn 前缀指纹三段分开且同输入同输出() {
+    let a = PromptFingerprint::of("稳定段", "记忆与状态", "历史");
+    let b = PromptFingerprint::of("稳定段", "记忆与状态", "历史");
+    assert_eq!(a.prompt_hash, b.prompt_hash);
+    assert_eq!(a.history_hash, b.history_hash);
+    assert_eq!(a.parts, b.parts);
+    assert_eq!(
+        a.parts["bytes"]["stable"], 9,
+        "字节数：『稳定段』三个汉字在 UTF-8 里是 9 字节"
+    );
+
+    // 只动实时段：稳定段的 hash 不许跟着变（否则日志会把原因指错）
+    let moved_volatile = PromptFingerprint::of("稳定段", "另一份记忆", "历史");
+    assert_eq!(a.prompt_hash, moved_volatile.prompt_hash);
+    assert_ne!(a.parts["volatile"], moved_volatile.parts["volatile"]);
+
+    // 只动历史：提示 hash 不许跟着变
+    let moved_history = PromptFingerprint::of("稳定段", "记忆与状态", "另一段历史");
+    assert_eq!(a.prompt_hash, moved_history.prompt_hash);
+    assert_ne!(a.history_hash, moved_history.history_hash);
+}
+
+/// "与上一跑相比哪里变了"只点名**真的变了的标量段**，派生值（`bytes`）不进名单。
+#[test]
+fn 变了哪几段只点名真的变了的段() {
+    let before = json!({
+        "version": "v98",
+        "stable": "aaa",
+        "volatile": "bbb",
+        "history": "ccc",
+        "bytes": {"stable": 1},
+    });
+    let after = json!({
+        "version": "v98",
+        "stable": "aaa",
+        "volatile": "zzz",
+        "history": "ddd",
+        "bytes": {"stable": 2},
+    });
+    assert_eq!(
+        changed_parts(&before, &after),
+        vec!["history".to_string(), "volatile".to_string()],
+        "版本与稳定段没变就不许出现在名单里"
+    );
+    assert_eq!(
+        changed_parts(&before, &before),
+        Vec::<String>::new(),
+        "什么都没变：一个字都不说"
+    );
+}

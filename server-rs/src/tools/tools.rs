@@ -92,9 +92,9 @@ pub struct ToolOutcome {
     /// 正文**整份**回给模型，不走 [`MAX_RESULT_CHARS`] 截断。
     ///
     /// 只给 `load_skill` 用：Skill 正文就是**用户授权执行的规则**（`docs/ai-tools-and-skills.md`
-    /// §4.4），按固定 3.2 万字切断等于让模型拿着半份规则干活 —— 而且它没有任何办法把
-    /// 下半份取回来（同一轮里再调只会得到"已经加载过了"）。2026-12-05 用户报：
-    /// `r2i-prompt` 正文 46715 字符，模型只拿到前 32000，结尾那几条收尾纪律全丢了。
+    /// §4.4），按固定 3.2 万字切断等于让模型拿着半份规则干活 —— 而它**看得见**自己少了
+    /// 一大段（工具卡与结果里都写着总字符数）。2026-12-05 用户报：`r2i-prompt` 正文
+    /// 46715 字符，模型只拿到前 32000，结尾那几条收尾纪律全丢了。
     ///
     /// ⚠ 不截断**不等于不设上限**：正文自身有 256KB 的写入上限（`skills.rs`），
     ///     [`MAX_UNTRUNCATED_RESULT_CHARS`] 是它的保险丝，越过仍然截断并如实说明。
@@ -247,7 +247,10 @@ pub fn budget_exceeded_note(limit: i64, resettable: bool) -> String {
     }
 }
 
-/// 一次回复里已经被 `load_skill` 加载过的技能（同一个技能只返回一次正文）。
+/// 一次回复里已经被 `load_skill` 加载过的技能。
+///
+/// 它**不再**用来拒绝重复加载（重读是收起之后的取回路径，见 `load_skill` 的文档），
+/// 只用来记"这一回复碰过哪些技能"（会话状态 / 快照卡）。
 #[derive(Debug, Default)]
 pub struct ToolSession {
     loaded_skills: HashSet<String>,
@@ -727,6 +730,15 @@ pub fn is_mutating(name: &str) -> bool {
     spec_of(name).map(|tool| tool.mutating).unwrap_or(false)
 }
 
+/// 这个名字在**静态清单**里有没有（运行时才拉到的 MCP 工具不在其中）。
+///
+/// 与 [`is_mutating`] 配成一对用：`is_mutating` 对不认识的工具回 `false`（"看起来只读"），
+/// 而"未知"与"只读"是两件事 —— 叫模型重跑一个不认识的工具之前先问这一条
+/// （[`crate::ai::tool_collapse::retry_is_safe`]）。
+pub fn is_known(name: &str) -> bool {
+    spec_of(name).is_some()
+}
+
 /// 出厂权限档（`ALLOW` / `ASK` / `DENY`）。
 pub fn default_access(name: &str) -> &'static str {
     spec_of(name).map(|tool| tool.access).unwrap_or("ASK")
@@ -924,6 +936,9 @@ pub async fn execute(
         // 审批由执行器（`default_access = ASK`）负责，其余都在 `workflow_submit` 里。
         "comfy_submit" => {
             // 2D 布局已移除：提交只跑工作流，不再有构图模板的校验或回填。
+            // 自检闸门在**这里**拦：提交是唯一不可逆、要烧显卡的动作，
+            // 而 Skill 正文里那些"出稿前必须自检"的话从来没有后果。
+            submit_gate(state, conversation_id)?;
             crate::workflow::workflow_submit::tool_submit(state, policy, arguments).await
         }
         // ---- 图像编辑三件（图像编辑那一批：投放 + 遮罩）----------------------
@@ -1239,14 +1254,19 @@ fn list_skills(state: &AppState) -> Result<ToolOutcome, ToolFailure> {
 ///
 /// **只列不载**：清单不算正文，真读仍要调 `read_skill_file` —— 预加载会把几十万字
 /// 一次灌进上下文，正是这条清单要避免的事。
-fn attachment_catalog(name: &str, files: &[Value]) -> String {
+///
+/// 例外是 frontmatter 里 `required-references` 声明的那几份：它们已经由
+/// [`required_references_block`] 整份拼进正文，这里只标一句"已随正文加载"，
+/// 不再要求模型去读 —— 否则正文说"必读"、清单说"按需读"，模型会挑省力的那条。
+fn attachment_catalog(name: &str, files: &[Value], preloaded: &[String]) -> String {
     if files.is_empty() {
         return String::new();
     }
     let mut out = String::from(
         "\n---\n\n\
-         这个 skill 还带有附带文件。正文里提到 `references/` 之类的位置时，\
-         用 `read_skill_file`（参数 `name` + `path`）去读；这里只是目录，**没有把内容装进来**。\n\n",
+         这个 skill 还带有附带文件。标了「必读·已随正文加载」的已经在上面给出全文，不用再读；\
+         其余按正文里的时机用 `read_skill_file`（参数 `name` + `path`）去读 —— \
+         这里只是目录，**没有把内容装进来**。\n\n",
     );
     for f in files {
         let path = f.get("path").and_then(|v| v.as_str()).unwrap_or("");
@@ -1257,6 +1277,9 @@ fn attachment_catalog(name: &str, files: &[Value]) -> String {
         if !gist.is_empty() {
             out.push_str(&format!(" — {gist}"));
         }
+        if preloaded.iter().any(|done| done == path) {
+            out.push_str(" —— 必读·已随正文加载");
+        }
         out.push('\n');
     }
     out.push_str(&format!(
@@ -1265,7 +1288,68 @@ fn attachment_catalog(name: &str, files: &[Value]) -> String {
     out
 }
 
-/// `load_skill`：正文从**本地磁盘**读（不缓存），同一个技能一轮只返回一次。
+/// 预加载的必读细则**总字数**上限（按字符）。
+///
+/// 取值依据：prompt-engine 的两份必读合计约 11 KB（≈4k token），离这个数还很远；
+/// 48k 字符是"某份 skill 一次声明了半个书库"的保险丝。超了不静默丢 —— 记进
+/// `missing`，块尾如实点名，模型仍可用 `read_skill_file` 去取。
+const MAX_PRELOAD_CHARS: usize = 48_000;
+
+/// 把 frontmatter 里 `required-references` 声明的细则**整份**拼进正文。
+///
+/// 返回 `(块, 装进来的路径, 没装进来的路径)`。这是"必读"这件事唯一的执行点：
+/// 正文里写 always / 必读 都只是愿望，只有拼进上下文才算真的给了。
+fn required_references_block(
+    found: &crate::ai::skills::SkillBody,
+) -> (String, Vec<String>, Vec<String>) {
+    if found.required_references.is_empty() {
+        return (String::new(), Vec::new(), Vec::new());
+    }
+    let mut out = String::from(
+        "\n---\n\n\
+         以下细则在这个 skill 里声明为**必读**，已经整份随正文一起给到你，\
+         不需要再调 `read_skill_file`：\n\n",
+    );
+    let mut loaded = Vec::new();
+    let mut missing = Vec::new();
+    let mut used = 0usize;
+    for rel in &found.required_references {
+        let Some(text) = crate::ai::skills::read_bundle_text(found, rel) else {
+            missing.push(rel.clone());
+            continue;
+        };
+        let chars = text.chars().count();
+        if used + chars > MAX_PRELOAD_CHARS {
+            missing.push(rel.clone());
+            continue;
+        }
+        used += chars;
+        out.push_str(&format!("### `{rel}`\n\n{}\n\n", text.trim()));
+        loaded.push(rel.clone());
+    }
+    if !missing.is_empty() {
+        out.push_str(&format!(
+            "（这几份必读没能随正文加载：{}）\n\n",
+            missing.join("、")
+        ));
+    }
+    (out, loaded, missing)
+}
+
+/// `load_skill`：正文从**本地磁盘**读（不缓存）。同一个技能重复加载**会再给一遍全文**。
+///
+/// 为什么允许重复加载（2026-12-14 修）：请求里的大工具结果一旦被收起
+/// （[`crate::ai::tool_collapse`]，只留开头 1200 字符），正文后半段与必读细则就不在
+/// 这一轮的上下文里了，而收起的提示写着"需要细节就重新调用 `load_skill`"。
+/// 若这里仍回 `SKILL_ALREADY_LOADED`，那条提示就是**死路**：模型看得见"这里缺了一大段"，
+/// 却没有任何办法取回来 —— 真实流程（`load_skill` → `session_state` → 执行）从第三轮起
+/// 只剩半套规则。所以重复加载照旧原样返回正文（`whole()`，不截断），只多一句说明。
+/// 会话状态那一次读改写照旧走（两条自动账都是幂等的）：换过 `task` 之后闸门会被清掉，
+/// 重读正文必须把闸门重新登记回来，否则"重读一遍再提交"就成了绕过自检的路。
+///
+/// 正文后面依次拼两块：**必读细则**（frontmatter `required-references` 声明的，
+/// 整份预加载）与**附件目录**（其余文件，只列不载）。必读之所以要预加载，是因为
+/// "正文写着必读、清单写着按需读"时模型一律挑省力的那一条，实测细则从来没被打开过。
 ///
 /// 成功之后顺手把这个 skill 记进**会话状态**（`loadedSkills`：名称 + 正文 digest +
 /// 时间）。下一个 Run 的模型就看得见"这场对话已经读过哪几份正文、是哪一版"，
@@ -1279,14 +1363,9 @@ async fn load_skill(
 ) -> Result<ToolOutcome, ToolFailure> {
     let name = string_arg(arguments, "name")?;
     let name = name.trim().to_string();
-    // 先去重（纯查询），**校验成功之后才记"已加载"** —— 否则第一次按错名字，
-    // 第二次再按同一个名字会得到"已经加载过了"这句假话。
-    if session.loaded_skills.contains(&name) {
-        return Err(ToolFailure::new(
-            "SKILL_ALREADY_LOADED",
-            format!("skill「{name}」在本次回复里已经加载过了，直接按它的规则继续"),
-        ));
-    }
+    // 重复加载**不是错误**（理由见函数文档）：不再去重拒绝，只在结果里说明一句。
+    // `loaded_skills` 仍然要维护 —— 它管的是"这次回复加载过哪些"（会话状态与快照用）。
+    let reload = session.loaded_skills.contains(&name);
     if crate::ai::skills::disabled_of(state).contains(&name) {
         return Err(ToolFailure::new(
             "SKILL_DISABLED",
@@ -1333,6 +1412,8 @@ async fn load_skill(
     // 用的是**刚读到磁盘上的这一份**，不是扫描结果里那份 —— 卡片上的字数 / 摘录 / 指纹
     // 必须与回给模型的正文是同一份文件。
     let snapshot = found.snapshot_card(&bundled);
+    // 必读细则必须在 `found.entry` 被移走之前取（它要借整份 `SkillBody`）。
+    let (required_block, preloaded, _missing) = required_references_block(&found);
     let entry = found.entry;
     // 形状照抄 Kotlin：正文包在 `<skill_content name="…" version="…">` 里
     // （`version` 只在 frontmatter 写了的时候出现 —— 这是模型判断"加载的是哪一版"的唯一线索）
@@ -1345,7 +1426,7 @@ async fn load_skill(
     // 正文里写着"配方在 references/"，可模型只收到正文，看不到 `files` 这份结构化结果，
     // 于是附件等于不存在（`aesthetic-direction` 的 8 份 references 就一直没人读）。
     // 清单只报"有什么、多长、干什么用"，**不预加载**——真读仍由模型调 `read_skill_file`。
-    let catalog = attachment_catalog(&entry.name, &files);
+    let catalog = attachment_catalog(&entry.name, &files, &preloaded);
     session.loaded_skills.insert(name.clone());
 
     // 会话状态：跨 Run 记住"这场对话读过哪份正文、是哪一版"（digest 与快照卡同口径）。
@@ -1358,18 +1439,31 @@ async fn load_skill(
     //    用普通 save 的话，只加载了一次 Skill 就会让界面上的"更新于"显示成刚刚 ——
     //    "这份计划是不是过时了"的判断就此失效。
     let mut state_note = String::new();
+    // 重复加载**照旧走这一次读改写**：两条自动账都是幂等的（同名覆盖 / 只补不重置），
+    // 而换过 `task` 之后闸门会被清掉 —— 那时重读正文必须把闸门重新登记回来，
+    // 否则"重读一遍再提交"就成了一条绕过自检的路。
     let state_dir = crate::ai::session_state::dir(&memory_dir(state));
     let at = crate::tools::danbooru::now_iso();
     let entry_name = entry.name.clone();
     let digest = found.digest.clone();
+    // 自检闸门与"已加载 Skill"在**同一次**读改写里落盘：两条自动账分两次写会多一次
+    // 抢锁，而且中途失败会留下"记了 skill、没登记闸门"的半份。
+    let gate_labels = found.audit_gates.clone();
     let remembered =
         crate::ai::session_state::mutate(&state_dir, conversation_id, false, move |current| {
-            Ok(crate::ai::session_state::remember_loaded_skill(
+            let skill_note =
+                crate::ai::session_state::remember_loaded_skill(current, &entry_name, &digest, &at);
+            let gate_note = crate::ai::session_state::register_gates(
                 current,
-                &entry_name,
-                &digest,
-                &at,
-            ))
+                &gate_labels,
+                &format!("skill:{entry_name}"),
+            );
+            Ok(match (skill_note, gate_note) {
+                (None, None) => None,
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (Some(a), Some(b)) => Some(format!("{a}\n{b}")),
+            })
         })
         .await;
     match remembered {
@@ -1380,14 +1474,21 @@ async fn load_skill(
             failure.message
         )),
     }
+    // 重读的那一份在结尾说明一句：它是"同一份正文再给一遍"，不是又加载了一个新技能。
+    let reload_note = if reload {
+        "\n\n（这份正文本次回复里已经给过一次，这里是重读的全文；先看你要用的那一段，\
+         不用从头再做一遍。）"
+    } else {
+        ""
+    };
     let content = format!(
-        "{open}{}{catalog}\n</skill_content>{state_note}",
+        "{open}{}{required_block}{catalog}\n</skill_content>{state_note}{reload_note}",
         found.body
     );
 
     // `whole()`：正文整份回给模型（2026-12-05）。Skill 正文是用户授权执行的规则，
-    // 截掉下半份等于让模型拿半套规则干活，而且它没有任何办法把下半份取回来
-    // （同一轮里再调只会得到"已经加载过了"）。快照卡上的字数仍是**文件里真实的**
+    // 截掉下半份等于让模型拿半套规则干活。大结果被收起之后靠**再调一次**取回全文
+    // （见函数文档）。快照卡上的字数仍是**文件里真实的**
     // `chars`，触到保险丝时 `truncated` 会一并出现在结构化结果里，界面据此如实标出。
     Ok(ToolOutcome::new(
         content,
@@ -1403,6 +1504,31 @@ async fn load_skill(
         }),
     )
     .whole())
+}
+
+/// `comfy_submit` 的自检闸门：本会话还有没过的 `audit-gates` 就当场拒。
+///
+/// 为什么拦在这一步：提交是唯一不可逆、要烧显卡的动作。闸门由 `load_skill` 按
+/// Skill 的 `audit-gates` 登记、由 `session_state(gates=…)` 逐条勾过；这条检查是
+/// **模型绕不过去**的那一半 —— 提示词与正文里的"必须自检"都只是自觉。
+///
+/// 读不到会话状态时放行（这个检查是保护不是权限），磁盘异常会由别处如实报警。
+fn submit_gate(state: &AppState, conversation_id: &str) -> Result<(), ToolFailure> {
+    let dir = crate::ai::session_state::dir(&memory_dir(state));
+    let pending = crate::ai::session_state::pending_gate_labels(&dir, conversation_id);
+    if pending.is_empty() {
+        return Ok(());
+    }
+    Err(ToolFailure::new(
+        "SELF_CHECK_PENDING",
+        format!(
+            "提交被拒：这次任务还有 {} 条自检闸门没过 —— {}。\
+             逐条过完之后调 session_state(gates=[{{\"label\":\"<闸门名>\",\"status\":\"passed\",\
+             \"evidence\":\"你是怎么过的\"}}]) 再提交；evidence 至少 8 字，没写证据的勾不算过。",
+            pending.len(),
+            pending.join("、")
+        ),
+    ))
 }
 
 /// `read_skill_file`：只读一个 Skill **自己目录内**的附带文件。
@@ -1682,13 +1808,21 @@ async fn session_state_tool(
             }),
         )),
         "update" => {
-            let has_field = ["task", "plan", "facts", "removeFacts", "openQuestions"]
-                .iter()
-                .any(|key| arguments.get(*key).is_some());
+            let has_field = [
+                "task",
+                "plan",
+                "facts",
+                "removeFacts",
+                "openQuestions",
+                "gates",
+                "clearGates",
+            ]
+            .iter()
+            .any(|key| arguments.get(*key).is_some());
             if !has_field {
                 return Err(ToolFailure::new(
                     "INVALID_ARGUMENT",
-                    "update 至少要给一个字段（task / plan / facts / removeFacts / openQuestions）",
+                    "update 至少要给一个字段（task / plan / facts / removeFacts / openQuestions / gates / clearGates）",
                 ));
             }
             if session.state_writes >= MAX_STATE_WRITES_PER_RUN {

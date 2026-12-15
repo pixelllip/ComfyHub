@@ -341,6 +341,9 @@ CREATE TABLE IF NOT EXISTS ai_runs (
   prompt_version       TEXT    NULL,
   retry_of_run_id      TEXT    NULL,
   reasoning_effort     TEXT    NULL,
+  prompt_hash          TEXT    NULL,
+  history_hash         TEXT    NULL,
+  prompt_parts         TEXT    NULL,
   error_code           TEXT    NULL,
   error_message        TEXT    NULL,
   usage_json           TEXT    NULL,
@@ -918,4 +921,4 @@ BEGIN INSERT INTO _sync_log(tbl,pk,op,at) VALUES ('ai_tool_calls', OLD.id, 'dele
 --   `comfy_list_recipes` / `comfy_get_recipe` 就能带着"这些节点是干什么的、作者怎么说的"一起给模型，
 --   省掉为同一件事再发一轮 `/object_info` 查询（那是兆字节级响应）。老库补上后是空对象 =
 --   "学的时候没存过"，重新学一次同一份工作流就补上。
-PRAGMA user_version = 16;
+PRAGMA user_version = 17;

@@ -433,8 +433,8 @@ async fn run_once(
     // 系统提示的渲染。做成可重入的闭包，是为了下面"上下文预算把带附件的消息裁掉之后，
     // 那一行『本次请求附带图片附件』要跟着改成『无』"（否则模型会以为它看到了没发出去的图）。
     let local_date = crate::ai::run_kit::local_date(state)?;
-    let render_system = |has_inlined: bool| -> String {
-        let mut prompt = crate::ai::system_prompt::render(
+    let render_system = |has_inlined: bool| -> crate::ai::system_prompt::Rendered {
+        let mut rendered = crate::ai::system_prompt::render(
             &provider.display_name,
             &provider.api,
             &model.id,
@@ -453,32 +453,47 @@ async fn run_once(
             model.input_modalities.iter().any(|m| m == "image"),
             nsfw,
         );
+        // 用户用 `/名字` 显式选中的技能：正文进**稳定段**（它是规则，不是数据），
+        // 所以只在真的用了它的那一跑里变一次 —— 这类跑很少（2026-12-13 审计：
+        // 影响面小），值得为"指令要贴在规则区"付这点缓存代价。
         if !explicit_skills.is_empty() {
-            prompt.push_str("\n\n## 本次用户显式调用的技能（已加载，直接按它执行）\n");
+            rendered.stable.push_str("\n\n## 本次用户显式调用的技能（已加载，直接按它执行）\n");
             for (name, version, body) in &explicit_skills {
                 let ver = version
                     .as_deref()
                     .map(|v| format!(" version=\"{v}\""))
                     .unwrap_or_default();
-                prompt.push_str(&format!(
+                rendered.stable.push_str(&format!(
                     "用户这条消息手动选择了技能「{name}」。完整规则如下：\n<skill_content name=\"{name}\"{ver}>\n{body}\n</skill_content>\n"
                 ));
             }
         }
-        prompt
+        rendered
     };
-    let mut system_prompt = render_system(has_inlined_attachments);
+    let mut rendered = render_system(has_inlined_attachments);
 
     // ---- 上下文预算（S1b，2026-12-08）--------------------------------------
     //
-    // 只按模型**声明的** `context_window` 收紧；没声明就保持"全量历史"（改造前的行为）。
-    // 超预算时按整条消息丢最旧的，省略的条数会写进系统提示 —— 不许静默
+    // 超预算时按整条消息丢最旧的，省略的条数会写进实时数据段 —— 不许静默
     // （见 `crate::ai::context` 模块头）。
-    let plan_for = |prompt: &str| {
-        crate::ai::context::budget_tokens(model.context_window, prompt, model.max_output_tokens)
-            .map(|budget| crate::ai::context::plan(&history, budget))
+    //
+    // ⚠ 2026-12-14：模型**没声明** `context_window` 时不再"全量发送"，改用
+    // [`crate::ai::context::DEFAULT_CONTEXT_WINDOW`]。真库里 40 个模型一个都没声明，
+    // 于是裁剪从来没生效过：4 条消息的会话一跑发 11 次、合计 87 万输入 token。
+    // `context_window_declared` 只用于日志措辞（说清楚这是默认值还是模型自己声明的）。
+    let context_window_declared = model.context_window.filter(|w| *w > 0);
+    let context_window = context_window_declared.unwrap_or(crate::ai::context::DEFAULT_CONTEXT_WINDOW);
+    let plan_for = |rendered: &crate::ai::system_prompt::Rendered| {
+        // 预算按**实际发出去的两段**一起算：实时数据段虽然排在历史之后，
+        // 它占的窗口一样是真的（少算它等于预算超支而不自知）。
+        crate::ai::context::budget_tokens(
+            Some(context_window),
+            &rendered.full(),
+            model.max_output_tokens,
+        )
+        .map(|budget| crate::ai::context::plan(&history, budget))
     };
-    let mut context_plan = plan_for(&system_prompt);
+    let mut context_plan = plan_for(&rendered);
     if let Some(plan) = context_plan {
         if plan.is_trimmed() {
             let kept_has_inline = history[plan.keep_from..].iter().any(|message| {
@@ -490,30 +505,43 @@ async fn run_once(
             });
             if kept_has_inline != has_inlined_attachments {
                 has_inlined_attachments = kept_has_inline;
-                system_prompt = render_system(has_inlined_attachments);
-                context_plan = plan_for(&system_prompt);
+                rendered = render_system(has_inlined_attachments);
+                context_plan = plan_for(&rendered);
             }
         }
     }
     let history_from = if let Some(plan) = context_plan {
         if plan.is_trimmed() {
-            system_prompt.push_str(&crate::ai::context::omission_note(history.len(), &plan));
+            // 省略说明挂在**实时数据段**（它的条数每次裁剪都可能变，进前缀就是新的抖动源）。
+            rendered
+                .volatile
+                .push_str(&crate::ai::context::omission_note(history.len(), &plan));
             eprintln!(
                 "[ai] 上下文预算：会话 {conversation_id} 共 {} 条消息，本次发送 {} 条（估算 {} tokens，context_window={:?}）",
                 history.len(),
                 history.len() - plan.omitted_messages,
                 plan.estimated_tokens,
-                model.context_window,
+                context_window,
+            );
+            eprintln!(
+                "[ai] 上下文预算用的窗口：{context_window}（{}）",
+                if context_window_declared.is_some() {
+                    "模型声明"
+                } else {
+                    "模型没声明，按默认下限"
+                }
             );
         }
         plan.keep_from
     } else {
         0
     };
+    // 拆成两段：稳定段进系统轮（前缀），实时数据段要在**历史之后**单独成一轮。
+    let (stable_prompt, volatile_tail) = (rendered.stable, rendered.volatile);
 
     let mut turns = vec![ChatTurn {
         role: "system".into(),
-        content: system_prompt,
+        content: stable_prompt,
         ..Default::default()
     }];
 
@@ -596,9 +624,18 @@ async fn run_once(
         }
     }
 
+    // 历史轮到哪为止：**在长期记忆那一段之前**。
+    // 指纹要把"历史"与"实时数据段"分开算，才能指出是谁变了；缓存断点（`cache_anchor`）
+    // 也打在这里 —— 下面那两段都是"按这一跑变化"的内容，标在它们后面等于白标。
+    let history_end = turns.len();
+
     // 长期记忆里"更早、没有放进系统提示"的那部分：按这次提问挑几条，附在提问之后。
     // **不塞进系统提示** —— 系统提示后面紧跟整段历史，任何按问题变化的内容都会把
     // 跨 Run 的前缀缓存整段作废（见 `system_prompt.rs` 文件头）。
+    //
+    // ⚠ 它的性质与实时数据段相同（**按这次提问挑**，每跑都可能不同），所以必须排在
+    // `history_end` 之后：算进"历史"的话，缓存断点会落在每跑都变的字节上。
+    let mut related_block = String::new();
     if memory.omitted_entries > 0 {
         let query = history
             .iter()
@@ -623,6 +660,7 @@ async fn run_once(
             5,
         );
         if !related.is_empty() {
+            related_block = related.clone();
             turns.push(ChatTurn {
                 role: "user".into(),
                 content: related,
@@ -630,6 +668,44 @@ async fn run_once(
             });
         }
     }
+
+    // ① 实时数据段：长期记忆 / 会话状态 / 附件标志 / 审批档。
+    //
+    // 位置**在整段历史之后**，所以这一段怎么变都只废它自己，不会把历史一起作废。
+    // 这也是为什么它单独成一轮而不是拼回系统提示：各家的 system 轮都会被适配器提到
+    // 最前面（`provider::protocol`），拼回去等于没搬。
+    //
+    // ⚠ 用 `user` 轮而不是 `system`：Anthropic / Responses 只认"一个 system 字段"，
+    // 第二个 system 轮会被合并到最前面。为了让紧随其后的工具轮配对不乱，
+    // 也不插在历史中间 —— 就挂在历史尾巴上，与参考图那一条用户轮同一个位置。
+    if !volatile_tail.trim().is_empty() {
+        turns.push(ChatTurn {
+            role: "user".into(),
+            content: volatile_tail.clone(),
+            ..Default::default()
+        });
+    }
+    // ② 稳定前缀的缓存断点落在**历史的最后一条**上（Anthropic 的显式缓存用它）。
+    // 实时数据段每跑都变，而唯一的滚动断点若只打在这条实时段上，下一跑那一段一换，
+    // 历史末尾就再也找不到上一跑写下的缓存条目 —— 整段历史按全价重读（2026-12-14 审计）。
+    mark_history_anchor(&mut turns, history_end);
+
+    // ④ 前缀指纹（2026-12-14）：把"这一跑到底发了什么"留在库里。
+    //
+    // 命中率掉下来时，现有线索只够说"没命中"：`prompt_version` 盖不住记忆 / 状态 /
+    // 附件 / 裁剪点，`skill_snapshot` 盖不住整份提示。这里把稳定段、实时数据段、历史
+    // 三段各算一个 hash 落进 `ai_runs`，并在同会话上一跑**变了**的时候打一行日志 ——
+    // 之后"这一跑为什么 0%"是一次查询，不是一轮猜测。
+    //
+    // ⚠ 纯观测：写失败只在日志里说，绝不改这一跑的结局。
+    record_prefix_fingerprint(
+        state,
+        run_id,
+        &turns[0].content,
+        // 被省略的旧记忆也归"每跑都可能变"的那一栏（它按提问挑，不在历史里）。
+        &format!("{volatile_tail}\n{related_block}"),
+        &turns[1..history_end],
+    );
 
     // 系统提示里那段工具说明要跟着实际下发的工具走（`render` 收到的是同一个清单）
     let api = Api::parse(&provider.api).ok_or_else(|| {
@@ -674,7 +750,7 @@ async fn run_once(
     // （Kotlin `ToolContext.hasImageAttachment`，与上面喂给系统提示的是**同一个值**）
     session.has_image_attachment = has_inlined_attachments;
     // 显式调用的技能已经在系统提示里预加载：标记成"已加载"，模型再调 load_skill
-    // 只会得到"已经加载过了"，不会把同一份正文灌第二遍。
+    // 会得到"重读的全文"（可见的重复，不会漏），但不会把同一份正文算成两个技能。
     for (name, _, _) in &explicit_skills {
         session.mark_explicit_skill(name);
     }
@@ -744,7 +820,10 @@ async fn run_once(
             );
         }
 
-        let mut turns_now = turns.clone();
+        // 种子的克隆 + 本跑累积的工具轮，并**在这里**把"已经不是最新一轮"的大工具结果收起来
+        // （规则与判据见 `collapse_stale_tool_results`）。降级只发生在这一处，
+        // 所以实时请求与下一跑的回填看到的是同一份字节 —— 前缀缓存不会因此断掉。
+        let mut turns_now = round_turns(&turns, &trailing);
         // 起标题的指令**按轮决定**：还没摘到标题的那些轮次才带（摘到了就不再提，
         // 否则模型会在后面的轮次里把标记再吐一遍 —— 那行标记就漏进正文了）。
         // 位置固定在系统提示之后（第 2 条）：挂末尾会挡住"最后一条消息是工具结果"这个事实。
@@ -765,7 +844,6 @@ async fn run_once(
                 },
             );
         }
-        turns_now.extend(trailing.iter().cloned());
 
         let outcome = {
             let sink = sink.clone();
@@ -1117,6 +1195,7 @@ async fn run_once(
             tool_call_id: None,
             images: Vec::new(),
             reasoning: Some(round_reasoning).filter(|r| !r.trim().is_empty()),
+            cache_anchor: false,
         });
 
         // 一个一个执行（**串行**：多个调用里只要有一个需要确认，就得按顺序来）
@@ -1195,6 +1274,8 @@ async fn run_once(
             // 是"本轮内可见"的唯一不破前缀缓存的挂点（2026-12-11 审计 R2）。
             // `session_state` 自己已经回读整份状态、`ask_follow_up` 自带收尾摘要，不重复。
             let mut tool_content = outcome.content;
+            // 这一轮有没有在原始结果后面挂过回执（挂过才需要另存一份"发出去的那一份"）。
+            let mut receipt_added = false;
             if outcome.ok && call.name != "session_state" && call.name != "ask_follow_up" {
                 let (snapshot, warning) = crate::ai::session_state::read(
                     &crate::ai::session_state::dir(&storage.join("ai")),
@@ -1208,6 +1289,7 @@ async fn run_once(
                     tool_content.push_str(&format!(
                         "\n\n（{line}；做完就用 `session_state` 把状态改掉）"
                     ));
+                    receipt_added = true;
                     plan_seen_this_run = true;
                     reported_plan_this_run = line;
                 }
@@ -1218,6 +1300,7 @@ async fn run_once(
                         stale_plan_nudge(&snapshot, stale_plan_runs, stale_plan_nudges)
                     {
                         tool_content.push_str(&nudge);
+                        receipt_added = true;
                         stale_plan_nudges += 1;
                     }
                 }
@@ -1241,8 +1324,16 @@ async fn run_once(
                 if let Some(nudge) = kickoff_nudge(state_needs_kickoff, kickoff_nudges, &call.name)
                 {
                     tool_content.push_str(nudge);
+                    receipt_added = true;
                     kickoff_nudges += 1;
                 }
+            }
+            // ② 落库时就存**这一轮真正发出去的那一份**：回执（计划进度 / 催开工）也一起。
+            // 下一跑回填历史时按它逐字节还原，历史从这里开始不再分叉（见 `Sink::set_replay_text`）。
+            if receipt_added {
+                sink.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .set_replay_text(&call_id, &tool_content);
             }
             trailing.push(ChatTurn {
                 role: "tool".into(),
@@ -1251,6 +1342,7 @@ async fn run_once(
                 tool_call_id: Some(call_id.clone()),
                 images: Vec::new(),
                 reasoning: None,
+                cache_anchor: false,
             });
         }
         if !reference_batches.is_empty() {
@@ -2477,6 +2569,27 @@ impl Sink {
         ));
     }
 
+    /// 记下**这一轮真正发给上游的那一份**工具结果正文（②，2026-12-14）。
+    ///
+    /// 为什么不能只存 `outcome.content`：实时请求里工具结果尾部还挂着回执
+    /// （`（计划进度 …；做完就改状态）` / 催开工那句），而 `text` 列存的是**去掉回执的
+    /// 原始结果**。于是下一跑从库里回填时，历史里第一张带回执的工具卡就与上一跑真正
+    /// 发出去的那一份分叉 —— 从那里往后整段按全价重读（见 [`replayed_tool_content`]）。
+    ///
+    /// 存"发出去的那一份"而不是"回执留着的原文"，是因为前者是**事实**：它就是上游
+    /// 看到的那段字节。界面仍然显示 `text`（去掉回执的那一份），不受影响。
+    fn set_replay_text(&mut self, call_id: &str, text: &str) {
+        for (kind, _, tool_call_id, payload) in self.parts.iter_mut().rev() {
+            if kind != "tool_result" || tool_call_id.as_deref() != Some(call_id) {
+                continue;
+            }
+            if let Some(payload) = payload.as_mut().and_then(Value::as_object_mut) {
+                payload.insert("replayText".into(), Value::String(text.to_string()));
+            }
+            return;
+        }
+    }
+
     /// 把**真的附进了上下文**的参考图条目记到那条工具结果上。
     ///
     /// 图本身不落库（一张缩过的 JPEG 也有几十上百 KB，落进 `ai_message_parts` 会把库撑爆），
@@ -2853,6 +2966,7 @@ fn turns_of_with(
                 tool_calls: calls,
                 tool_call_id: None,
                 images: Vec::new(),
+                cache_anchor: false,
                 // ⚠ 思考段**不进正文**（它是展示用的，拼进正文会让模型看到自己的碎片），
                 // 但**要跟着这一轮走**：无状态的 responses / DeepSeek 在思考模式下要求
                 // 把历史轮次的思维链原文回传（`ChatTurn::reasoning`，completions / anthropic
@@ -2869,11 +2983,12 @@ fn turns_of_with(
         for part in message.parts.iter().filter(|p| p.r#type == "tool_result") {
             out.push(ChatTurn {
                 role: "tool".into(),
-                content: replayed_tool_content(part.text.as_deref().unwrap_or_default()),
+                content: replayed_tool_content_of(part),
                 tool_calls: Vec::new(),
                 tool_call_id: part.tool_call_id.clone(),
                 images: Vec::new(),
                 reasoning: None,
+                cache_anchor: false,
             });
         }
         // ★ **重放这一轮看过的参考图**：工具结果里记着路径（`jsonPayload.referenceImages`），
@@ -3022,20 +3137,157 @@ fn turns_of_with(
             tool_call_id: None,
             images,
             reasoning: None,
+            cache_anchor: false,
         });
     }
     // 工具结果：作为**独立的一轮**回填（`role = "tool"` + `tool_call_id`）
     for part in message.parts.iter().filter(|p| p.r#type == "tool_result") {
         out.push(ChatTurn {
             role: "tool".into(),
-            content: replayed_tool_content(part.text.as_deref().unwrap_or_default()),
+            content: replayed_tool_content_of(part),
             tool_calls: Vec::new(),
             tool_call_id: part.tool_call_id.clone(),
             images: Vec::new(),
             reasoning: None,
+            cache_anchor: false,
         });
     }
     out
+}
+
+/// 落一次前缀指纹（④），并把"与同会话上一跑相比哪里变了"打进日志。
+///
+/// `stable` 是系统提示里跨 Run 不变的段，`volatile` 是跟着历史一起发出去的实时数据段，
+/// `turns` 是这一次请求的历史轮（系统轮不算）。三段分开算，所以命没命中都能一句话解释。
+///
+/// ⚠ best-effort：观测失败不许影响这一跑的结局，但**必须在日志里说出来** ——
+/// 静默失败会让"库里没有指纹"看起来像"这一跑没发请求"。
+fn record_prefix_fingerprint(
+    state: &AppState,
+    run_id: &str,
+    stable: &str,
+    volatile: &str,
+    turns: &[crate::provider::protocol::ChatTurn],
+) {
+    let mut history = String::new();
+    for turn in turns.iter().filter(|turn| turn.role != "system") {
+        history.push_str(&turn.role);
+        history.push(':');
+        history.push_str(&turn.content);
+        history.push('\n');
+    }
+    let fingerprint = crate::ai::runs::PromptFingerprint::of(stable, volatile, &history);
+    match crate::ai::runs::record_fingerprint(state, run_id, &fingerprint) {
+        Ok(changed) if !changed.is_empty() => {
+            // 只在这一跑**真的和上一跑不同**时说话：每会话第一跑没有对比对象，
+            // 稳定的时候也不刷屏。
+            eprintln!(
+                "[ai] 前缀变了（Run {run_id}，与同会话上一跑相比）：{}",
+                changed.join("、")
+            );
+        }
+        Ok(_) => {}
+        Err(error) => {
+            eprintln!(
+                "[ai] 前缀指纹没写进库里（Run {run_id}，不影响这一跑）：{}",
+                error.human()
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 大工具结果"读过即降级"（2026-12-14）
+// ---------------------------------------------------------------------------
+//
+// # 为什么
+//
+// 单次请求的上下文里，最贵的一段常常**不是对话**，而是一两条一次性参考资料：
+// 真库实测（`load_skill` 223 条 / 平均 1.5 万字符、最长 4.7 万；`search_style_cards`
+// 平均 1.4 万）。它们产生的那一轮之后，**每一轮都要原样重发一遍**——那个 87 万 token
+// 的跑里，两条结果（29,774 + 21,043 字符）占了后续每轮上下文的一半以上。
+//
+// # 规则（必须同时满足三条，否则宁可不降级）
+//
+// 1. **只降"已经不是最新一轮"的**：最近那一轮的工具结果必须完整 —— 模型正要拿它干活。
+//    判据是"它出现在**最后一个 assistant 轮**之前"（每个 assistant 轮后面跟着它发起的工具结果）。
+// 2. **同一份内容永远降成同一份字节**：降级是 `content` 的纯函数，不看轮次、不看时间。
+//    所以本跑第 3 轮发出去的那一段，与下一跑第 1 轮回填出来的那一段**逐字节相同**，
+//    前缀缓存不会因为"降级时机"而断（这是 ② 那条约束的延续）。
+// 3. **保留开头 + 说明怎么取回**：模型知道这是谁的结果、原文多长、要细节该重新调哪个工具。
+//
+// 豁免名单与阈值都在 [`crate::ai::tool_collapse`]：估算预算那边读的是**同一份**规则，
+// 否则会出现"估算按原文长度、实际只发摘要"——长会话会被多裁，表现是 AI 又忘了刚说过的话。
+use crate::ai::tool_collapse;
+
+/// 这一轮要发出去的轮次：种子 + 本跑累积的工具轮，再按规则降级旧的大结果。
+///
+/// 单独成函数是为了让"拼请求"这件事可以直测：种子 + trailing 的组合方式只有这一处，
+/// 降级也只在这一次发生（历史与实时请求因此永远同一份字节）。
+fn round_turns(seed: &[ChatTurn], trailing: &[ChatTurn]) -> Vec<ChatTurn> {
+    let mut turns = seed.to_vec();
+    turns.extend(trailing.iter().cloned());
+    collapse_stale_tool_results(&mut turns);
+    turns
+}
+
+/// 把"稳定前缀到此为止"标到**历史的最后一条**上（[`ChatTurn::cache_anchor`]）。
+///
+/// `history_end` 是历史之后第一段"每跑都可能变"的内容的下标（实时数据段，或它前面的
+/// 长期记忆摘录）：第 1 条到第 `history_end - 1` 条是历史，第 0 条是系统提示。
+/// 没有历史（只有系统提示 + 那些段）时什么都不做 —— 那时缓存前缀只有系统提示，
+/// 标在后面那些段上等于没标。
+fn mark_history_anchor(turns: &mut [ChatTurn], history_end: usize) {
+    if history_end > 1 {
+        turns[history_end - 1].cache_anchor = true;
+    }
+}
+
+/// 把"已经不是最新一轮"的大工具结果收成一段摘要（规则见上面那段注释）。
+fn collapse_stale_tool_results(turns: &mut [ChatTurn]) {
+    // 最后一个 assistant 轮 = 最近那一轮的开头：它之后的工具结果属于这一轮，必须完整。
+    let Some(last_assistant) = turns.iter().rposition(|turn| turn.role == "assistant") else {
+        return;
+    };
+    // 工具名在**发起它的 assistant 轮**上（`tool_calls[].id → name`）；降级后的说明要能点名。
+    let mut names: HashMap<String, String> = HashMap::new();
+    for turn in turns.iter().filter(|turn| turn.role == "assistant") {
+        for call in &turn.tool_calls {
+            names.insert(call.id.clone(), call.name.clone());
+        }
+    }
+    for turn in &mut turns[..last_assistant] {
+        if turn.role != "tool" {
+            continue;
+        }
+        let name = turn
+            .tool_call_id
+            .as_deref()
+            .and_then(|id| names.get(id))
+            .map(String::as_str)
+            .unwrap_or("");
+        if !tool_collapse::should_collapse(name, &turn.content) {
+            continue;
+        }
+        turn.content = tool_collapse::collapsed(name, &turn.content);
+    }
+}
+
+/// 历史里的工具结果 → 回填给上游的正文（②，2026-12-14）。
+///
+/// ⚠ 这里只管"回填用哪一份"；要不要**降级**由 [`collapse_stale_tool_results`] 在拼请求时
+/// 统一决定（两边同一套规则，所以历史与实时请求仍然逐字节一致）。
+///
+/// **优先读 `jsonPayload.replayText`**：那是这一轮**真正发出去的那一份**（含当时的回执），
+/// 逐字节还原才能让下一跑的前缀一路命中到历史末尾。老数据没有这个键时回落到
+/// [`replayed_tool_content`]（按今天的措辞翻新旧回执）—— 行为与改造前一致。
+fn replayed_tool_content_of(part: &AiMessagePartDto) -> String {
+    part.json_payload
+        .as_ref()
+        .and_then(|payload| payload.get("replayText"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| replayed_tool_content(part.text.as_deref().unwrap_or_default()))
 }
 
 /// 历史里的工具结果 → 回填给上游的正文（去掉/翻新本轮内附加的回执，见 [`receipt_of`]）。

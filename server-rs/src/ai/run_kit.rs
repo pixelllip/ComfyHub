@@ -9,6 +9,7 @@
 //! | 字段 | 真源（本仓 Rust 侧的落点） |
 //! | --- | --- |
 //! | `systemPrompt` | [`crate::ai::system_prompt::render`]（整段渲染好的正文） |
+//! | `systemPromptTail` | 同一份渲染里的**实时数据段**（它是 `systemPrompt` 的后缀，2026-12-14） |
 //! | `promptVersion` | `nsfw_prompt::PROMPT_VERSION`（改提示词**必须** bump，R12） |
 //! | `nsfwEnabled` | `app_settings` 的 `ai.nsfw`（决定注不注入 `NsfwPrompt` 那一段） |
 //! | `tools[]` | [`crate::tools::mobile_tools::MOBILE_TOOLS`]（= Kotlin `ToolRegistry.toolsFor(MOBILE)`）+ 策略 deny 剔除 |
@@ -30,6 +31,10 @@
 //!
 //! ⚠ 已知边界（与 Kotlin 一致）：`systemPrompt` 是"取 kit 那一刻"渲染的正文，
 //! 附件说明按"无"渲染；provider/model 缺省取桌面第一个启用的。
+//!
+//! ⚠ `systemPromptTail` 是**兼容性关键**：老客户端不认识这个键，会把整段正文放进系统轮
+//! （行为与改造前一致）；新客户端按它把实时数据段挪到历史之后（两端同一个位置）。
+//! 所以这个键只许**追加**、不许改 `systemPrompt` 的既有含义。
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -298,6 +303,15 @@ pub struct RunKitDto {
     pub kit_version: String,
     pub schema_version: i64,
     pub system_prompt: String,
+    /// 实时数据段（①，2026-12-14）：它是 [`RunKitDto::system_prompt`] 的**后缀**。
+    ///
+    /// 手机按它把正文拆成两段：`systemPrompt` 去掉这个后缀进系统轮，
+    /// 后缀本身挂在**历史之后**。老客户端没有这个键 → 空串，仍然整段用
+    /// （行为与改造前一致，一条记忆都不丢）。
+    ///
+    /// ⚠ 用"后缀原文"而不是偏移：偏移要么按字节（Kotlin 的 `substring` 不能用）、
+    /// 要么按 UTF-16 码元（Rust 这边算错就切在汉字中间）。字符串自带切法，两边都不会错。
+    pub system_prompt_tail: String,
     pub prompt_version: String,
     pub nsfw_enabled: bool,
     pub tools: Vec<Value>,
@@ -350,7 +364,7 @@ pub fn build(
         .map(|arr| arr.iter().any(|v| v.as_str() == Some("image")))
         .unwrap_or(false);
 
-    let system_prompt = system_prompt::render(
+    let rendered = system_prompt::render(
         &provider.display_name,
         &provider.api,
         &model_id,
@@ -380,6 +394,11 @@ pub fn build(
         model_sees_images,
         nsfw,
     );
+    // ① 手机与桌面**同一份拆分**：`systemPrompt` 仍是完整的正文（老客户端照旧整段塞进
+    // 系统轮，行为不变、记忆一句不少），`systemPromptTail` 是它的**后缀**，
+    // 新客户端据此把它挪到历史之后（见 `android/.../HarnessRunner.kt`）。
+    let system_prompt_tail = rendered.volatile.clone();
+    let system_prompt = rendered.full();
 
     let models = models_json(state, provider_override)?;
 
@@ -387,6 +406,7 @@ pub fn build(
         kit_version,
         schema_version: SCHEMA_VERSION,
         system_prompt,
+        system_prompt_tail,
         prompt_version: nsfw_prompt::PROMPT_VERSION.to_string(),
         nsfw_enabled: nsfw,
         tools: parts.tools_array,

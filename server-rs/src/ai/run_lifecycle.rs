@@ -132,7 +132,8 @@ pub struct ModelRow {
     pub thinking_efforts: std::collections::BTreeMap<String, String>,
     pub thinking_format: Option<String>,
     pub max_output_tokens: Option<i64>,
-    /// `ai_models.context_window`（上下文预算用它；没声明就**不裁剪**历史）。
+    /// `ai_models.context_window`（上下文预算用它；**没声明就按默认下限**
+    /// [`crate::ai::context::DEFAULT_CONTEXT_WINDOW`] 算，不再全量发送）。
     pub context_window: Option<i64>,
     /// `ai_models.input_modalities`（附件那一层要判"这个模型吃不吃图"）
     pub input_modalities: Vec<String>,

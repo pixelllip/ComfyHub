@@ -16,8 +16,25 @@
 //!
 //! 估算刻意保守：非 ASCII 按 1 字符 / token，ASCII 按 4 字符 / token，再乘安全系数。
 //! 宁可早一点省，也不要估少了被上游拒绝。
+//!
+//! # 2026-12-14：没声明的模型改用 [`DEFAULT_CONTEXT_WINDOW`]
+//!
+//! 上面第 1 条的"没声明就不裁剪"在真库上被证伪了：40 个模型**一个都没声明**
+//! `context_window` / `max_output_tokens`（自定义网关进来的模型不会有这两个数），
+//! 于是裁剪**从来没有发生过** —— 4 条消息的会话，一跑就发了 11 次、合计 87 万输入 token，
+//! 单次请求约 8 万。再长一点就是"上游 400"或账单翻倍，而且没有任何提示。
+//!
+//! 所以改成：**没声明就按保守下限算**。这不是"发明能力"，是"给未知能力留安全边际"：
+//! 128000 是这一代常用模型的下限（再小的多是老模型），而按它裁剪**永远不会让请求变大** ——
+//! 有声明时仍以声明为准。
 
 use crate::ai::conversations::AiMessageDto;
+
+/// 模型没声明 `context_window` 时用的保守窗口。
+///
+/// 取值理由见模块头：128K 是当前常用模型的下限；真实窗口更大的模型，用户填上就会放宽。
+/// ⚠ 改这个数会让所有"没声明"的模型重新裁一次历史，属于行为变化（不是纯观测）。
+pub const DEFAULT_CONTEXT_WINDOW: i64 = 128_000;
 
 /// 给输出与工具往返留的默认余量（模型没声明 `max_output_tokens` 时用）。
 pub const DEFAULT_OUTPUT_RESERVE: usize = 4_096;
@@ -46,18 +63,49 @@ pub fn estimate_tokens(text: &str) -> usize {
 /// 与 `executor::turns_of_with` 同口径：助手轮只算 `parts` 里的正文与工具负载
 /// （`message.text` 是同一段话的终稿副本，算两遍会把预算估成两倍）；用户轮在没有块时
 /// 才回落到 `message.text`。每条另加一点角色 / 分隔开销。
+///
+/// ⚠ **工具结果按"收起之后"的长度算**（`crate::ai::tool_collapse`）：真的发出去的就是
+/// 那一份。按原文算会把长会话估成十几倍大、于是多裁历史（表现是"AI 又忘了刚才说过的话"）。
 pub fn estimate_message(message: &AiMessageDto) -> usize {
     let mut total = 8;
     if message.parts.is_empty() {
         total += estimate_tokens(&message.text);
         return total;
     }
+    // 工具名在**发起它的那条块**上（`jsonPayload.name`），降级要按名字决定豁不豁免。
+    let mut tool_names: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+    for part in &message.parts {
+        if part.r#type != "tool_call" {
+            continue;
+        }
+        let (Some(id), Some(payload)) = (part.tool_call_id.as_deref(), part.json_payload.as_ref())
+        else {
+            continue;
+        };
+        if let Some(name) = payload.get("name").and_then(|v| v.as_str()) {
+            tool_names.insert(id, name);
+        }
+    }
     for part in &message.parts {
         if let Some(text) = part.text.as_deref() {
-            total += estimate_tokens(text);
+            if part.r#type == "tool_result" {
+                let name = part
+                    .tool_call_id
+                    .as_deref()
+                    .and_then(|id| tool_names.get(id).copied())
+                    .unwrap_or("");
+                // 收起来的正文里中文占多数，按 1 字符 1 token 估（与 `estimate_tokens` 同口径）。
+                total += crate::ai::tool_collapse::collapsed_chars(name, text);
+            } else {
+                total += estimate_tokens(text);
+            }
         }
-        if let Some(payload) = part.json_payload.as_ref() {
-            total += estimate_tokens(&payload.to_string());
+        // 工具结果块的 `jsonPayload` **不发上游**（模型只看到 `text`）：里面还有 `replayText`
+        // 这一份正文副本（②），按它算等于把同一条结果算两遍，长会话会被多裁一次。
+        if part.r#type != "tool_result" {
+            if let Some(payload) = part.json_payload.as_ref() {
+                total += estimate_tokens(&payload.to_string());
+            }
         }
     }
     total
@@ -65,7 +113,9 @@ pub fn estimate_message(message: &AiMessageDto) -> usize {
 
 /// 这次请求能给历史留多少 token。
 ///
-/// `context_window` 缺失或不大于 0 → `None`（不裁剪）。
+/// `context_window` 缺失或不大于 0 → **按 [`DEFAULT_CONTEXT_WINDOW`] 算**（不再"不裁剪"，
+/// 理由见模块头）；调用方也可以自己先 `unwrap_or` 再传 [`Some`]（执行器就是这么做的，
+/// 它还要把生效值写进日志）。
 /// 系统提示与输出预留之后剩下的部分再用 [`SAFETY_PERCENT`] 打折；
 /// 如果连一个很小的窗口都装不下，仍然返回 `Some(0)`，由 [`plan`] 保证至少留下
 /// 最后一条用户消息（而不是直接丢掉整轮提问）。
@@ -74,7 +124,9 @@ pub fn budget_tokens(
     system_prompt: &str,
     max_output_tokens: Option<i64>,
 ) -> Option<usize> {
-    let window = context_window.filter(|w| *w > 0)? as usize;
+    let window = context_window
+        .filter(|w| *w > 0)
+        .unwrap_or(DEFAULT_CONTEXT_WINDOW) as usize;
     let output = max_output_tokens
         .filter(|n| *n > 0)
         .map(|n| n as usize)

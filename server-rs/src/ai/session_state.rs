@@ -43,6 +43,13 @@ pub const MAX_OPEN_QUESTIONS: usize = 10;
 pub const MAX_QUESTION_CHARS: usize = 300;
 /// 这个会话里加载过的 Skill 最多记几条（满了挤掉最旧的一条，并如实说明）。
 pub const MAX_LOADED_SKILLS: usize = 24;
+/// 自检闸门最多几条（Skill 声明的 + 模型自己补的，一起算）。
+pub const MAX_GATES: usize = 12;
+/// 一条闸门的名字上限。
+pub const MAX_GATE_LABEL_CHARS: usize = 60;
+/// 勾"已通过"时那句话的上限，以及**下限**（低于下限等于没写证据，直接拒）。
+pub const MAX_GATE_EVIDENCE_CHARS: usize = 300;
+pub const MIN_GATE_EVIDENCE_CHARS: usize = 8;
 
 /// 计划里的一步。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +94,28 @@ pub struct LoadedSkill {
     pub at: String,
 }
 
+/// 一条**必须过完才能提交**的自检闸门。
+///
+/// 为什么它不是 `plan` 的一步：计划的 `done` 是模型自己说"这步做完了"，
+/// 而闸门要回答"**怎么**过的"——没有一句证据就不许标 passed，而且它在
+/// `comfy_submit` 入口被真的检查（见 `tools.rs` 的 `submit_gate`）。
+/// 名字由 Skill 的 frontmatter `audit-gates` 登记（`load_skill` 顺手写），
+/// 模型只负责逐条勾选并留证据。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Gate {
+    /// 闸门名（唯一键；与 Skill 里声明的那一串逐字对应）。
+    pub label: String,
+    /// `pending` / `passed`
+    pub status: String,
+    /// 过闸时写的证据（`passed` 必填，否则不认）。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub evidence: String,
+    /// 谁登记的：`skill:prompt-engine` / `model`（界面上分得清来源）。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
+}
+
 /// 一个会话的状态。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -113,6 +142,9 @@ pub struct SessionState {
     pub counters: BTreeMap<String, u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub open_questions: Vec<String>,
+    /// 必须过完才能提交的自检闸门（`load_skill` 按 Skill 声明登记）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gates: Vec<Gate>,
 }
 
 impl SessionState {
@@ -126,6 +158,7 @@ impl SessionState {
             && self.facts.is_empty()
             && self.loaded_skills.is_empty()
             && self.open_questions.is_empty()
+            && self.gates.is_empty()
     }
 
     /// 还没有任务与计划：该给"开工引导"。
@@ -140,6 +173,16 @@ impl SessionState {
     /// 计划完成了几步（界面显示 `3/5` 用）。
     pub fn done_steps(&self) -> usize {
         self.plan.iter().filter(|s| s.status == "done").count()
+    }
+
+    /// 还没过的闸门（按登记顺序）。
+    pub fn pending_gates(&self) -> impl Iterator<Item = &Gate> {
+        self.gates.iter().filter(|g| g.status != "passed")
+    }
+
+    /// 已过几条（界面与提示词共用）。
+    pub fn passed_gates(&self) -> usize {
+        self.gates.iter().filter(|g| g.status == "passed").count()
     }
 }
 
@@ -156,6 +199,72 @@ impl StateFailure {
             code,
             message: message.into(),
         }
+    }
+}
+
+/// 登记一批自检闸门（`load_skill` 按 Skill 的 `audit-gates` 调用）。
+///
+/// 幂等：同名的不重复加，也**不重置已有的 passed** —— 重新加载同一份 Skill
+/// 不该把已经勾过的闸门打回待办。返回 `Some(说明)` 表示有条数上限挡下了几条，
+/// 这句要原样交给模型（"记着的东西悄悄少了"是排查不出来的那类问题）。
+pub fn register_gates(
+    state: &mut SessionState,
+    labels: &[String],
+    source: &str,
+) -> Option<String> {
+    let mut added: Vec<String> = Vec::new();
+    let mut dropped: Vec<String> = Vec::new();
+    for label in labels {
+        let label = label.trim();
+        if label.is_empty() {
+            continue;
+        }
+        if state.gates.iter().any(|g| g.label == label) {
+            continue;
+        }
+        if state.gates.len() >= MAX_GATES {
+            dropped.push(label.to_string());
+            continue;
+        }
+        state.gates.push(Gate {
+            label: label.to_string(),
+            status: "pending".to_string(),
+            evidence: String::new(),
+            source: source.to_string(),
+        });
+        added.push(label.to_string());
+    }
+    let mut parts: Vec<String> = Vec::new();
+    if !added.is_empty() {
+        parts.push(format!(
+            "已登记自检闸门：{}（没过完 comfy_submit 会被拒；过一条就调 \
+             session_state(gates=[…]) 标 passed，并写一句 evidence）",
+            added.join("、")
+        ));
+    }
+    if !dropped.is_empty() {
+        parts.push(format!(
+            "自检闸门已达上限 {MAX_GATES} 条，这几条没登记：{}",
+            dropped.join("、")
+        ));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("\n"))
+    }
+}
+
+/// 本会话还没过的闸门名（`comfy_submit` 入口用）。
+///
+/// 读不到状态就当没有闸门：这个检查是**保护**不是权限，磁盘读失败不该把用户
+/// 挡在提交之外（`Loaded::Unreadable` 已经会在别处如实报警）。
+pub fn pending_gate_labels(dir: &Path, conversation_id: &str) -> Vec<String> {
+    match load(dir, conversation_id) {
+        Loaded::Ok(state) | Loaded::Missing(state) => {
+            state.pending_gates().map(|g| g.label.clone()).collect()
+        }
+        Loaded::Unreadable(_) => Vec::new(),
     }
 }
 
@@ -484,6 +593,11 @@ pub fn apply_update_from(
                 format!("当前任务太长（上限 {MAX_TASK_CHARS} 字），说一句话概括即可"),
             ));
         }
+        // 任务换了 = 上一单作废：上一单没勾完的闸门不许把新任务一起卡死。
+        // 同一次写入里若还带了 `gates`，它们会在下面按新任务重新登记。
+        if !state.task.trim().is_empty() && state.task != task {
+            state.gates.clear();
+        }
         state.task = task.to_string();
     }
 
@@ -642,6 +756,93 @@ pub fn apply_update_from(
         state.open_questions = out;
     }
 
+    // 自检闸门：按 label upsert；`passed` 必须带证据，否则整次更新拒掉。
+    if let Some(gates) = object.get("gates") {
+        let Some(gates) = gates.as_array() else {
+            return Err(StateFailure::new("INVALID_ARGUMENT", "gates 必须是数组"));
+        };
+        for item in gates {
+            let label = item
+                .get("label")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or_default();
+            if label.is_empty() {
+                return Err(StateFailure::new(
+                    "INVALID_ARGUMENT",
+                    "gates 里每一条都要有非空的 label（闸门名要逐字对得上）",
+                ));
+            }
+            if label.encode_utf16().count() > MAX_GATE_LABEL_CHARS {
+                return Err(StateFailure::new(
+                    "INVALID_ARGUMENT",
+                    format!("闸门名太长（上限 {MAX_GATE_LABEL_CHARS} 字）：{label}"),
+                ));
+            }
+            let status = item
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("pending")
+                .trim()
+                .to_ascii_lowercase();
+            if !matches!(status.as_str(), "pending" | "passed") {
+                return Err(StateFailure::new(
+                    "INVALID_ARGUMENT",
+                    format!("闸门状态只能是 pending / passed：{status}"),
+                ));
+            }
+            let evidence = item
+                .get("evidence")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or_default();
+            if evidence.encode_utf16().count() > MAX_GATE_EVIDENCE_CHARS {
+                return Err(StateFailure::new(
+                    "INVALID_ARGUMENT",
+                    format!("证据太长（上限 {MAX_GATE_EVIDENCE_CHARS} 字）"),
+                ));
+            }
+            if status == "passed"
+                && evidence.encode_utf16().count() < MIN_GATE_EVIDENCE_CHARS
+            {
+                return Err(StateFailure::new(
+                    "GATE_EVIDENCE_REQUIRED",
+                    format!(
+                        "闸门「{label}」标 passed 时必须写 evidence（至少 {MIN_GATE_EVIDENCE_CHARS} 字）：\
+                         你是怎么过的？没写证据的勾选不算过。"
+                    ),
+                ));
+            }
+            if let Some(existing) = state.gates.iter_mut().find(|g| g.label == label) {
+                existing.status = status;
+                if !evidence.is_empty() {
+                    existing.evidence = evidence.to_string();
+                }
+            } else {
+                if state.gates.len() >= MAX_GATES {
+                    return Err(StateFailure::new(
+                        "STATE_GATES_FULL",
+                        format!("自检闸门已有 {MAX_GATES} 条（上限），先 clearGates 清掉上一单的"),
+                    ));
+                }
+                state.gates.push(Gate {
+                    label: label.to_string(),
+                    status,
+                    evidence: evidence.to_string(),
+                    source: source.to_string(),
+                });
+            }
+        }
+    }
+
+    if object
+        .get("clearGates")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        state.gates.clear();
+    }
+
     Ok(())
 }
 
@@ -754,6 +955,31 @@ fn render_body(state: &SessionState) -> String {
         out.push_str("当前任务：");
         out.push_str(state.task.trim());
         out.push('\n');
+    }
+    // 闸门排在计划之前：注入超限是从**尾部**删的，排后面等于第一个被丢，
+    // 而它们恰恰是"不做完就不许提交"的那一段（与 `open_questions` 前移同一个理由）。
+    if !state.gates.is_empty() {
+        let pending: Vec<&Gate> = state.pending_gates().collect();
+        if pending.is_empty() {
+            out.push_str(&format!(
+                "自检闸门：{}/{} 已全部通过，可以提交。\n",
+                state.gates.len(),
+                state.gates.len()
+            ));
+        } else {
+            out.push_str(&format!(
+                "自检闸门（{}/{} 已过；没过完不许调 comfy_submit）：\n",
+                state.passed_gates(),
+                state.gates.len()
+            ));
+            for gate in pending {
+                out.push_str(&format!("- [待过] {}\n", gate.label));
+            }
+            out.push_str(
+                "过一条就调 session_state(gates=[{label, status:\"passed\", evidence}])\
+                 —— evidence 至少 8 字，写你是怎么过的。\n",
+            );
+        }
     }
     if !state.plan.is_empty() {
         out.push_str(&format!(

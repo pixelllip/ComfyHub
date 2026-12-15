@@ -189,7 +189,7 @@ fn conversation_missing(id: &str) -> ApiError {
 /// 用户消息一条都不精简：它们的 `parts` 里是附件与卡片引用，界面一进来就要画。
 pub const BODY_TAIL_MESSAGES: usize = 6;
 
-/// 单块正文超过这个字符数才值得精简（短块留在原位，省掉一次往返）。
+/// 单块**负载 / 工具参数**超过这个字符数才算重（正文块不截，见 [`placeholder_part`]）。
 pub const BODY_PART_KEEP_CHARS: usize = 400;
 
 /// `GET /api/ai/messages/{id}/body-parts`：一条消息的**完整**有序块。
@@ -233,9 +233,9 @@ pub fn list_body_parts(
 /// 所以界面按流顺序排版的结果与完整版一模一样 —— 思考段、工具卡的位置都不会错。
 ///
 /// 每个块只保留**界面真用得上的那一小块**：
-///   * `text`：只留开头 [`BODY_PART_KEEP_CHARS`] 个字符（气泡上看的正是开头，
-///     而一段工具循环里的阶段性正文经常有六七千字 —— 全留着仍然是大头）；
-///     `message.text`（终稿正文）**原样全给**，见下面的 ⚠；
+///   * `text` **原样全留**：正文是用户真正要读的内容，截成开头 + 省略号会让人以为
+///     回复被压缩了（2026-12-15 用户报："原本那轮回复有很长一段，过一段时间就变成
+///     省略号截断"）。`message.text` 也照旧全给；
 ///   * `step` / `mention` / `attachment` 原样留下（都很短）；
 ///   * `tool_call`：`jsonPayload` 换成 `{name, truncated: true}` —— 工具卡上要的是
 ///     名字，参数（常常是一整份提示词 + 工作流覆盖项，几 KB）等展开时再取；
@@ -245,8 +245,8 @@ pub fn list_body_parts(
 ///   * `reasoning` / `tool_result` 的正文（几万字）一律置空。
 ///
 /// ⚠ **用户消息与尾部那几条一个字节都不动**，而且 **`message.text` 永远给全**：
-/// 正文块被截短的那几条，气泡会退回用 `text` 整段渲染 —— 所以"不展开也读得懂这段
-/// 对话"这件事不依赖任何一次额外请求。
+/// 正文块也永远给全 —— 所以"不展开也读得懂这段对话"这件事不依赖任何一次额外请求，
+/// 也不会在滚动时看到被截成省略号的回复。
 pub fn truncate_older_bodies(messages: &mut [AiMessageDto]) {
     let keep_from = messages.len().saturating_sub(BODY_TAIL_MESSAGES);
     for message in messages.iter_mut().take(keep_from) {
@@ -264,17 +264,15 @@ pub fn truncate_older_bodies(messages: &mut [AiMessageDto]) {
     }
 }
 
-/// 这一块值不值得精简：正文超过 [`BODY_PART_KEEP_CHARS`]，或者负载本身就很大。
+/// 这一块值不值得精简：负载本身就很大，或者类型注定很重（思考 / 工具输出）。
+///
+/// 正文块不算在内：它在 [`placeholder_part`] 里**原样保留**，不参与精简。
 fn is_heavy_part(part: &AiMessagePartDto) -> bool {
-    let text_heavy = part
-        .text
-        .as_deref()
-        .is_some_and(|t| t.chars().count() > BODY_PART_KEEP_CHARS);
     let payload_heavy = part
         .json_payload
         .as_ref()
         .is_some_and(|v| v.to_string().chars().count() > BODY_PART_KEEP_CHARS);
-    text_heavy || payload_heavy || part.r#type == "reasoning" || part.r#type == "tool_result"
+    payload_heavy || part.r#type == "reasoning" || part.r#type == "tool_result"
 }
 
 /// 一个块的"位置占位"（保留排版与卡片需要的东西，丢掉大段正文）。
@@ -311,8 +309,8 @@ fn placeholder_part(part: &AiMessagePartDto) -> AiMessagePartDto {
     let text = match part.r#type.as_str() {
         // 思考 / 工具输出原文：几万字，展开时再取
         "reasoning" | "tool_result" => None,
-        // 正文：只留开头一段（气泡上看到的正是开头；整段正文仍在 `message.text` 里）
-        "text" => part.text.as_deref().map(head_of),
+        // 正文：原样全留 —— 用户要读的就是它，不能截成"开头 + 省略号"
+        "text" => part.text.clone(),
         // 环节 / 卡片引用：原样留下（都很短）
         _ => part.text.clone(),
     };
@@ -323,15 +321,6 @@ fn placeholder_part(part: &AiMessagePartDto) -> AiMessagePartDto {
         tool_call_id: part.tool_call_id.clone(),
         json_payload: payload,
     }
-}
-
-/// 一段正文的开头 [`BODY_PART_KEEP_CHARS`] 个字符（`chars()` 按码位取，不会切开代理对）。
-fn head_of(text: &str) -> String {
-    let mut out: String = text.chars().take(BODY_PART_KEEP_CHARS).collect();
-    if text.chars().count() > BODY_PART_KEEP_CHARS {
-        out.push('…');
-    }
-    out
 }
 
 /// `tool_call` / `tool_result` 块上的工具名（没有就空串）。

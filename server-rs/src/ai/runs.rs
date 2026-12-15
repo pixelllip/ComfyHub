@@ -1320,5 +1320,149 @@ fn json_string(value: &str) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "\"\"".into())
 }
 
+// ---------------------------------------------------------------------------
+// 前缀指纹（④，2026-12-14）
+// ---------------------------------------------------------------------------
+//
+// # 为什么要有它
+//
+// 前缀缓存的命中率掉下来时，现有证据只够说"这一跑没命中"，说不出**为什么**：
+// `prompt_version` 只覆盖规则正文、`skill_snapshot` 只覆盖技能层，而真正每天都在抖的
+// 是长期记忆段、会话状态段、附件标志与上下文裁剪点。加了这三列之后，
+// "这一跑为什么 0%" 从猜测变成一次 SQL 查询。
+//
+// # 三列各管什么
+//
+// | 列 | 内容 |
+// | --- | --- |
+// | `prompt_hash` | 稳定段（规则 / 工具清单 / Skills 目录 / 人格段）的 sha256 |
+// | `history_hash` | 这一次请求里历史轮的 sha256（不含稳定段与实时数据段） |
+// | `prompt_parts` | 逐段的 hash 与几个"会抖的开关"（附件、裁剪条数），用来定位变在哪 |
+//
+// ⚠ 写入是 **best-effort**（它只是观测）：写失败要在日志里如实说，
+// 但不许把一跑本来会成功的 Run 改判成失败。
+
+/// 一次 Run 发出去的前缀指纹。
+#[derive(Debug, Clone)]
+pub struct PromptFingerprint {
+    /// 稳定段（系统提示里跨 Run 不变的那一截）的 sha256。
+    pub prompt_hash: String,
+    /// 历史轮的 sha256（见 [`PromptFingerprint::of`]）。
+    pub history_hash: String,
+    /// 逐段 hash + 会抖的开关，原样落进 `ai_runs.prompt_parts`。
+    pub parts: Value,
+}
+
+impl PromptFingerprint {
+    /// 按"发给上游的那几段"算指纹。
+    ///
+    /// `stable` 是系统提示的稳定段；`volatile` 是跟着历史尾巴一起发出去的实时数据段
+    /// （记忆 / 会话状态 / 附件标志）；`history` 是历史轮拼起来的那一份。
+    /// 三段分开算，所以"是谁变了"不用猜。
+    pub fn of(stable: &str, volatile: &str, history: &str) -> Self {
+        // 版本号也算进稳定段的指纹：规则正文换了、提示词结构换了，都是"这一跑的前缀和
+        // 上一跑不一样"的真原因，而它不体现在 `stable` 的字节里。
+        let version = crate::ai::nsfw_prompt::PROMPT_VERSION;
+        let stable_hash = sha256_hex(format!("{version}\n{stable}").as_bytes());
+        Self {
+            prompt_hash: stable_hash.clone(),
+            history_hash: sha256_hex(history.as_bytes()),
+            parts: json!({
+                "version": version,
+                "stable": stable_hash,
+                "volatile": sha256_hex(volatile.as_bytes()),
+                "history": sha256_hex(history.as_bytes()),
+                "bytes": {
+                    "stable": stable.len(),
+                    "volatile": volatile.len(),
+                    "history": history.len(),
+                },
+            }),
+        }
+    }
+}
+
+/// 落指纹，并返回**与同会话上一跑相比变了的段名**（没有上一跑时为空）。
+///
+/// 返回的段名用于日志：命中的那一跑不需要解释，没命中的那一跑需要一句"哪里变了"。
+pub fn record_fingerprint(
+    state: &AppState,
+    run_id: &str,
+    fingerprint: &PromptFingerprint,
+) -> Result<Vec<String>, ApiError> {
+    let parts_json = fingerprint.parts.to_string();
+    let previous = state.with(|conn| {
+        let conversation_id: Option<String> = conn
+            .query_row(
+                "SELECT conversation_id FROM ai_runs WHERE id = ?1",
+                rusqlite::params![run_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(conversation_id) = conversation_id else {
+            return Ok(None);
+        };
+        let previous: Option<String> = conn
+            .query_row(
+                "SELECT prompt_parts FROM ai_runs
+                  WHERE conversation_id = ?1 AND id <> ?2 AND prompt_parts IS NOT NULL
+                  ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                rusqlite::params![conversation_id, run_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(Some(previous))
+    })?;
+
+    state.write(|tx| {
+        tx.execute(
+            "UPDATE ai_runs SET prompt_hash = ?1, history_hash = ?2, prompt_parts = ?3 WHERE id = ?4",
+            rusqlite::params![
+                fingerprint.prompt_hash,
+                fingerprint.history_hash,
+                parts_json,
+                run_id
+            ],
+        )?;
+        Ok(())
+    })?;
+
+    Ok(previous
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .map(|previous| changed_parts(&previous, &fingerprint.parts))
+        .unwrap_or_default())
+}
+
+/// 两份 `prompt_parts` 之间**真正变了的**顶层标量段名。
+///
+/// 只看标量：`bytes` 是派生值（`stable` 的字节数），把它也列出来只是噪音。
+fn changed_parts(previous: &Value, current: &Value) -> Vec<String> {
+    let (Some(previous), Some(current)) = (previous.as_object(), current.as_object()) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = previous
+        .iter()
+        .filter(|(key, value)| value.is_string() && current.get(*key) != Some(value))
+        .map(|(key, _)| key.clone())
+        .collect();
+    names.extend(
+        current
+            .iter()
+            .filter(|(key, value)| value.is_string() && !previous.contains_key(*key))
+            .map(|(key, _)| key.clone()),
+    );
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// sha256（十六进制小写）。只用于"变没变"的比较。
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 #[cfg(test)]
 mod tests;

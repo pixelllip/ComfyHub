@@ -705,3 +705,420 @@ fn 状态写完之后启动过几个_run_按库里时间数() {
 
     crate::infra::testpaths::cleanup(&dir);
 }
+
+/// ② 回填与上一跑**同形**：发出去的那一份（含回执）原样回来，不再被改写。
+///
+/// 这是跨跑前缀命中的分水岭。改造前落库的是去掉回执的原文，回填时又按今天的措辞
+/// 翻新一遍（`[上一轮工具执行时的…]`）—— 于是历史从**第一张带回执的工具卡**起就与
+/// 上一跑真正发出去的那份分叉，往后整段按全价重读。
+#[test]
+fn 工具结果回填优先用发出去的那一份() {
+    let sent = "工具原文\n\n（计划进度 1/3：定方向；做完就用 `session_state` 把状态改掉）";
+    let part = AiMessagePartDto {
+        r#type: "tool_result".into(),
+        text: Some("工具原文".into()),
+        attachment_id: None,
+        tool_call_id: Some("call-1".into()),
+        json_payload: Some(json!({ "replayText": sent })),
+    };
+    assert_eq!(
+        replayed_tool_content_of(&part),
+        sent,
+        "落库时存的那一份必须逐字节回来"
+    );
+
+    // 老数据（没有 replayText、而 text 里确实带着回执）：还走原来的翻新逻辑，形状不变。
+    // 这类行是改造前某些路径留下的；`replayText` 一上线，新行不再走这条路。
+    let legacy = AiMessagePartDto {
+        text: Some(sent.into()),
+        json_payload: Some(json!({ "name": "list_skills", "ok": true })),
+        ..part
+    };
+    assert_eq!(
+        replayed_tool_content_of(&legacy),
+        "[上一轮工具执行时的计划进度 1/3：定方向]\n工具原文",
+    );
+
+    // 没有回执的普通结果：两个键都没有时原样返回。
+    let plain = AiMessagePartDto {
+        text: Some("原样".into()),
+        json_payload: None,
+        ..legacy
+    };
+    assert_eq!(replayed_tool_content_of(&plain), "原样");
+}
+
+/// `set_replay_text` 只改**那一条**工具结果的 payload，而且不动界面读的 `text`。
+#[test]
+fn 记下发出去的那一份只写_payload() {
+    let mut sink = Sink::default();
+    let outcome = CallOutcome {
+        content: "工具原文".into(),
+        preview: String::new(),
+        ok: true,
+        code: None,
+        approval: "not_required".into(),
+        result: Value::Null,
+        elapsed_ms: 1,
+        cached: false,
+        ends_turn: false,
+        keep_whole: false,
+    };
+    sink.push_tool_result("call-1", "list_skills", &outcome);
+    sink.set_replay_text("call-1", "工具原文\n\n（计划进度 1/3）");
+
+    let part = sink
+        .parts
+        .iter()
+        .find(|(kind, _, _, _)| kind == "tool_result")
+        .expect("工具结果块必须在");
+    assert_eq!(
+        part.1, "工具原文",
+        "界面读的 text 仍然是去掉回执的那一份"
+    );
+    assert_eq!(
+        part.3.as_ref().unwrap()["replayText"],
+        "工具原文\n\n（计划进度 1/3）"
+    );
+}
+
+/// 造一条工具轮（`tool_call_id` 对应上文的 `call-1`）。
+fn tool_turn(call_id: &str, content: &str) -> ChatTurn {
+    ChatTurn {
+        role: "tool".into(),
+        content: content.into(),
+        tool_call_id: Some(call_id.into()),
+        ..Default::default()
+    }
+}
+
+/// 造一个带工具调用的 assistant 轮（`(call_id, name)`）。
+fn assistant_with_calls(calls: &[(&str, &str)]) -> ChatTurn {
+    ChatTurn {
+        role: "assistant".into(),
+        tool_calls: calls
+            .iter()
+            .map(|(id, name)| crate::provider::protocol::ToolCallRef {
+                id: (*id).into(),
+                name: (*name).into(),
+                arguments: "{}".into(),
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+/// 大工具结果"读过即降级"：**只收不是最新一轮的**，而且是 `content` 的纯函数。
+///
+/// 现场（2026-12-14 真库）：那个一跑 87 万输入 token 的会话里，`load_skill`（29,774 字符）
+/// 与 `search_style_cards`（21,043 字符）占了后续每轮上下文的一半以上，而它们只是"读一次"。
+/// 判据三条：最近一轮必须完整；旧的收成开头 + 取回方式；同一份输入永远同一份输出。
+#[test]
+fn 旧的大工具结果降级而最新一轮保持完整() {
+    let big = "技".repeat(crate::ai::tool_collapse::CHARS + 5);
+    let small = "小结果".to_string();
+
+    // 种子（上一次跑的历史）：一轮大的 + 一个小的
+    let seed = vec![
+        ChatTurn {
+            role: "system".into(),
+            content: "规则".into(),
+            ..Default::default()
+        },
+        ChatTurn {
+            role: "user".into(),
+            content: "开始".into(),
+            ..Default::default()
+        },
+        assistant_with_calls(&[("call-old", "load_skill")]),
+        tool_turn("call-old", &big),
+        assistant_with_calls(&[("call-small", "list_skills")]),
+        tool_turn("call-small", &small),
+    ];
+    // 本跑最新一轮：又一次大结果
+    let trailing = vec![
+        assistant_with_calls(&[("call-new", "search_style_cards")]),
+        tool_turn("call-new", &big),
+    ];
+
+    let turns = round_turns(&seed, &trailing);
+    let old = turns
+        .iter()
+        .find(|t| t.tool_call_id.as_deref() == Some("call-old"))
+        .unwrap();
+    assert!(
+        old.content.starts_with("[工具结果已收回"),
+        "旧的大结果必须收起来：{}",
+        &old.content[..30]
+    );
+    assert!(
+        old.content.contains("`load_skill`"),
+        "要能点名是哪个工具，模型才知道怎么取回"
+    );
+    assert!(
+        old.content.chars().count() < crate::ai::tool_collapse::CHARS,
+        "收完必须比阈值小，否则等于没省"
+    );
+
+    let new = turns
+        .iter()
+        .find(|t| t.tool_call_id.as_deref() == Some("call-new"))
+        .unwrap();
+    assert_eq!(
+        new.content, big,
+        "**最新一轮**的结果必须完整：模型正要拿它干活"
+    );
+
+    let tiny = turns
+        .iter()
+        .find(|t| t.tool_call_id.as_deref() == Some("call-small"))
+        .unwrap();
+    assert_eq!(tiny.content, small, "小结果一个字节都不动");
+
+    // 纯函数 + 幂等：同一份输入再跑一次（以及在下一跑里回填重建一次）必须逐字节相同。
+    let again = round_turns(&seed, &trailing);
+    assert_eq!(
+        again.iter().map(|t| t.content.as_str()).collect::<Vec<_>>(),
+        turns.iter().map(|t| t.content.as_str()).collect::<Vec<_>>(),
+    );
+    let mut twice = turns.clone();
+    collapse_stale_tool_results(&mut twice);
+    assert_eq!(
+        twice.iter().map(|t| t.content.clone()).collect::<Vec<_>>(),
+        turns.iter().map(|t| t.content.clone()).collect::<Vec<_>>(),
+        "已经收过的不再变（幂等）：否则同一段历史会越跑越短"
+    );
+}
+
+/// 豁免名单：提问的作答与这一跑的状态**不许**被收 —— 收了模型就没法接着做。
+#[test]
+fn 提问作答与会话状态不进降级名单() {
+    let long = "答".repeat(crate::ai::tool_collapse::CHARS + 10);
+    let seed = vec![
+        ChatTurn {
+            role: "system".into(),
+            content: "规则".into(),
+            ..Default::default()
+        },
+        assistant_with_calls(&[
+            ("call-ask", "ask_user_question"),
+            ("call-state", "session_state"),
+        ]),
+        tool_turn("call-ask", &long),
+        tool_turn("call-state", &long),
+        assistant_with_calls(&[("call-new", "list_skills")]),
+        tool_turn("call-new", "{}"),
+    ];
+    let turns = round_turns(&seed, &[]);
+    for id in ["call-ask", "call-state"] {
+        let turn = turns
+            .iter()
+            .find(|t| t.tool_call_id.as_deref() == Some(id))
+            .unwrap();
+        assert_eq!(turn.content, long, "{id} 不许被收：模型要靠它继续做");
+    }
+}
+
+/// 一个 assistant 轮都没有（纯问答）时什么都不动 —— 降级只针对"工具往返"。
+#[test]
+fn 没有工具轮时降级是空操作() {
+    let seed = vec![
+        ChatTurn {
+            role: "system".into(),
+            content: "规则".into(),
+            ..Default::default()
+        },
+        ChatTurn {
+            role: "user".into(),
+            content: "问一句".into(),
+            ..Default::default()
+        },
+    ];
+    assert_eq!(round_turns(&seed, &[]).len(), 2);
+}
+
+/// **稳定前缀的缓存断点标在历史的最后一条上**（2026-12-14 审计）。
+///
+/// 实时数据段每跑都变，而唯一的滚动断点在它身上；不另标历史末尾的话，下一跑
+/// 历史那一段永远命中不了上一跑的缓存（只能命中工具定义）。
+#[test]
+fn 历史末尾被打上缓存断点_实时数据段不算历史() {
+    let mut turns = vec![
+        ChatTurn {
+            role: "system".into(),
+            content: "规则".into(),
+            ..Default::default()
+        },
+        ChatTurn {
+            role: "user".into(),
+            content: "上一轮的问题".into(),
+            ..Default::default()
+        },
+        ChatTurn {
+            role: "assistant".into(),
+            content: "上一轮的回答".into(),
+            ..Default::default()
+        },
+        ChatTurn {
+            role: "user".into(),
+            content: "这一轮的提问".into(),
+            ..Default::default()
+        },
+    ];
+    // 实时数据段挂在历史之后：`history_end` 指向它
+    turns.push(ChatTurn {
+        role: "user".into(),
+        content: "## 本次请求的实时数据".into(),
+        ..Default::default()
+    });
+    mark_history_anchor(&mut turns, 4);
+
+    assert!(
+        turns[3].cache_anchor,
+        "断点要标在历史最后一条（这一轮的提问）上"
+    );
+    assert!(
+        !turns[4].cache_anchor,
+        "实时数据段不许当锚点：它每一跑都不一样"
+    );
+    assert!(
+        !turns[0].cache_anchor,
+        "系统提示不铺成 messages，标了也没用"
+    );
+
+    // 带上去的一整轮（本跑追加的工具轮）不改锚点位置
+    let now = round_turns(&turns, &[tool_turn("call-1", "结果")]);
+    assert!(now[3].cache_anchor, "拼请求之后锚点必须还在原来那一条上");
+}
+
+/// 没有历史（系统提示 + 实时段）时不要硬标一个锚点。
+#[test]
+fn 没有历史时不标缓存断点() {
+    let mut turns = vec![
+        ChatTurn {
+            role: "system".into(),
+            content: "规则".into(),
+            ..Default::default()
+        },
+        ChatTurn {
+            role: "user".into(),
+            content: "实时数据".into(),
+            ..Default::default()
+        },
+    ];
+    mark_history_anchor(&mut turns, 1);
+    assert!(
+        !turns[1].cache_anchor,
+        "第一跑只有实时段：标在这里等于标在每跑都变的段上"
+    );
+}
+
+/// **跨跑验证断点位置**：上一跑写在"历史末尾"的缓存前缀，必须逐字节出现在下一跑的
+/// 请求里（Anthropic 靠"回看 20 条"命中它）；写在实时数据段上的那一份则不该被当锚点。
+#[test]
+fn 跨跑时历史断点落在下一跑请求里的同一段字节上() {
+    use crate::provider::protocol::{Adapter, AnthropicMessagesAdapter};
+
+    let adapter = AnthropicMessagesAdapter;
+    let tools = vec![crate::provider::protocol::ToolSpec {
+        name: "read_file".into(),
+        description: "读文件".into(),
+        parameters: serde_json::json!({"type": "object"}),
+    }];
+    let reasoning = crate::provider::protocol::ReasoningRequest::default();
+    let system = ChatTurn {
+        role: "system".into(),
+        content: "规则".into(),
+        ..Default::default()
+    };
+    let volatile = |text: &str| ChatTurn {
+        role: "user".into(),
+        content: text.to_string(),
+        ..Default::default()
+    };
+
+    // 第一跑：历史只有"第一问"，实时数据段接在它后面
+    let mut run1 = vec![
+        system.clone(),
+        ChatTurn {
+            role: "user".into(),
+            content: "第一问".into(),
+            ..Default::default()
+        },
+        volatile("## 实时数据（第一跑）"),
+    ];
+    mark_history_anchor(&mut run1, 2);
+    let body1 = adapter.build_body("claude", &run1, &tools, &reasoning, None);
+    let first = body1["messages"].as_array().unwrap();
+    assert_eq!(first.len(), 2);
+    assert_eq!(
+        first[0]["content"][0]["cache_control"],
+        serde_json::json!({ "type": "ephemeral" }),
+        "第一跑的断点要打在历史末尾（第一问）上"
+    );
+    // 实时段上那个断点是**同一跑的滚动断点**（不是锚点）：它只服务本跑后续轮次，
+    // 下一跑这一块整体不存在，所以不指望它接上 —— 真正接上历史的是上面那个锚点。
+    assert!(
+        first[1]["content"][0].get("cache_control").is_some(),
+        "滚动断点照旧打在最后一条上"
+    );
+
+    // 第二跑：历史多了一问一答，实时数据段换了一份
+    let mut run2 = vec![
+        system,
+        ChatTurn {
+            role: "user".into(),
+            content: "第一问".into(),
+            ..Default::default()
+        },
+        ChatTurn {
+            role: "assistant".into(),
+            content: "第一答".into(),
+            ..Default::default()
+        },
+        ChatTurn {
+            role: "user".into(),
+            content: "第二问".into(),
+            ..Default::default()
+        },
+        volatile("## 实时数据（第二跑）"),
+    ];
+    mark_history_anchor(&mut run2, 4);
+    let body2 = adapter.build_body("claude", &run2, &tools, &reasoning, None);
+    let second = body2["messages"].as_array().unwrap();
+
+    // 上一跑锚点那一块（去掉 cache_control 这个元数据）在下一跑里逐字节相同 ——
+    // 这正是 Anthropic 回看命中的判据。
+    let mut cached = first[0].clone();
+    strip_cache_control(&mut cached);
+    let mut replayed = second[0].clone();
+    strip_cache_control(&mut replayed);
+    assert_eq!(
+        cached, replayed,
+        "上一跑写在历史末尾的那一段在下一跑里变了 —— 历史缓存接不上"
+    );
+    // 下一跑自己的锚点在新历史末尾（第二问），不是实时段
+    assert_eq!(
+        second[2]["content"][0]["cache_control"],
+        serde_json::json!({ "type": "ephemeral" })
+    );
+    assert!(second[3]["content"][0].get("cache_control").is_some(), "滚动断点照旧在最末一条");
+}
+
+/// 递归抹掉 `cache_control`（只用于前缀比较）。
+fn strip_cache_control(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            map.remove("cache_control");
+            for item in map.values_mut() {
+                strip_cache_control(item);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items.iter_mut() {
+                strip_cache_control(item);
+            }
+        }
+        _ => {}
+    }
+}

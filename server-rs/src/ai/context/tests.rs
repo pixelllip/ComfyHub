@@ -33,6 +33,57 @@ fn tool_message(seq: i64, text: &str) -> AiMessageDto {
     message(seq, "tool", text)
 }
 
+/// 一条带"工具调用 + 大结果"的助手消息（形状与 `Sink::push_tool_result` 落库的一致）。
+fn assistant_with_tool_result(seq: i64, name: &str, result: &str) -> AiMessageDto {
+    let mut m = message(seq, "assistant", "");
+    m.parts = vec![
+        AiMessagePartDto {
+            r#type: "tool_call".into(),
+            text: Some(String::new()),
+            attachment_id: None,
+            tool_call_id: Some("call-1".into()),
+            json_payload: Some(serde_json::json!({ "name": name, "arguments": "{}" })),
+        },
+        AiMessagePartDto {
+            r#type: "tool_result".into(),
+            text: Some(result.into()),
+            attachment_id: None,
+            tool_call_id: Some("call-1".into()),
+            // ② 之后这里的 `replayText` 是同一份正文的副本，**不许**参与估算。
+            json_payload: Some(serde_json::json!({
+                "name": name,
+                "ok": true,
+                "replayText": result,
+            })),
+        },
+    ];
+    m
+}
+
+/// 估算按**收起之后**的长度算：大工具结果不该把长会话估成十几倍大（多裁 = AI 忘事）。
+#[test]
+fn 大工具结果按收起后的长度估算() {
+    let big = "规".repeat(crate::ai::tool_collapse::CHARS * 3);
+    let message = assistant_with_tool_result(1, "load_skill", &big);
+    let estimated = estimate_message(&message);
+    assert!(
+        estimated < crate::ai::tool_collapse::CHARS * 2,
+        "估算必须按收起后的那一份（约 1200 + 说明），不能按原文 {} 字符：{estimated}",
+        big.chars().count()
+    );
+    assert!(
+        estimated > crate::ai::tool_collapse::HEAD,
+        "也不能小到把开头那一段忘了算：{estimated}"
+    );
+
+    // 豁免的工具（用户的话）仍然按全文算 —— 它真的会整段发出去。
+    let answer = assistant_with_tool_result(2, "ask_user_question", &big);
+    assert!(
+        estimate_message(&answer) > big.chars().count(),
+        "提问的作答不会被收起，估算就得按全文"
+    );
+}
+
 /// 非 ASCII 按 1 字符 / token，ASCII 按 4 字符 / token（保守上界）。
 #[test]
 fn 估算对中文与英文都是保守上界() {
@@ -48,12 +99,28 @@ fn 估算对中文与英文都是保守上界() {
     );
 }
 
-/// 没声明 context_window 就不裁剪（与改造前一致）。
+/// 没声明 context_window（或声明成 0 / 负数）时**按默认下限算**，不再"全量发送"。
+///
+/// 2026-12-14 之前这里返回 `None`（= 不裁剪），前提是"模型会声明自己的窗口"——
+/// 而真库里 40 个自定义网关模型**一个都没声明**，于是裁剪从来没发生过：
+/// 4 条消息的会话一跑发了 11 次请求、合计 87 万输入 token，单次约 8 万。
+///
+/// 判据：三种"没声明"的写法必须得到**同一个**预算，而且该预算小于"全量"。
 #[test]
-fn 没有上下文窗口就不裁剪() {
-    assert_eq!(budget_tokens(None, "系统提示", None), None);
-    assert_eq!(budget_tokens(Some(0), "系统提示", None), None);
-    assert_eq!(budget_tokens(Some(-1), "系统提示", None), None);
+fn 没有上下文窗口就按默认下限算() {
+    let system = "系统提示";
+    let fallback = budget_tokens(None, system, None).expect("默认下限下必须给出预算");
+    assert_eq!(budget_tokens(Some(0), system, None), Some(fallback));
+    assert_eq!(budget_tokens(Some(-1), system, None), Some(fallback));
+    assert_eq!(
+        fallback,
+        budget_tokens(Some(DEFAULT_CONTEXT_WINDOW), system, None).unwrap(),
+        "默认下限算出来的就是『窗口 = 128000』那一份"
+    );
+    assert!(
+        fallback < DEFAULT_CONTEXT_WINDOW as usize,
+        "预算必须小于窗口本身（还要扣系统提示与输出预留）"
+    );
 }
 
 /// 预算 = 窗口 − 系统提示 − 输出预留，再打 95 折。

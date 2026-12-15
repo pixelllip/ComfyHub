@@ -372,6 +372,21 @@ impl ToolPolicy {
         }
     }
 
+    /// 写进系统提示的权限标记用这一份：**只看策略档，不套当前审批档**。
+    ///
+    /// 为什么不能直接用 [`ToolPolicy::access_for`]：系统提示是前缀，它后面紧跟整段历史；
+    /// 用户把输入区切到「自动允许（无需批准）」时，`access_for` 会把每个 `ask` 工具都
+    /// 翻成 `allow`，于是整份工具清单（含描述）跟着变 —— 一次切换 = 一次从头全量 miss
+    /// （2026-12-13 审计 C3）。
+    ///
+    /// 审批档本身仍然要告诉模型，但它写在**实时数据段**里（见
+    /// [`crate::ai::system_prompt::Rendered`]）：那一段在历史之后，抖多少都只废自己。
+    /// 两处说法并不冲突：标记描述"这个工具默认要不要问"，数据段描述"本次这一档免掉了问"。
+    pub fn access_for_prompt(&self, tool_name: &str, default_access: &str) -> ToolAccess {
+        ToolAccess::parse(self.config.overrides.get(tool_name).map(String::as_str))
+            .unwrap_or_else(|| ToolAccess::parse(Some(default_access)).unwrap_or(ToolAccess::Ask))
+    }
+
     /// 读配置（读失败 / JSON 坏 → 出厂默认，**绝不因为设置坏了就放开权限**）。
     ///
     /// 同时挂上**自动发现的只读目录**：`read_file` 能否读取本机的 ComfyUI 工作流

@@ -108,7 +108,11 @@ pub const SCHEMA_SQL: &str = include_str!("../../../db/schema.sqlite.sql");
 /// 又是一个**列**（走 [`NEW_COLUMNS`]）——只加列、不改表，老库补上之后全是 `'[]'`。
 /// 2026-11-15 由 15 提到 16：**常规预设的 AI 编辑锁** —— `prompts` 加 `locked`（默认 1）。
 /// 老库补上之后全是 1：用户已有的预设一律锁定，AI 只能读取；用户显式解锁后才允许编辑。
-pub const SCHEMA_VERSION: i64 = 16;
+/// 2026-12-14 由 16 提到 17：**前缀指纹** —— `ai_runs` 加 `prompt_hash` / `history_hash` /
+/// `prompt_parts` 三列。纯观测，不改行为：下一跑命中率掉下来时，能直接看出
+/// 是"系统提示变了"还是"历史变了"，以及变在哪一段（见 [`crate::ai::runs`] 的
+/// [`crate::ai::runs::record_fingerprint`]）。
+pub const SCHEMA_VERSION: i64 = 17;
 
 /// **"这一列必须存在"的声明式清单**（2026-09-30 起）。
 ///
@@ -241,6 +245,24 @@ const NEW_COLUMNS: &[(&str, &str, &str)] = &[
         "workflow_recipes",
         "docs_json",
         "ALTER TABLE workflow_recipes ADD COLUMN docs_json TEXT NOT NULL DEFAULT '{}'",
+    ),
+    // 前缀指纹（2026-12-14）：这一跑发出去的系统提示与历史各是什么样子。
+    // 三列都可空 → 符合加列规矩；老库补上之后全是 NULL（"这一跑没留过证据"，
+    // 不能凭 NULL 倒推"当时提示词没变"）。
+    (
+        "ai_runs",
+        "prompt_hash",
+        "ALTER TABLE ai_runs ADD COLUMN prompt_hash TEXT NULL",
+    ),
+    (
+        "ai_runs",
+        "history_hash",
+        "ALTER TABLE ai_runs ADD COLUMN history_hash TEXT NULL",
+    ),
+    (
+        "ai_runs",
+        "prompt_parts",
+        "ALTER TABLE ai_runs ADD COLUMN prompt_parts TEXT NULL",
     ),
 ];
 
