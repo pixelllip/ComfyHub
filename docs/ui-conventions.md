@@ -29,7 +29,7 @@
 - **列表一律用 `lib/widgets/adaptive_layout.dart` 的多列组件**，别自己写单列 `ListView`：高度接近的用 `AdaptiveColumnList`，高度差几倍的用 `AdaptiveColumns`；列数 = 可用宽度 / 550（最多 4 列）。回归 `test/adaptive_layout_test.dart`。
 - **卡片宽度按"里面装了多少东西"定**，别一律 550：内容少的（标签卡：名字 + 一行说明 + 计数 + 两个按钮）用 `minColumnWidth: kColumnWidth / 2`（275）。回归 `test\tags_layout_test.dart`（宽屏分列与窄屏单列两种形态都钉了）。
 - **长列表必须懒构建**，别用 `children: [for (...) ...]`：模型卡片、聊天气泡这类一律 `ListView.builder`；流式刷新（逐字回包）时每项包 `RepaintBoundary`。`header` 只放**固定几条**，要按状态拼的用 `switch` / `if` 分支 —— 拼回 `children` 懒构建就失效了。
-- **聊天气泡列表（2026-12-12 改回懒构建）**：`_MessageList` 用 `ListView.builder`，每项仍是 `_MessageBubbleSlot`（重建闸门 + `RepaintBoundary`）。代价与对策一并记下：懒构建下 `maxScrollExtent` 是"已建子项平均高度 × 未建条数"估出来的，滑块会抖，所以贴底跟随与滑块稳定由 `_StickyScrollController`（`ai_home_page.dart`）负责 —— 往上翻时按"离末尾多远"记锚点、总长重估时把偏移修正回去；**偏移修正在帧后做**（布局阶段 `jumpTo` 会撞 `RenderViewport was mutated`）。判据见 `test\ai_chat_perf_test.dart`：贴底跟随、往上翻不被拽回、换会话落到底、滑块回跳不超过 4 次、总长摆动 < 25%。**别为了"精确总长"换回 `SingleChildScrollView + Column`**（800 条时同一趟滚动 990ms）。
+- **聊天气泡列表（2026-12-12 改回懒构建）**：`_MessageList` 用 `ListView.builder`，每项仍是 `_MessageBubbleSlot`（重建闸门 + `RepaintBoundary`）。懒构建下 `maxScrollExtent` 是"已建子项平均高度 × 未建条数"估出来的，所以：① **贴底跟随**与展开的思考详情同一套做法 —— 贴底时内容一变就在帧后 `jumpTo(maxScrollExtent)`（`_followToEnd`），判据 `max − pixels ≤ 1.5`（`_onScroll`，只吸收亚像素误差；总长重估而**偏移没动**的通知不算用户动作）；② `_StickyScrollController` 只把偏移通知转给判据，**不改偏移**。**偏移修正一律帧后做**（布局阶段 `jumpTo` 会撞 `RenderViewport was mutated`）。判据见 `test\ai_chat_perf_test.dart`：贴底时流式每段增量后仍在末尾、往上翻不被拽回、换会话落到底、滑块回跳不超过 4 次、总长摆动 < 25%。**别为了"精确总长"换回 `SingleChildScrollView + Column`**（800 条时同一趟滚动 990ms）。
 - **高矮差大的长列表用「固定行高 + 编辑弹窗」**，别让每行自己撑高：懒构建的 `ListView` / `SliverList` 只能用平均高度估 `maxScrollExtent`，滚动条滑块会越滚越短。正解是 `CustomScrollView` + `SliverFixedExtentList(itemExtent: 常数)`，行的详细编辑搬进 `showDialog`；代价是每行高度恒定，**别在行里塞会换行的 `Wrap`**。回归 `test\model_list_scroll_test.dart`。
 - **条目数有界的详情面板反过来用「精确总长」**（2026-12-13 用户报"蓝图检查器滚动时滚动条突变"，与 2026-09-20 聊天列表同一个根因）：一个节点的详情只有标题 / 设置 / 参数 / 插口几块，`SingleChildScrollView + Column` 把真高一次性量出来，`maxScrollExtent` 从第一帧起精确、滑块全程不跳；体检页那组卡片（条数由后端问题清单决定，不是上千条）同理。判据 `test/workflow_blueprint_test.dart` 的「检查器的滚动条不跳变」：滚一趟 `maxScrollExtent` 变化 0 次，且总长严格等于真实内容高度。⚠ 这条只给**条数有上界**的面板 —— 聊天记录那种无界长列表仍按上面「聊天气泡列表」走懒构建 + `_StickyScrollController`。
 - **大块状态不许占页顶**（用户口径：这块占得太大）：与当前选中项无关的大块内容做成折叠项或详情内的一节，别做常驻横幅。回归 `test\phone_layout_overflow_test.dart`（384 / 320dp 两档都不许溢出）。
@@ -186,7 +186,9 @@ App 文案本来就是中文，但文本框选择菜单、返回按钮 tooltip �
 ## 12.1 AI 工作台消息区滚动（2026-12-12 用户定稿）
 
 - **不做按锚点的自动补偿**：用户在哪儿停下来，视口就在哪儿。懒构建的 `maxScrollExtent` 是估出来的，"把 `pixels` 补到 `新 max − 锚点`"就是在跟用户抢位置（现场：往上拉 40px 后离末尾 68px，一次重估补回 48px）。`_StickyScrollController` 只负责把偏移通知转给贴底判据，**不改偏移**。
-- 程序只会做两件事：贴底时跟随新内容、换会话时落到底（`_settleToEnd`）。
+- 程序只会做两件事：贴底时跟随新内容（帧后 `jumpTo`，见下一条）、换会话时落到底（`_settleToEnd`）。
+- **贴底跟随用帧后 `jumpTo`，不用动画**（2026-12-14 用户报"对话触底，内容刷新时没有自动保持触底"）：旧实现帧后 `animateTo(末尾附近)`，而 `_onScroll` 靠"偏移往哪边走"补方向 —— 跟随动画每走一帧 `pixels` 都在变大，被当成"用户往上拉"，**跟随在动画第一帧就把自己关掉**，之后每段增量都不再跟。现在与展开的思考详情（`_StreamingReasoningState._followIfAtBottom`）同一套：贴底只认 `max − pixels ≤ 1.5`，跟随是帧后 `jumpTo(maxScrollExtent)`，没有动画帧可以误判；懒构建的估算抖动靠"偏移没变就不算用户动作"挡掉。回归 `test\ai_chat_perf_test.dart` 的「贴底时流式不断刷新」。
+- 例外只有两个，都是"去看新的"：**换了会话**（`_resetScrollForConversation` 直接落底）与**插进了新气泡**（用户刚发的那条 / 上一轮刚落库的回复，即使视口被翻上去过也回到底部）。
 - 代价：长会话里滚动条滑块会跟着估算跳。判据因此改成"**用户拖到哪儿就停在哪儿** + 贴底 / 换会话仍落在最后一条"（`test/ai_chat_perf_test.dart`），不再要求总长摆动收敛 —— 那条收敛判据只能靠补偿满足。
 
 ## 13. AI 工作台右侧栏（2026-12-08 建立）

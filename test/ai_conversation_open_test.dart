@@ -39,8 +39,11 @@ AiMessage _truncatedMessage(String id) => AiMessage(
 class _BodySource implements RunEventSource {
   _BodySource(this._messages);
 
-  final List<AiMessage> _messages;
+  List<AiMessage> _messages;
   final List<String> bodyRequests = [];
+
+  /// 模拟"库又对齐了一次"：下一次 `listMessages` 返回这一份。
+  void replaceMessages(List<AiMessage> next) => _messages = next;
 
   /// 取正文时回什么（默认给回完整的那份）。
   List<AiMessagePart> Function(String messageId)? onBodyParts;
@@ -191,6 +194,106 @@ void main() {
       expect(store.bodyLoaded('msg-old'), isFalse, reason: '没取回来就不能算展开');
       expect(store.messages.single.parts[0].text, isNull);
       expect(store.messages.single.bodyTruncated, isTrue, reason: '不能假装成功');
+    });
+
+    test('取回来的正文块仍是截断版：同样算失败，不能把完整终稿换成省略号', () async {
+      final source = _BodySource([_truncatedMessage('msg-old')])
+        ..onBodyParts = (_) => const [
+          AiMessagePart(type: 'reasoning', text: '完整的思考正文'),
+          AiMessagePart(type: 'tool_call', toolCallId: 'call-old'),
+          // message.text 是「终稿正文」，这里仍是「终稿…」：内容不完整
+          AiMessagePart(type: 'text', text: '终稿…'),
+        ];
+      final store = _store(source);
+      store.conversations = const [AiConversation(id: 'c1', title: '一段长对话')];
+      await store.openConversation('c1');
+
+      expect(await store.loadFullBody('msg-old'), isFalse);
+      expect(store.bodyErrorOf('msg-old'), contains('没有返回这条回复的完整内容'));
+      expect(store.bodyLoaded('msg-old'), isFalse, reason: '没取全就不能算已展开');
+      // 原来的「终稿正文」一个字都不能被「终稿…」换掉
+      expect(store.messages.single.text, '终稿正文');
+    });
+
+    test('与库对齐时，已经取全的旧回复不会被后端的占位重新压扁', () async {
+      final source = _BodySource([_truncatedMessage('msg-old')]);
+      final store = _store(source);
+      store.conversations = const [AiConversation(id: 'c1', title: '一段长对话')];
+      await store.openConversation('c1');
+
+      expect(await store.loadFullBody('msg-old'), isTrue);
+      expect(store.messages.single.parts[0].text, '完整的思考正文');
+
+      // 下一轮 Run 收尾后会重读消息：这条已经不在"最后几条"里，库里只回占位。
+      source.replaceMessages([_truncatedMessage('msg-old')]);
+      await store.debugReloadMessages('c1');
+
+      expect(
+        store.messages.single.parts[0].text,
+        '完整的思考正文',
+        reason: '用户已经看过的正文不能被占位覆盖',
+      );
+      expect(store.bodyLoaded('msg-old'), isTrue);
+    });
+
+    test('与库对齐时，屏幕上本来是完整的那一份也不会被占位压扁', () async {
+      final full = AiMessage(
+        id: 'msg-old',
+        conversationId: 'c1',
+        seq: 1,
+        role: 'assistant',
+        status: 'complete',
+        text: '终稿正文',
+        parts: const [
+          AiMessagePart(type: 'reasoning', text: '这一轮当时完整展示的思考'),
+          AiMessagePart(type: 'tool_call', toolCallId: 'call-old'),
+          AiMessagePart(type: 'text', text: '终稿正文'),
+        ],
+      );
+      final source = _BodySource([full]);
+      final store = _store(source);
+      store.conversations = const [AiConversation(id: 'c1', title: '一段长对话')];
+      await store.openConversation('c1');
+
+      // 还没点过「展开全文」，但这条消息曾经是"最后几条"，完整正文已经在屏幕上。
+      source.replaceMessages([_truncatedMessage('msg-old')]);
+      await store.debugReloadMessages('c1');
+
+      expect(
+        store.messages.single.parts[0].text,
+        '这一轮当时完整展示的思考',
+        reason: '会话继续往下聊之后，早先看过的内容不能突然缩回占位',
+      );
+    });
+
+    test('正文块被截短但没带 partsTotal：也要认得出"这条没取全"', () {
+      final message = AiMessage(
+        id: 'msg-cut',
+        conversationId: 'c1',
+        seq: 1,
+        role: 'assistant',
+        status: 'complete',
+        text: '整段正文的开头，后面还有完整结尾。',
+        parts: const [
+          AiMessagePart(type: 'text', text: '整段正文的开头…'),
+        ],
+      );
+      expect(
+        message.bodyTruncated,
+        isTrue,
+        reason: '正文块比 message.text 短，说明它被截过（旧后端 / 丢了 partsTotal 的副本）',
+      );
+
+      final intact = AiMessage(
+        id: 'msg-full',
+        conversationId: 'c1',
+        seq: 1,
+        role: 'assistant',
+        status: 'complete',
+        text: '完整正文',
+        parts: const [AiMessagePart(type: 'text', text: '完整正文')],
+      );
+      expect(intact.bodyTruncated, isFalse, reason: '正文块完整时不能误报');
     });
   });
 

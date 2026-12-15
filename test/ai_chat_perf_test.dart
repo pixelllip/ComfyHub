@@ -408,10 +408,6 @@ Future<Widget> _homePage(
 String _lines(int from, int to) =>
     [for (var i = from; i <= to; i++) '第 $i 行思考内容，稍微长一点。'].join('\n');
 
-/// 内容变长时"一次跟随最多补多少"：与 `_AiHomePageState._followBand` 同一个窗口
-/// （两个缓存屏）。这里写成字面量是与界面解耦，数值一变就该有人回来看这条例。
-const double _followBandForTest = 220;
-
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -535,10 +531,10 @@ void main() {
       ),
     );
     await tester.pump(const Duration(milliseconds: 50));
-    // 贴底那一下是 `animateTo`（180ms）：要真的把它跑完再量位置。
+    // 贴底那一下是帧后 `jumpTo`：多推几帧，等"通知 → 布局 → 帧后跟随"整条跑完再量。
     // **不能用 `pumpAndSettle`**：生成期间底部那个"AI 正在生成…"提示里的
     // `CircularProgressIndicator` 是永不停的动画，`pumpAndSettle` 会一直等到超时
-    // （空转 300ms 足够跑完那次 180ms 的贴底动画）。
+    // （空转 300ms 足够跑完那几帧）。
     for (var i = 0; i < 20; i++) {
       await tester.pump(const Duration(milliseconds: 16));
     }
@@ -603,8 +599,8 @@ void main() {
       greaterThan(250),
       reason: '用户已经往上翻了，流式的新内容不该把他拽回底部（用户 bug：只滚一小段立即重置到底部）',
     );
-    // 「回到最新消息」按**估算窗口**判断贴底（懒构建下总长是估的，见 `_onScroll`）：
-    // 再往上翻过窗口，按钮才出现。
+    // 离开底部（判据与展开的思考详情一致：偏一像素就算离开）之后再往上翻，
+    // 「回到最新消息」按钮必须出现。
     position.jumpTo(position.maxScrollExtent - 600);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 16));
@@ -653,12 +649,10 @@ void main() {
     for (var i = 0; i < 20; i++) {
       await tester.pump(const Duration(milliseconds: 16));
     }
-    // **跟随恢复的判据是"位置被带到了新末尾附近"，不是"新内容一来就立刻跟上"**：
-    // 内容变长时的跟随每次只走一个估算窗口（`_followBand`：懒构建下"总长估不准"
-    // 与"用户拉了一下"分不开，见 `_followBand` 的注释）。这一帧新内容比一个窗口
-    // 还高时，只补一截 —— 下几帧屏幕之外的增量末尾才把剩下的补上。所以这里钉两条：
+    // **跟随恢复的判据是"位置被带到了新末尾"**：用户自己滚回底部之后，新内容一来
+    // 就该帧后贴到最新一行。这里钉两条：
     //   · 不许被往回推（用户 bug 那种"往回跳"）；
-    //   · 补的那一截只到"末尾前一个估算窗口"以内，不会越过末尾乱跳。
+    //   · 必须真的跟到了末尾（旧实现里跟随会把自己关掉，停在半路）。
     // "新内容来了会继续往下走"由后面「思考缩略刷新时往上拉」那条钉（它多等几帧）。
     expect(
       position.pixels,
@@ -667,10 +661,8 @@ void main() {
     );
     expect(
       position.maxScrollExtent - position.pixels,
-      lessThanOrEqualTo(_followBandForTest),
-      reason:
-          '跟随恢复后只补到"末尾前一个估算窗口"以内：'
-          '跟随永久失效的话会一直停在用户手拉到的那一处',
+      lessThanOrEqualTo(24),
+      reason: '跟随恢复后要落到最新一行：跟随失效的话会一直停在用户手拉到的那一处',
     );
 
     // 收尾：正常结束这一轮（免得留下未完成的流 / 定时器）
@@ -738,7 +730,7 @@ void main() {
       ),
     );
     await tester.pump(const Duration(milliseconds: 50));
-    // 贴底那一下是 `animateTo`（180ms），要真的跑完再量位置。
+    // 贴底那一下是帧后 `jumpTo`：多推几帧，等整条链路跑完再量位置。
     // **不能用 `pumpAndSettle`**：生成期间底部的转圈动画永不停。
     for (var i = 0; i < 20; i++) {
       await tester.pump(const Duration(milliseconds: 16));
@@ -810,6 +802,113 @@ void main() {
     );
   });
 
+
+  // 2026-12-14 用户报："对话触底且会话内容更新时，没有自动保持触底。"
+  //
+  // 旧实现的跟随是"帧后 animateTo(末尾附近)"，而 `_onScroll` 按偏移往哪边走来补
+  // 方向：跟随动画每走一帧 `pixels` 都在变大 ⇒ 判成"用户往上拉" ⇒ 跟随被自己关掉。
+  // 于是第一帧动画之后，后面每段增量都不再跟，视口停在半路（用户看到的就是
+  // "触底了，可内容刷新时没有自动往下滚"）。
+  //
+  // 现在与展开的思考详情（`_StreamingReasoningState`）同一套做法：贴底时内容一变
+  // 就在帧后 `jumpTo(maxScrollExtent)` —— 没有动画帧可以误判，每一帧都落在末尾。
+  testWidgets('贴底时流式不断刷新：每一段增量之后视口都还在末尾（用户 bug 2026-12-14）', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final events = StreamController<List<int>>();
+    await tester.pumpWidget(
+      await _homePage(_streamingBackend(_Fake(), events.stream)),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField).first, '写一份很长的方案');
+    await tester.tap(find.text('发送'));
+    await tester.pump();
+
+    // 第一批：足够长，列表可滚动且已经贴底。
+    events.add(
+      utf8.encode(
+        _sse(1, 'run.started', '{"runId":"r1"}') +
+            _sse(
+              2,
+              'text.delta',
+              jsonEncode({'messageId': 'a1', 'text': _lines(1, 100)}),
+            ),
+      ),
+    );
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+
+    final position = tester
+        .state<ScrollableState>(
+          find.descendant(
+            of: find.byKey(const Key('ai-message-list')),
+            matching: find.byType(Scrollable),
+          ),
+        )
+        .position;
+    expect(position.maxScrollExtent, greaterThan(200), reason: '得真的能滚');
+    expect(
+      position.maxScrollExtent - position.pixels,
+      lessThanOrEqualTo(1.5),
+      reason: '前提：起点贴底',
+    );
+
+    // 之后 AI 继续输出（每帧一段，共 12 段）：视口必须一直贴在新末尾上。
+    // 用户没有碰过视口，跟随不该有任何理由中断。
+    for (var i = 0; i < 12; i++) {
+      events.add(
+        utf8.encode(
+          _sse(
+            10 + i,
+            'text.delta',
+            jsonEncode({
+              'messageId': 'a1',
+              'text': '\n${_lines(110 + i * 5, 114 + i * 5)}',
+            }),
+          ),
+        ),
+      );
+      // 一帧让通知 + 布局跑完，再一帧让帧后的 `jumpTo` 落地。
+      await tester.pump(const Duration(milliseconds: 16));
+      await tester.pump(const Duration(milliseconds: 16));
+      final gap = position.maxScrollExtent - position.pixels;
+      expect(
+        gap,
+        lessThanOrEqualTo(1.5),
+        reason: '第 ${i + 1} 段增量之后视口掉到了末尾上方 ${gap.toStringAsFixed(1)}px：贴底跟随断了',
+      );
+    }
+    expect(
+      find.byTooltip('回到最新消息'),
+      findsNothing,
+      reason: '一直贴底时不该冒出「回到最新消息」',
+    );
+
+    // 收尾：正常结束这一轮（免得留下未完成的流 / 定时器）
+    events.add(
+      utf8.encode(
+        _sse(
+              99,
+              'message.completed',
+              jsonEncode({
+                'messageId': 'a1',
+                'text': _lines(1, 100),
+                'steps': 0,
+                'reasoningEffort': 'off',
+              }),
+            ) +
+            _sse(100, 'run.completed', '{"runId":"r1"}'),
+      ),
+    );
+    unawaited(events.close());
+    await tester.pumpAndSettle();
+  });
 
   // 第四个现象："总长第一次量完会变小，而 pixels 仍停在
   // 按旧总长计算的位置上 —— 内容被顶到视口外，第一条消息在界面上消失。"

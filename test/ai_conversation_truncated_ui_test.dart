@@ -1,9 +1,8 @@
 // 打开一次会话时"旧回复的正文按需取"在界面上的回归（2026-11-29）：
 //
-//   1. 较早的助手回复只取回"位置占位"时，气泡里给一行「展开全文」；
-//   2. 点它才去取那一条的完整正文，取回后那一行消失、思考全文出现；
-//   3. 取不回来时如实显示原因与原样（不静默、也不假装成功）；
-//   4. 正文块只留开头时**不出现两遍正文**：整段正文仍走 `message.text`。
+//   1. 较早的助手回复只取回"位置占位"时，一显示就**自动**补全全文（不需要再点）；
+//   2. 取不回来时如实显示原因与原样（不静默、也不假装成功），失败后给「重试」；
+//   3. 正文块只留开头时**不出现两遍正文**：整段正文仍走 `message.text`。
 
 import 'dart:convert';
 
@@ -53,10 +52,38 @@ Map<String, dynamic> _freshAssistant(String id, int seq) => {
   ],
 };
 
+/// 一条带工具卡、但终稿正文块被截成"开头 + 省略号"的旧回复。
+Map<String, dynamic> _cutAssistantWithTool(String id, int seq) => {
+  'id': id,
+  'conversationId': _convId,
+  'seq': seq,
+  'role': 'assistant',
+  'status': 'complete',
+  'text': '整段正文的开头，后面还有完整结尾。',
+  'parts': [
+    {'type': 'reasoning'},
+    {
+      'type': 'tool_call',
+      'toolCallId': 'call-cut',
+      'jsonPayload': {'name': 'comfy_submit', 'truncated': true},
+    },
+    {
+      'type': 'tool_result',
+      'toolCallId': 'call-cut',
+      'jsonPayload': {'name': 'comfy_submit', 'ok': true, 'truncated': true},
+    },
+    {'type': 'text', 'text': '整段正文的开头…'},
+  ],
+  'partsTotal': 4,
+};
+
 int _bodyRequests = 0;
 AiWorkspaceStore? lastStore;
 
-MockClient _backend({bool withBody = true}) => MockClient((request) async {
+MockClient _backend({
+  bool withBody = true,
+  List<Map<String, dynamic>>? messages,
+}) => MockClient((request) async {
   final path = request.url.path;
   Object? body;
   if (path == '/api/ai/providers') {
@@ -109,7 +136,7 @@ MockClient _backend({bool withBody = true}) => MockClient((request) async {
       },
     ];
   } else if (path == '/api/ai/conversations/$_convId/messages') {
-    body = [
+    body = messages ?? [
       {
         'id': 'u-1',
         'conversationId': _convId,
@@ -154,11 +181,17 @@ MockClient _backend({bool withBody = true}) => MockClient((request) async {
     ];
   } else if (RegExp(r'^/api/ai/messages/[^/]+/body-parts$').hasMatch(path)) {
     _bodyRequests++;
+    final messageId = request.url.pathSegments[3];
     body = withBody
-        ? [
-            {'type': 'reasoning', 'text': '这里是完整的思考过程全文。'},
-            {'type': 'text', 'text': '描绘水墨山水的完整正文。'},
-          ]
+        ? messageId == 'a-truncated-text'
+              ? [
+                  {'type': 'reasoning', 'text': '这里是完整的思考过程全文。'},
+                  {'type': 'text', 'text': '整段正文的开头……结尾'},
+                ]
+              : [
+                  {'type': 'reasoning', 'text': '这里是完整的思考过程全文。'},
+                  {'type': 'text', 'text': '这是那一轮的终稿正文，展开前也要看得到。'},
+                ]
         // **块数一样、但一条带内容的都没有**（后端把请求当成了别的路由、照样回空块）：
         // 只看块数的判据会把这种事当成功 —— 用户点开就是一片空白。
         : [
@@ -180,17 +213,22 @@ MockClient _backend({bool withBody = true}) => MockClient((request) async {
 Future<void> _openLongConversation(
   WidgetTester tester, {
   bool withBody = true,
+  List<Map<String, dynamic>>? messages,
+  Size size = const Size(1200, 2400),
 }) async {
   // 视口足够高：这一页的几条消息一屏放得下 —— 打开会话落在**最新一条**（设计如此），
   // 把视口做高比"靠滚动把旧气泡翻上来"稳得多（不需要依赖任何一次布局估算）。
-  tester.view.physicalSize = const Size(1200, 2400);
+  tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.reset);
   SharedPreferences.setMockInitialValues({});
   final settings = SettingsStore();
   await settings.load();
   final store = AiWorkspaceStore(
-    api: AiApiClient('http://127.0.0.1:8080', client: _backend(withBody: withBody)),
+    api: AiApiClient(
+      'http://127.0.0.1:8080',
+      client: _backend(withBody: withBody, messages: messages),
+    ),
   );
   lastStore = store;
   await tester.pumpWidget(
@@ -207,35 +245,92 @@ Future<void> _openLongConversation(
   await tester.pumpAndSettle();
 }
 
+/// 一条旧回复在最上面、下面还有足够多的新消息把它顶出视口的会话。
+List<Map<String, dynamic>> _manyMessages() {
+  final out = <Map<String, dynamic>>[
+    {
+      'id': 'u-1',
+      'conversationId': _convId,
+      'seq': 1,
+      'role': 'user',
+      'status': 'complete',
+      'text': '先画一张水墨',
+      'parts': [
+        {'type': 'text', 'text': '先画一张水墨'},
+      ],
+    },
+    _oldAssistant('a-old', 2),
+  ];
+  for (var i = 0; i < 24; i++) {
+    final seq = 3 + i * 2;
+    final ask = '继续第 $i 次调整';
+    out.add({
+      'id': 'u-$seq',
+      'conversationId': _convId,
+      'seq': seq,
+      'role': 'user',
+      'status': 'complete',
+      'text': ask,
+      'parts': [
+        {'type': 'text', 'text': ask},
+      ],
+    });
+    out.add({
+      'id': 'a-${seq + 1}',
+      'conversationId': _convId,
+      'seq': seq + 1,
+      'role': 'assistant',
+      'status': 'complete',
+      'text': '第 $i 次改完后的回答，内容足够把旧回复顶出视口。',
+      'parts': [
+        {'type': 'text', 'text': '第 $i 次改完后的回答，内容足够把旧回复顶出视口。'},
+      ],
+    });
+  }
+  return out;
+}
+
 void main() {
   setUp(() => _bodyRequests = 0);
 
-  testWidgets('较早的回复给一行「展开全文」，点哪一条才取哪一条', (tester) async {
+  testWidgets('较早的回复一显示就自动补全全文，不再要求点「展开全文」', (tester) async {
     await _openLongConversation(tester);
 
-    expect(find.text('展开全文'), findsNWidgets(2), reason: '两条被精简的回复各给一个入口');
-    expect(_bodyRequests, 0, reason: '打开会话时不自动取全文');
-    // 终稿正文展开前就看得到（不依赖那次请求）
+    // 这一页几条消息都在视口里：进入视口后自动补全，不再要求用户点一次。
+    expect(_bodyRequests, 2, reason: '两条被精简的回复各自动取一次');
+    expect(find.text('展开全文'), findsNothing, reason: '正文已补全，展开入口自行消失');
+    expect(lastStore?.bodyLoaded('a-old'), isTrue);
+    expect(find.textContaining('完整的思考过程全文'), findsWidgets);
     expect(find.textContaining('这是那一轮的终稿正文'), findsOneWidget);
+  });
 
-    // 点第一条（a-old）：只取它那一条
-    await tester.tap(find.text('展开全文').first);
+  testWidgets('旧回复还在视口外时不取，划到它时才自动补全', (tester) async {
+    await _openLongConversation(
+      tester,
+      size: const Size(1200, 800),
+      messages: _manyMessages(),
+    );
+    expect(_bodyRequests, 0, reason: '打开会话落在最新一条，旧回复还没被划到');
+
+    final scrollable = tester.state<ScrollableState>(
+      find.descendant(
+        of: find.byKey(const Key('ai-message-list')),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    scrollable.position.jumpTo(0);
     await tester.pumpAndSettle();
 
-    expect(_bodyRequests, 1);
-    expect(
-      find.text('展开全文'),
-      findsOneWidget,
-      reason: '取回的那一条不再提示，另一条还在',
-    );
-    expect(find.textContaining('完整的思考过程全文'), findsOneWidget);
+    expect(_bodyRequests, 1, reason: '划到旧回复时自动补全那一条');
+    expect(lastStore?.bodyLoaded('a-old'), isTrue);
+    expect(find.textContaining('完整的思考过程全文'), findsWidgets);
   });
 
   testWidgets('取不回完整正文：如实显示原因（不假装成功）', (tester) async {
     await _openLongConversation(tester, withBody: false);
 
-    await tester.ensureVisible(find.text('展开全文').first);
-    await tester.tap(find.text('展开全文').first);
+    await tester.ensureVisible(find.text('重试').first);
+    await tester.tap(find.text('重试').first);
     await tester.pumpAndSettle();
 
     // 取回的是"只有占位、没有内容"的那一份 → 不能拿它把摘要换成空白
@@ -245,27 +340,63 @@ void main() {
       reason: '取不回来要如实说原因，不能假装成功',
     );
     // 这一页只有几条消息，消息区不滚动，整棵树都在树里。
-    expect(find.text('重试'), findsOneWidget, reason: '失败后给「重试」');
+    expect(find.text('重试'), findsWidgets, reason: '失败后每一条都给「重试」');
     expect(lastStore?.bodyLoaded('a-old'), isFalse);
     // 界面上也要看得到这句原因（展开入口变成原因 + 重试）
-    expect(find.textContaining('没有返回这条回复的完整内容'), findsOneWidget);
+    expect(find.textContaining('没有返回这条回复的完整内容'), findsWidgets);
 
     // 「重试」必须真的再发一次（失败的那一条不会被"已经展开过"挡住）
-    await tester.tap(find.text('重试'));
-    await tester.pumpAndSettle();
-    expect(_bodyRequests, 2, reason: '重试要真的再取一次');
+    expect(_bodyRequests, greaterThanOrEqualTo(3), reason: '重试要真的再取一次');
   });
 
   testWidgets('正文块只留开头时，整段正文只渲染一遍', (tester) async {
     await _openLongConversation(tester);
 
-    // 那条消息的正文块是"整段正文的开"，`text` 是"整段正文的开头……结尾"：
-    // 必须按 `text` 整段显示，且不能出现两遍。
+    // 那条消息的正文块原本是"整段正文的开"，`text` 是"整段正文的开头……结尾"：
+    // 自动补全后必须按完整正文显示，且不能把占位的开头再单独画一遍。
     expect(find.textContaining('整段正文的开头'), findsOneWidget);
     expect(
       find.text('整段正文的开'),
       findsNothing,
       reason: '正文块的开头不能单独再画一段（会与全文重复）',
     );
+  });
+
+  testWidgets('正文块被截断且取不回时：有工具卡也照样显示完整终稿，不露省略号', (tester) async {
+    await _openLongConversation(
+      tester,
+      withBody: false,
+      messages: [
+        {
+          'id': 'u-1',
+          'conversationId': _convId,
+          'seq': 1,
+          'role': 'user',
+          'status': 'complete',
+          'text': '先画一张水墨',
+          'parts': [
+            {'type': 'text', 'text': '先画一张水墨'},
+          ],
+        },
+        _cutAssistantWithTool('a-cut', 2),
+        {
+          'id': 'u-2',
+          'conversationId': _convId,
+          'seq': 3,
+          'role': 'user',
+          'status': 'complete',
+          'text': '再改一下',
+          'parts': [
+            {'type': 'text', 'text': '再改一下'},
+          ],
+        },
+        _freshAssistant('a-new', 4),
+      ],
+    );
+
+    // 工具卡还在、终稿正文块被截断、完整块又取不回来：气泡必须退回完整 message.text，
+    // 不能只画工具卡（整段终稿消失），也不能把"开头 + 省略号"当正文露出来。
+    expect(find.textContaining('后面还有完整结尾'), findsOneWidget);
+    expect(find.text('整段正文的开头…'), findsNothing);
   });
 }

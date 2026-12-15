@@ -2503,6 +2503,13 @@ class AiWorkspaceStore extends ChangeNotifier {
   @visibleForTesting
   void debugStopPullTimer() => _stopPullTimer();
 
+  /// 回归用例用：手动触发一次"与库对齐"（私有方法 [`_reloadMessages`]）。
+  ///
+  /// 正常路径由 Run 收尾 / 同步 / 回前台触发；测试里没有这些外部事件，直接调它。
+  @visibleForTesting
+  Future<void> debugReloadMessages(String conversationId) =>
+      _reloadMessages(conversationId);
+
   /// 本次会话累计推上桌面的条数（界面可以据此显示"已同步"）。
   int syncedToDesktop = 0;
 
@@ -4792,7 +4799,20 @@ class AiWorkspaceStore extends ChangeNotifier {
       final hasContent = parts.any(
         (p) => (p.text ?? '').trim().isNotEmpty || p.payload != null,
       );
-      if (parts.isEmpty || parts.length < message.parts.length || !hasContent) {
+      // 取回来的 `text` 块仍然比 `message.text` 短：说明 full 接口回的也是截断版
+      // （反向代理缓存 / 后端还挂着旧逻辑）。同样当失败，不能拿"开头 + 省略号"
+      // 把屏幕上已经完整的终稿换掉（2026-12-15）。
+      final textInParts = parts
+          .where((p) => p.type == 'text')
+          .fold<int>(0, (sum, p) => sum + (p.text?.length ?? 0));
+      final textStillCut =
+          parts.any((p) => p.type == 'text') &&
+          message.text.isNotEmpty &&
+          textInParts < message.text.length;
+      if (parts.isEmpty ||
+          parts.length < message.parts.length ||
+          !hasContent ||
+          textStillCut) {
         _bodyErrors[messageId] = '后端没有返回这条回复的完整内容，先显示摘要。';
       } else {
         final now = messages.indexWhere((m) => m.id == messageId);
@@ -5130,6 +5150,28 @@ class AiWorkspaceStore extends ChangeNotifier {
     ];
   }
 
+  /// 与库对齐时，这一条要不要保留界面上已有的完整块（缺省返回 fresh 那份）。
+  ///
+  /// 后端给界面的历史消息只把最后几条给全，更早的会精简成"位置占位"
+  /// （`conversations::truncate_older_bodies`）。但屏幕上的这一份可能**本来是全的**：
+  ///   * 它之前还属于"最后几条"，用户已经看过它的思考与工具输出；
+  ///   * 或者用户（或这次自动补全）已经把它取全过（见 [_loadedBodies]）。
+  ///
+  /// 每次 Run 收尾 / 同步都会走一次 [_reloadMessages]，如果直接拿 fresh 覆盖，
+  /// 这些刚看过／刚展开过的正文就会在下一次对齐时被压回占位 —— 用户看到的就是
+  /// "划到早期对话记录，内容被强行折叠了"。所以这里只在 fresh **确实更残缺**时
+  /// 保留旧块；fresh 给全了就一律以库为准，旧消息后来在库里补了新块也照常更新。
+  bool _keepKnownParts(AiMessage fresh, AiMessage? previous) {
+    if (previous == null || previous.parts.isEmpty) return false;
+    // fresh 一块都没给（后端还没落盘）：沿用内存里的形状，与下面那条兜底同一条纪律。
+    if (fresh.parts.isEmpty) return true;
+    // fresh 没有被精简，或者旧的那份并不比它完整：以库为准。
+    if (!fresh.bodyTruncated) return false;
+    if (previous.parts.length < fresh.parts.length) return false;
+    // 旧的那份是真的完整：没被精简过，或者已经取全过一次。
+    return !previous.bodyTruncated || _loadedBodies.contains(previous.id);
+  }
+
   Future<void> _reloadMessages(String conversationId) async {
     try {
       final fresh = await _source.listMessages(conversationId);
@@ -5142,6 +5184,7 @@ class AiWorkspaceStore extends ChangeNotifier {
       if (conversation?.id != conversationId) return;
       // 后端可能还没落 parts（消息仍在写库）：保留事件里拿到的那些，别把工具卡擦掉
       final known = {for (final m in messages) m.id: m.parts};
+      final knownMessages = {for (final m in messages) m.id: m};
       // 正文同理：库里那条整轮跑完才落库，用户点回这条会话时屏幕上那条**已经有内容**，
       // 这一次对齐读回来的却是空的 —— 不能拿空串把已经显示的答复冲掉。
       final knownText = {
@@ -5151,7 +5194,9 @@ class AiWorkspaceStore extends ChangeNotifier {
       // 同理，正文 / 状态以"内存里正在长的那份"兜底（库里要等整轮跑完才有）
       messages = _overlayInflight([
         for (final m in fresh)
-          if (m.parts.isEmpty && (known[m.id]?.isNotEmpty ?? false))
+          if (_keepKnownParts(m, knownMessages[m.id]))
+            m.copyWith(parts: knownMessages[m.id]!.parts)
+          else if (m.parts.isEmpty && (known[m.id]?.isNotEmpty ?? false))
             m.copyWith(parts: known[m.id])
           else
             m,
@@ -5262,4 +5307,3 @@ class AiWorkspaceStore extends ChangeNotifier {
 extension _FirstOrNull<T> on Iterable<T> {
   T? get firstOrNull => isEmpty ? null : first;
 }
-

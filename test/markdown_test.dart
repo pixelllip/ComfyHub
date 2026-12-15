@@ -783,6 +783,61 @@ void main() {
         reason: '两列表格要铺满对话容器',
       );
     });
+
+    /// 从 `Table.columnWidths` 读回每列宽（同"三列"组的做法：FlexColumnWidth 给的是比例）。
+    List<double> columnWidths(WidgetTester tester) {
+      final view = tester.widget<Table>(find.byType(Table));
+      final total = tester.getSize(find.byType(Table)).width;
+      return [
+        for (final w in view.columnWidths!.values)
+          w is FlexColumnWidth ? w.value * total : double.nan,
+      ];
+    }
+
+    // 用户截图里的真实形态：左列每格只有两个汉字，右列是整段说明。
+    // 旧实现按字符数比例分，左列拿到约 32px，扣掉左右各 10px 内边距后
+    // 连一个汉字都放不下，于是「底稿」被拆成两行。
+    testWidgets('短标签列拿到自己的自然宽，两个字不拆成两行', (tester) async {
+      const reply =
+          '| 项 | 取值 |\n'
+          '|---|---|\n'
+          '| 底稿 | test_01531_.png (#1320) → 提示词 #1571；保留媒介句、线句、'
+          '头发句、衣物折法句和光的收尾句，场景块整段重写成田径场 |\n'
+          '| 构图 | 3:2 横幅，宽幅全景；终点线在画面右三分之一，跑道横贯画面，'
+          '看台铺满上半部 |\n';
+      // 默认测试画布只有 800 宽，SizedBox(990) 会被压回去；先撑开画布再放这张表。
+      await tester.binding.setSurfaceSize(const Size(1200, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(width: 990, child: MarkdownText(reply)),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final widths = columnWidths(tester);
+      expect(
+        widths[0],
+        greaterThanOrEqualTo(48),
+        reason: '两个汉字 + 左右各 10px 内边距至少要 48',
+      );
+      expect(
+        widths[0] + widths[1],
+        closeTo(990, 0.5),
+        reason: '两列仍然要正好铺满容器',
+      );
+
+      final cell = tester.getSize(find.text('底稿', findRichText: true));
+      expect(
+        cell.height,
+        lessThan(34),
+        reason: '一行 14px 字约 20 高；到 40 就说明又变成了一字一行',
+      );
+    });
   });
 
   group('三列及以上：列宽按内容动态分配', () {

@@ -3076,7 +3076,12 @@ void main() {
         _sse(4, 'run.completed', '{"runId":"r1"}');
 
     await tester.pumpWidget(
-      await _homePage(rec, sse: sse, assistantParts: parts),
+      await _homePage(
+        rec,
+        sse: sse,
+        assistantParts: parts,
+        assistantText: '查到了。',
+      ),
     );
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).first, '查一下真红');
@@ -3150,7 +3155,12 @@ void main() {
         _sse(4, 'run.completed', '{"runId":"r1"}');
 
     await tester.pumpWidget(
-      await _homePage(rec, sse: sse, assistantParts: parts),
+      await _homePage(
+        rec,
+        sse: sse,
+        assistantParts: parts,
+        assistantText: '第一张出来了。',
+      ),
     );
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).first, '出一张');
