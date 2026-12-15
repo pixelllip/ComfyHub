@@ -929,7 +929,7 @@ class AiMessagePart {
   ///
   /// 打开会话时后几条消息给全，更早的只给占位（见 [AiMessage.partsTotal]）：
   /// 占位块照常参与"按流顺序排版"—— 思考 / 正文 / 工具卡的位置因此完全正确，
-  /// 只有内容缺着，点「展开全文」由 `AiWorkspaceStore.loadFullBody` 补齐。
+  /// 只有内容缺着；气泡一进视口就由 `AiWorkspaceStore.loadFullBody` 自动补齐。
   /// 这也是内存版的 [AiMessagePart] 与"从库读回的那一份"之间唯一的差别，
   /// 所以取回正文之后这块要补上真内容（不能留着一个占位）。
   final bool truncated;
@@ -1102,8 +1102,8 @@ class AiMessage {
   ///
   /// 打开一次会话时只把最后几条消息的有序块取全了（思考好几万字、工具结果
   /// 两三万字，20 多条消息就是近 1MB）：更早的助手消息只拿回正文与块的位置。
-  /// 那时 `parts` 里只有 `count` 个占位块 —— 位置对了、内容在用户点「展开全文」
-  /// 时才去取（`AiWorkspaceStore.loadFullBody`）。
+  /// 那时 `parts` 里只有 `count` 个占位块 —— 位置对了、内容在气泡进入视口时
+  /// 自动去取（`AiWorkspaceStore.loadFullBody`）。
   ///
   /// 为 null 表示 `parts` 就是全部（老后端 / 手机本地库都走这条路）。
   final int? partsTotal;
@@ -1187,9 +1187,23 @@ class AiMessage {
   ///
   /// ⚠ 取回完整正文之后**不要**把它连同 `partsTotal` 一起置空：这一条"本来是精简的"
   /// 要一直成立（展开与否由 `AiMessageStore.bodyLoaded` 另外记）。
-  bool get bodyTruncated =>
-      (partsTotal ?? parts.length) > parts.length ||
-      parts.any((p) => p.truncated);
+  ///
+  /// ③ 再兜一层：所有 `text` 块拼起来**比 `message.text` 短**，说明正文块被截过。
+  ///    这一条不依赖后端把 `partsTotal` 带齐（别的设备同步 / 旧后端 / 解析后重建的
+  ///    副本都可能丢这个键），也不会把完整正文误判成精简 —— 后端写库时两者始终
+  ///    是同一份正文（真库 973 条助手消息逐条核对过，长度全等）。
+  bool get bodyTruncated {
+    if ((partsTotal ?? parts.length) > parts.length) return true;
+    if (parts.any((p) => p.truncated)) return true;
+    if (parts.isEmpty || text.isEmpty) return false;
+    final textParts = parts.where((p) => p.type == 'text');
+    if (textParts.isEmpty) return false;
+    final textInParts = textParts.fold<int>(
+      0,
+      (sum, p) => sum + (p.text?.length ?? 0),
+    );
+    return textInParts < text.length;
+  }
 
   bool get isUser => role == 'user';
 }
@@ -2128,8 +2142,6 @@ class AiToolInfo {
     'skill' => 'Skills',
     'files' => '文件',
     'comfy' => 'ComfyUI',
-    // 本机 LoRA 训练引擎（anima-lora-next）：项目 / 数据集 / 打标 / 预处理 / 训练
-    'train' => '训练',
     'memory' => '记忆',
     // 联网搜索（2026-09-20）：唯一会把数据送出本机的类别
     'web' => '联网搜索',

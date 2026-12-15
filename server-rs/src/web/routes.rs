@@ -254,12 +254,6 @@ pub fn router(state: AppState) -> Router {
         // 「这次出网走不走代理」—— 同一个问题在 danbooru 维护时害人猜了半天（见 outbound.rs）。
         // `?probe=1` 才真的发请求；目标写死在项目真正会访问的两个公网服务上。
         .route("/api/system/outbound", get(system_outbound))
-        // 本地 LoRA 训练引擎（可选能力）：探测 / 起停 / 状态。
-        // 数据面在 anima_daemon 的 /studio/*（经 MCP 工具暴露给模型），这里只给
-        // 界面一个“装没装 / 起没起 / WebUI 在哪个端口”的入口。
-        .route("/api/train/status", get(train_status))
-        .route("/api/train/start", axum::routing::post(train_start))
-        .route("/api/train/stop", axum::routing::post(train_stop))
         .route("/api/tags", get(list_tags))
         .route("/api/tags/categories", get(list_tag_categories))
         .route("/api/prompts", get(list_prompts))
@@ -2682,27 +2676,6 @@ async fn probe_outbound(host: &str, url: &str) -> serde_json::Value {
         Err(error) => row["error"] = json!(error),
     }
     row
-}
-
-/// 训练引擎状态：装没装、守护进程 / WebUI 在不在线、项目数、问题清单。
-async fn train_status(State(state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
-    Ok(Json(crate::train::status(&state.project_root()).await))
-}
-
-/// 起训练引擎（守护进程 + WebUI）。幂等：已经在跑就不重复起。
-async fn train_start(State(state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
-    crate::train::start(&state.project_root())
-        .await
-        .map(Json)
-        .map_err(ApiError::bad_request)
-}
-
-/// 停训练引擎。**不 kill 正在跑的训练**（走 `/shutdown {kill_jobs:false}`）。
-async fn train_stop(State(state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
-    crate::train::stop(&state.project_root())
-        .await
-        .map(Json)
-        .map_err(ApiError::bad_request)
 }
 
 /// `<storage>`（`media_dir` 的父目录）—— Kotlin `cfg.storageDir` 的对应物。
