@@ -157,7 +157,7 @@ fn 必载项不受用户选择影响() {
     let chosen: Vec<String> = vec!["prompt-engine".to_string()];
     let enabled = bundle.enabled_for(&chosen);
     assert!(enabled.contains(&"prompt-engine".to_string()));
-    assert!(!enabled.contains(&"aesthetic-direction".to_string()));
+    assert!(!enabled.contains(&"part-asset-sheet".to_string()));
     // 用户把必载项"勾掉"也勾不掉：它本来就不在 chosen 里，结果里照样有
     assert!(bundle
         .enabled_for(&[])
@@ -167,21 +167,9 @@ fn 必载项不受用户选择影响() {
 #[test]
 fn 默认项要用户勾上才算数_可选项同样() {
     let bundle = find("image-generation").unwrap();
-    let chosen: Vec<String> = vec![
-        "comfy-workflow-guide".to_string(),
-        "krea-2".to_string(),
-        "workflow-recipe".to_string(),
-    ];
+    let chosen: Vec<String> = vec!["krea-2".to_string()];
     let enabled = bundle.enabled_for(&chosen);
-    assert_eq!(
-        enabled,
-        vec![
-            "comfy-workflow-guide".to_string(),
-            "krea-2".to_string(),
-            "workflow-recipe".to_string()
-        ],
-        "顺序是必载 → 默认 → 可选"
-    );
+    assert_eq!(enabled, vec!["krea-2".to_string()]);
     // 默认项没勾 = 用户去掉了
     let defaults = selected_defaults(&bundle, &chosen);
     assert_eq!(defaults, vec!["krea-2".to_string()]);
@@ -294,13 +282,10 @@ fn 训练不进必载栏() {
             );
         }
     }
-    let training_bundles = bundles_containing("lora-training");
     assert!(
-        !training_bundles.is_empty(),
-        "训练 skill 还得留一个勾选入口"
+        bundles_containing("lora-training").is_empty(),
+        "训练已经从技能组合里移除"
     );
-    let assets = find("character-assets").unwrap();
-    assert_eq!(assets.classify("lora-training"), Some(SkillTier::Optional));
 }
 
 #[test]
@@ -378,12 +363,9 @@ fn 同一份_skill_只出现在一个组合里_除非登记为跨组共用() {
     //    设定图、定画风三组都会用到（`aesthetic-direction` 同样在三组里出现）；
     // ② `music-video-subtitle-generator`：MV 贴字既属视频（画面）也属音乐（歌词）。
     let shared: &[&str] = &[
-        "r2i-prompt",
-        "card-writer",
         "style-reverse",
-        "aesthetic-direction",
         "three-view-prompt",
-        "img2img-reference",
+        "part-asset-sheet",
         "music-video-subtitle-generator",
     ];
     let all = defaults();

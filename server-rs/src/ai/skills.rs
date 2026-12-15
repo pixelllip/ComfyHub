@@ -267,6 +267,21 @@ pub struct ParsedSkill {
     pub user_invocable: bool,
     /// `disable-model-invocation` 取反（缺省 true）
     pub model_invocable: bool,
+    /// `required-references`：必须**随正文一起**给到模型的细则（逗号分隔的相对路径）。
+    ///
+    /// 为什么要有它：`load_skill` 一直只回正文 + 一份"只列不载"的附件目录，
+    /// 而正文里写着"framing.md 与 traps.md 每次动笔前都要读"的那几份，
+    /// 模型从来不去读（2026-12-05 的实测：aesthetic-direction 的 8 份 references
+    /// 共 8 万字，一份都没被打开过）。声明在这里的路径由 `load_skill` 直接拼进正文，
+    /// 不依赖模型自觉；没声明的 skill 行为完全不变。
+    pub required_references: Vec<String>,
+    /// `audit-gates`：这份 skill 要求"过完才能提交"的自检闸门名（逗号分隔）。
+    ///
+    /// `load_skill` 把它们登记进会话状态（`session_state::register_gates`），
+    /// 之后 `comfy_submit` 会在入口真的检查（见 `tools.rs` 的 `submit_gate`）。
+    /// 为什么不用正文里的自然语言：正文里写"出稿前必须自检"，模型从来没有真的执行过；
+    /// 只有落成一条可勾选、可拦截的状态项，它才有后果。
+    pub audit_gates: Vec<String>,
     /// 文件原文的字节数
     pub size_bytes: i64,
     /// bundle 目录里的文件数（平铺 `.md` 恒为 1）—— 与 Kotlin `Files.walk(parent, 3)` 同口径
@@ -290,6 +305,44 @@ fn strict_bool(value: Option<&String>) -> Option<bool> {
         Some("false") => Some(false),
         _ => None,
     }
+}
+
+/// `required-references: references/framing.md, references/traps.md` → 相对路径列表。
+///
+/// 只认**逗号分隔的单行写法**：frontmatter 解析器是逐行的极简实现（见 [`parse_front_matter`]），
+/// 不认 YAML 的块序列。非法项**直接丢掉**（绝对路径、含 `..`、带盘符）—— 这些即使写错了
+/// 也不该让整份 skill 变成"不合法"，`load_skill` 会因为读不到而如实说明缺了哪一份。
+fn parse_required_references(raw: Option<&String>) -> Vec<String> {
+    let Some(raw) = raw else {
+        return Vec::new();
+    };
+    raw.split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(|part| part.trim_start_matches("./").replace('\\', "/"))
+        .filter(|part| {
+            !part.starts_with('/')
+                && !part.contains("..")
+                && !part.contains(':')
+                && !part.chars().any(|c| c == '\u{0}')
+        })
+        .collect()
+}
+
+/// `audit-gates: 构图与空间, 画风脊椎` → 闸门名列表（逗号分隔，去掉空白项）。
+///
+/// 与 `required-references` 的区别：这是**给人看的短名字**，不做路径过滤，
+/// 只限条数与单条长度 —— 名字太长会把状态块撑爆，而状态块每跑都进系统提示。
+fn parse_audit_gates(raw: Option<&String>) -> Vec<String> {
+    let Some(raw) = raw else {
+        return Vec::new();
+    };
+    raw.split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .take(crate::ai::session_state::MAX_GATES)
+        .map(str::to_string)
+        .collect()
 }
 
 /// `sha256(原文)` 的前 16 位（Kotlin `SkillStore.sha256` 的逐字对应物）。
@@ -413,6 +466,8 @@ pub fn parse_one(file: &Path, fallback_name: &str, source: &'static str) -> Opti
         digest: short_digest(&raw),
         user_invocable: strict_bool(meta.get("user-invocable")).unwrap_or(true),
         model_invocable: !strict_bool(meta.get("disable-model-invocation")).unwrap_or(false),
+        required_references: parse_required_references(meta.get("required-references")),
+        audit_gates: parse_audit_gates(meta.get("audit-gates")),
         size_bytes: raw.len() as i64,
         file_count,
         updated_at,
@@ -1196,6 +1251,10 @@ pub struct SkillBody {
     pub model_invocable: bool,
     /// `user-invocable`（缺省 true）：false 的不出现在 `/` 菜单里
     pub user_invocable: bool,
+    /// 必须随正文一起交给模型的细则（见 [`ParsedSkill::required_references`]）
+    pub required_references: Vec<String>,
+    /// 必须过完才能提交的自检闸门（见 [`ParsedSkill::audit_gates`]）
+    pub audit_gates: Vec<String>,
 }
 
 /// 快照卡上"正文开头"最多给几个字。
@@ -1283,6 +1342,8 @@ pub fn read_body(builtin_root: &Path, user_root: &Path, name: &str) -> Option<Sk
         path,
         model_invocable: parsed.model_invocable,
         user_invocable: parsed.user_invocable,
+        required_references: parsed.required_references,
+        audit_gates: parsed.audit_gates,
     })
 }
 
@@ -1425,6 +1486,30 @@ pub fn bundle_files(body: &SkillBody) -> Vec<(String, i64)> {
     let mut out = Vec::new();
     walk(root, root, 1, &mut out);
     out
+}
+
+/// 单份"必读细则"的大小上限（超过就不预加载，改由 `read_skill_file` 按需读）。
+///
+/// 依据：prompt-engine 的两份必读合计约 11 KB；256 KB 是"明显写错了大文件"的保险丝，
+/// 不是预算。真正占上下文的是**所有必读之和**，那一条由 `load_skill` 的
+/// `MAX_PRELOAD_CHARS` 管。
+pub const MAX_PRELOAD_FILE_BYTES: u64 = 256 * 1024;
+
+/// 读 bundle 内的一份"必读细则"（`required-references` 用）。
+///
+/// 路径在 frontmatter 解析时已经滤掉绝对路径 / `..` / 盘符；这里再按 `canonicalize`
+/// 确认一次真的落在 bundle 目录之内（防符号链接把范围带出去），并且只读普通文件。
+pub fn read_bundle_text(body: &SkillBody, rel: &str) -> Option<String> {
+    let root = std::fs::canonicalize(bundle_root(body)?).ok()?;
+    let real = std::fs::canonicalize(root.join(rel)).ok()?;
+    if !real.starts_with(&root) || !real.is_file() {
+        return None;
+    }
+    let meta = std::fs::metadata(&real).ok()?;
+    if meta.len() > MAX_PRELOAD_FILE_BYTES {
+        return None;
+    }
+    std::fs::read_to_string(&real).ok()
 }
 
 /// `Files.isDirectory(path, NOFOLLOW_LINKS)`：**不看符号链接指向什么**。

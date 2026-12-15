@@ -1685,11 +1685,10 @@ fn search_prompts_按关联产物给媒体_id_与文件名_和用户认知一致
 /// 表现为"单跑绿、全量红"。现在改成把随包的 `skills\builtin` 拷进 scratch，
 /// 让 `AppState::project_root_from_disk()`（不读环境）自己算出 scratch 当项目根。
 ///
-/// 这条用例守的是两个内置 skill 的**可加载性**：`aesthetic-direction`（定构图与画风）
-/// 与 `style-reverse`（从参考图反推画风）。两份都在 `_README.txt` 里点名，且互相交叉引用，
-/// 少任何一份，"管画风的那份在 style-reverse"就成了一句指不到人的话。
+/// 这条用例守的是两个内置提示词 skill 的**可加载性**：`prompt-engine`（成品提示词）
+/// 与 `style-reverse`（从参考图反推画风）。
 #[test]
-fn 内置的美学两份_能被_load_skill_读到() {
+fn 内置的提示词两份_能被_load_skill_读到() {
     use crate::web::routes::AppState;
 
     let scratch = crate::infra::testpaths::scratch("load-skill-builtin");
@@ -1716,7 +1715,7 @@ fn 内置的美学两份_能被_load_skill_读到() {
             .enable_all()
             .build()
             .unwrap();
-        for name in ["aesthetic-direction", "style-reverse"] {
+        for name in ["prompt-engine", "style-reverse"] {
             let mut session = ToolSession::default();
             let out = rt
                 .block_on(load_skill(
@@ -1761,19 +1760,19 @@ fn 内置的美学两份_能被_load_skill_读到() {
             {
                 return Err(format!("{name} 的快照卡没有正文开头：{card:?}"));
             }
-            // references/ 要能列出来（`aesthetic-direction` 的配方表全在那里）
-            if name == "aesthetic-direction"
+            // references/ 要能列出来（prompt-engine 的规则表全在那里）
+            if name == "prompt-engine"
                 && out.payload["files"]
                     .as_array()
                     .map(|f| f.is_empty())
                     .unwrap_or(true)
             {
-                return Err("aesthetic-direction 列不出 references/ 里的文件".to_string());
+                return Err("prompt-engine 列不出 references/ 里的文件".to_string());
             }
         }
         let listed = list_skills(&state).map_err(|e| format!("list_skills 失败：{}", e.message))?;
         let text = listed.content;
-        for name in ["aesthetic-direction", "style-reverse"] {
+        for name in ["prompt-engine", "style-reverse"] {
             if !text.contains(name) {
                 return Err(format!("list_skills 里没有 {name}：{text}"));
             }
@@ -1787,7 +1786,7 @@ fn 内置的美学两份_能被_load_skill_读到() {
         if let Some(warning) = warning {
             return Err(format!("会话状态读不了：{warning}"));
         }
-        for name in ["aesthetic-direction", "style-reverse"] {
+        for name in ["prompt-engine", "style-reverse"] {
             let Some(skill) = snapshot
                 .loaded_skills
                 .iter()
@@ -1914,6 +1913,87 @@ fn load_skill_的正文整份回给模型_别的工具照旧截断() {
     result.unwrap();
 }
 
+/// **同一个 Skill 重复加载会再给一遍全文**（2026-12-14 审计）。
+///
+/// 现场：请求里的大工具结果会被收起成开头 1200 字符，收起的提示写着"需要细节就重新
+/// 调用 `load_skill`"——而这里原来回 `SKILL_ALREADY_LOADED`，于是那条提示是死路：
+/// `load_skill` → `session_state` → 真执行的流程从第三轮起只剩半套规则。
+/// 这条用例守三件事：
+/// ① 第二次加载**不是错误**，正文（含必读细则与结尾）照样整份在；
+/// ② 结果里说明"这是重读"，别让模型以为又加载了一个新技能；
+/// ③ 已加载名单不重复记两条。
+#[test]
+fn load_skill_重复加载会再给一遍全文() {
+    use crate::web::routes::AppState;
+
+    let scratch = crate::infra::testpaths::scratch("load-skill-reload");
+    std::fs::create_dir_all(scratch.join("media")).unwrap();
+    let user_root = scratch.join("ai").join("skills");
+    std::fs::create_dir_all(&user_root).unwrap();
+    std::fs::write(
+        user_root.join("again.md"),
+        "---\nname: again\ndescription: 重复加载用例\n---\n开头的规则\n\n末尾的收尾纪律",
+    )
+    .unwrap();
+
+    let state = AppState::new(
+        crate::infra::db::open_memory().unwrap(),
+        ":memory:",
+        scratch.join("media"),
+    );
+    let result = (|| -> Result<(), String> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut session = ToolSession::default();
+        let first = rt
+            .block_on(load_skill(
+                &state,
+                "conv-test",
+                &json!({ "name": "again" }),
+                &mut session,
+            ))
+            .map_err(|e| format!("第一次加载失败：{}", e.message))?;
+        if first.content.contains("这里是重读的全文") {
+            return Err("第一次加载不该带重读说明".to_string());
+        }
+
+        // ① 第二次加载是成功，不是 `SKILL_ALREADY_LOADED`
+        let again = rt
+            .block_on(load_skill(
+                &state,
+                "conv-test",
+                &json!({ "name": "again" }),
+                &mut session,
+            ))
+            .map_err(|e| format!("重复加载被拒了（收起之后就再也取不回正文）：{}", e.message))?;
+
+        // ② 全文（结尾那一句在，说明不是只剩开头）
+        if !again.content.contains("末尾的收尾纪律") {
+            return Err("重复加载没有给出全文".to_string());
+        }
+        if !again.content.contains("这里是重读的全文") {
+            return Err("重复加载没有说明这是重读".to_string());
+        }
+        if !again.keep_whole {
+            return Err("重复加载也必须是整份回给模型".to_string());
+        }
+
+        // ③ 名单里只有一条
+        if session.loaded_skills.len() != 1 {
+            return Err(format!(
+                "已加载名单重复记了 {} 条",
+                session.loaded_skills.len()
+            ));
+        }
+        Ok(())
+    })();
+
+    crate::infra::testpaths::cleanup(&scratch);
+    result.unwrap();
+}
+
 /// `load_skill` 的正文里要带上**附件清单**（2026-12-05）。
 ///
 /// 现场：`aesthetic-direction` 正文写着"配方在 `references/`"，8 份 references 共 8 万字，
@@ -2008,6 +2088,180 @@ fn load_skill_正文带附件清单_但只列不载() {
             .map_err(|e| format!("加载平铺 skill 失败：{}", e.message))?;
         if flat.content.contains("read_skill_file") {
             return Err("平铺 skill 不该拼附件清单".to_string());
+        }
+        Ok(())
+    })();
+
+    crate::infra::testpaths::cleanup(&scratch);
+    result.unwrap();
+}
+
+/// `required-references` 声明的细则要**整份预加载**，读不到的要如实点名。
+///
+/// 现场（2026-12-05 → 12-13）：prompt-engine 正文写着"framing.md 与 traps.md 每次动笔前
+/// 都要读"，而清单写着"按正文里的时机读、不要一次全读完" —— 模型一律挑省力的那条，
+/// 结果两份细则从来没进过上下文，正文里那套"自相矛盾闸门"也就从来没被执行过。
+/// 这条用例守四件事：
+/// ① 声明过的细则，正文里拿得到全文；
+/// ② 没随正文加载的那份要被点名（不许悄悄少给）；
+/// ③ 没声明的附件仍然**只列不载**（预加载只对声明过的生效）；
+/// ④ 附件目录里把已加载的那几份标出来，免得模型再读一遍。
+#[test]
+fn load_skill_预加载必读细则_读不到的如实点名() {
+    use crate::web::routes::AppState;
+
+    let scratch = crate::infra::testpaths::scratch("load-skill-required");
+    std::fs::create_dir_all(scratch.join("media")).unwrap();
+    let user_root = scratch.join("ai").join("skills");
+    let bundle = user_root.join("req-skill");
+    std::fs::create_dir_all(bundle.join("references")).unwrap();
+    std::fs::write(
+        bundle.join("SKILL.md"),
+        "---\nname: req-skill\ndescription: 必读预加载用例\n\
+         required-references: references/must.md, references/gone.md\n---\n\
+         正文：动笔前先读 references/must.md。",
+    )
+    .unwrap();
+    std::fs::write(
+        bundle.join("references").join("must.md"),
+        "# 必读细则\n\nREQUIRED_MARKER 这条必须随正文给到。\n",
+    )
+    .unwrap();
+    std::fs::write(
+        bundle.join("references").join("other.md"),
+        "# 其余附件\n\nOTHER_MARKER 这条不该预加载。\n",
+    )
+    .unwrap();
+
+    let state = AppState::new(
+        crate::infra::db::open_memory().unwrap(),
+        ":memory:",
+        scratch.join("media"),
+    );
+    let result = (|| -> Result<(), String> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut session = ToolSession::default();
+        let out = rt
+            .block_on(load_skill(
+                &state,
+                "conv-test",
+                &json!({ "name": "req-skill" }),
+                &mut session,
+            ))
+            .map_err(|e| format!("加载失败：{}", e.message))?;
+
+        if !out.content.contains("REQUIRED_MARKER") {
+            return Err("声明为必读的细则没有被预加载进正文".to_string());
+        }
+        if !out.content.contains("不需要再调 `read_skill_file`") {
+            return Err("预加载之后没有告诉模型不必再读".to_string());
+        }
+        if !out.content.contains("references/gone.md") || !out.content.contains("没能随正文加载") {
+            return Err(format!(
+                "读不到的必读细则没有被如实点名：{}",
+                out.content
+            ));
+        }
+        if out.content.contains("OTHER_MARKER") {
+            return Err("没声明 required-references 的附件也被预加载了".to_string());
+        }
+        if !out.content.contains("必读·已随正文加载") {
+            return Err("附件目录没有标出哪几份已经随正文加载".to_string());
+        }
+        Ok(())
+    })();
+
+    crate::infra::testpaths::cleanup(&scratch);
+    result.unwrap();
+}
+
+/// 提交前的自检闸门：Skill 登记了几条，没过完 `comfy_submit` 就必须被拒。
+///
+/// 为什么要拦在提交这一层：正文里写"出稿前必须自检"从来没有后果（模型可以跳过），
+/// 只有落在会话状态里、并由工具入口真检查，它才是一次**强制执行**。
+/// 这条用例守四件事：① 加载时登记；② 没过 -> `SELF_CHECK_PENDING` 且点名；
+/// ③ 勾过（带证据）-> 放行；④ 别的会话不受影响。
+#[test]
+fn 提交前必须过完_skill_登记的自检闸门() {
+    use crate::web::routes::AppState;
+
+    let scratch = crate::infra::testpaths::scratch("submit-gate");
+    std::fs::create_dir_all(scratch.join("media")).unwrap();
+    let user_root = scratch.join("ai").join("skills");
+    let bundle = user_root.join("gated-skill");
+    std::fs::create_dir_all(&bundle).unwrap();
+    std::fs::write(
+        bundle.join("SKILL.md"),
+        "---\nname: gated-skill\ndescription: 有闸门的用例\n\
+         audit-gates: 构图与空间, 画风脊椎\n---\n正文。",
+    )
+    .unwrap();
+
+    let state = AppState::new(
+        crate::infra::db::open_memory().unwrap(),
+        ":memory:",
+        scratch.join("media"),
+    );
+    let result = (|| -> Result<(), String> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut session = ToolSession::default();
+        rt.block_on(load_skill(
+            &state,
+            "conv-gate",
+            &json!({ "name": "gated-skill" }),
+            &mut session,
+        ))
+        .map_err(|e| format!("加载失败：{}", e.message))?;
+
+        // ② 没过 -> 拒，并且点名缺哪几条
+        let blocked = submit_gate(&state, "conv-gate")
+            .expect_err("有未通过的闸门时提交必须被拒");
+        if blocked.code != "SELF_CHECK_PENDING" {
+            return Err(format!("错误码不对：{}", blocked.code));
+        }
+        if !blocked.message.contains("构图与空间") || !blocked.message.contains("画风脊椎") {
+            return Err(format!("拒绝时没有点名缺哪几条：{}", blocked.message));
+        }
+        if !blocked.message.contains("session_state") {
+            return Err("拒绝时没有给出清账的调用方式".to_string());
+        }
+
+        // ③ 勾过一条还剩一条 -> 仍然拒；两条都过 -> 放行
+        let dir = crate::ai::session_state::dir(&memory_dir(&state));
+        let one = json!({
+            "gates": [{ "label": "构图与空间", "status": "passed",
+                        "evidence": "slot2 边界与 slot4 细节密度按远景档对过" }]
+        });
+        rt.block_on(crate::ai::session_state::mutate(&dir, "conv-gate", true, move |current| {
+            crate::ai::session_state::apply_update(current, &one)?;
+            Ok(None::<String>)
+        }))
+        .map_err(|e| format!("写状态失败：{}", e.message))?;
+        if submit_gate(&state, "conv-gate").is_ok() {
+            return Err("只过了一条闸门就放行了".to_string());
+        }
+        let two = json!({
+            "gates": [{ "label": "画风脊椎", "status": "passed",
+                        "evidence": "逐段核过渲染机制没有跨媒介漂移" }]
+        });
+        rt.block_on(crate::ai::session_state::mutate(&dir, "conv-gate", true, move |current| {
+            crate::ai::session_state::apply_update(current, &two)?;
+            Ok(None::<String>)
+        }))
+        .map_err(|e| format!("写状态失败：{}", e.message))?;
+        if let Err(e) = submit_gate(&state, "conv-gate") {
+            return Err(format!("闸门都过了仍然被拒：{}", e.message));
+        }
+
+        // ④ 别的会话没有闸门，不受影响
+        if let Err(e) = submit_gate(&state, "conv-other") {
+            return Err(format!("别的会话被上一单的闸门卡住了：{}", e.message));
         }
         Ok(())
     })();

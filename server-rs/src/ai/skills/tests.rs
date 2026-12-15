@@ -345,56 +345,6 @@ fn 随包内置的_skill_全部合法() {
     );
 }
 
-/// 两个"要成套用"的内置 Skill 必须真的随包、且能被 `read_body` 读到。
-///
-/// 名字合同来自 `skills/builtin/_README.txt`：`r2i-prompt` / `aesthetic-direction` 都写着
-/// "管画风的那份在 `style-reverse`"，任一改名而其余不改时，模型会拿到一句指不到人的
-/// 交叉引用。改名字时这条用例会失败，提醒把引用一起改掉。
-#[test]
-fn 美学统筹与画风反推随包且可加载() {
-    let builtin = packaged_builtin_root();
-    let user = empty_user_root("skills-packaged-aesthetic");
-    for name in ["aesthetic-direction", "style-reverse"] {
-        let found = read_body(&builtin, &user, name).unwrap_or_else(|| panic!("随包缺 {name}"));
-        assert!(found.valid, "{name} 不合法：{:?}", {
-            let scanned = scan_root(&builtin, "builtin");
-            scanned
-                .iter()
-                .find(|(n, _)| n == name)
-                .and_then(|(_, p)| p.validation_error.clone())
-        });
-        assert_eq!(found.source, "builtin");
-        assert!(found.model_invocable, "{name} 要能被模型自己加载");
-        assert!(!found.body.trim().is_empty());
-        // 正文要真的能打开：有 `references/` 的那一份，附件必须跟着随包
-        // （只查"正文里引用了 references/"的那些，不预设每一份都带目录）
-        if found.body.contains("references/") {
-            assert!(
-                !bundle_files(&found).is_empty(),
-                "{name} 正文引用了 references/，但目录没跟着随包"
-            );
-        }
-    }
-    // `aesthetic-direction` 的配方表全在 `references/` 里，缺了它就是一份指不到任何文件的目录
-    let aesthetic =
-        read_body(&builtin, &user, "aesthetic-direction").expect("随包缺 aesthetic-direction");
-    assert!(
-        !bundle_files(&aesthetic).is_empty(),
-        "aesthetic-direction 的 references/ 没跟着随包"
-    );
-    // 进得了系统提示的目录（合法 + 可被模型调用 + 未停用）
-    let names: Vec<String> = catalog(&builtin, &user)
-        .into_iter()
-        .map(|s| s.name)
-        .collect();
-    assert!(
-        names.iter().any(|n| n == "aesthetic-direction"),
-        "{names:?}"
-    );
-    assert!(names.iter().any(|n| n == "style-reverse"), "{names:?}");
-    drop_user_root(&user);
-}
-
 /// 随包 Skill 的**目录行**必须能在系统提示里待住。
 ///
 /// `system_prompt::render` 给每条描述 240 字、`whenToUse` 120 字。超了不是报错，
@@ -435,79 +385,28 @@ fn 随包_skill_的目录行不会被系统提示截断() {
         checked += 1;
     }
     // 扫描本身不能空转：随包目录里一份都没扫到，这条用例就只是"绿"而不是"查过"
-    assert!(checked >= 10, "随包 Skill 只扫到 {checked} 份，扫描根可能不对");
+    assert!(checked >= 6, "随包 Skill 只扫到 {checked} 份，扫描根可能不对");
     drop_user_root(&user);
 }
 
-/// 词数预算只有一份口令：**景别三档**（远景 50–75 / 中景与全身 75–125 /
-/// 景物"写有什么、不写长什么样"）。
+/// `required-references` 只认**单行逗号分隔**的相对路径，越界的直接丢掉。
 ///
-/// 为什么要在后端钉这一条：这三句话同时活在 4 个文件里 —— `prompt-engine`
-/// （现行权威）、`r2i-prompt`（历史，已标"已合并"）、`aesthetic-direction` 与它的
-/// `r2i-handoff.md`。改其中一处而漏掉另一处，表现是"有的任务按 75 词收、
-/// 有的还按 600 词凑"，而单看任何一份文件都发现不了。
-///
-/// 同时钉住**旧口径必须消失**：`600–850` 那种整篇下限一旦还在，就会与三档打架，
-/// 而模型会挑"更熟悉"的那一条执行。
+/// 丢掉而不是让整份 skill 变成"不合法"：写错一个路径不该让整份规则加载不了，
+/// `load_skill` 会因为读不到而如实点名缺了哪一份（见 `load_skill_预加载必读细则`）。
 #[test]
-fn 词数预算的景别三档在四个文件里一致() {
-    let builtin = packaged_builtin_root();
-    let files: [(&str, &str); 4] = [
-        ("prompt-engine", "SKILL.md"),
-        ("prompt-engine", "references/framing.md"),
-        ("r2i-prompt", "SKILL.md"),
-        ("aesthetic-direction", "references/r2i-handoff.md"),
-    ];
-    let mut checked = 0;
-    for (skill, rel) in files {
-        let path = builtin.join(skill).join(rel);
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue; // 发布包里没有源码树：只在源码树上检查
-        };
-        checked += 1;
-        // 三档的三段数字：远景 / 中景与全身 / 景物（景物不限词数，只给写法）
-        assert!(
-            text.contains("50") && (text.contains("75") || text.contains("50–75")),
-            "{} 没写远景那一档（50–75 词）",
-            path.display()
-        );
-        assert!(
-            text.contains("75–125") || text.contains("75~125"),
-            "{} 没写中景与全身那一档（75–125 词）",
-            path.display()
-        );
-        assert!(
-            text.contains("写有什么") && text.contains("不写长什么样"),
-            "{} 没写景物那一档的写法",
-            path.display()
-        );
-        // 旧口径：整篇 600–850 的"防漏下限"必须已经作废
-        assert!(
-            !text.contains("600–850") && !text.contains("600~850"),
-            "{} 还留着旧口径「600–850」—— 它会和三档打架",
-            path.display()
-        );
-    }
-    assert!(checked >= 3, "只读到 {checked} 个 word-budget 文件，扫描根可能不对");
-}
-
-/// `aesthetic-direction` 的接线文档：词数不再设下限，**必写的画风约束**要写清。
-///
-/// 旧口径是"600–850 是防漏下限，不是构图上限"；现在防漏改由三样画风约束承担
-/// （介质词、线 / 填充契约、色板与光的方向）。这三样漏了，出图就不是这张卡的样子，
-/// 而词数少了本身不算漏。
-#[test]
-fn 接线文档要求必写的画风约束而不是词数下限() {
-    let path = packaged_builtin_root()
-        .join("aesthetic-direction")
-        .join("references")
-        .join("r2i-handoff.md");
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return; // 发布包
-    };
-    assert!(text.contains("不设整体下限"), "接线文档没有写清「不设整体下限」");
-    assert!(text.contains("作废"), "接线文档没有把旧口径标成作废");
-    assert!(text.contains("介质词"), "接线文档缺「介质词」这条必写约束");
-    assert!(text.contains("填充契约"), "接线文档缺「线 / 填充契约」这条必写约束");
-    assert!(text.contains("色板"), "接线文档缺「色板」这条必写约束");
+fn required_references_只认单行逗号并丢掉越界路径() {
+    let raw = "references/framing.md, ./references/traps.md ,, \
+               ../secret.md, /etc/passwd, C:\\Windows\\win.ini, references\\ok.md"
+        .to_string();
+    let got = super::parse_required_references(Some(&raw));
+    assert_eq!(
+        got,
+        vec![
+            "references/framing.md".to_string(),
+            "references/traps.md".to_string(),
+            "references/ok.md".to_string(),
+        ],
+        "越界路径没有被丢掉，或合法路径被改写错了"
+    );
+    assert!(super::parse_required_references(None).is_empty());
 }

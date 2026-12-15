@@ -97,7 +97,7 @@ pub const MOBILE_TOOLS: &[MobileToolSpec] = &[
     },
     MobileToolSpec {
         name: "load_skill",
-        description: r#"加载某个 Skill 的完整正文。任务与某个 Skill 匹配时**先加载它再动手**，不要只根据目录摘要臆造规则。同一次回复里同一个 Skill 只会返回一次。"#,
+        description: r#"加载某个 Skill 的完整正文。任务与某个 Skill 匹配时**先加载它再动手**，不要只根据目录摘要臆造规则。正文很长时，后面几轮上下文里可能只剩开头；需要细节就再调一次，它会重新给出全文（不会因此多出另一个技能）。"#,
         input_schema: r#"{"type":"object","properties":{"name":{"type":"string","description":"skill 名（kebab-case），见 list_skills"}},"required":["name"],"additionalProperties":false}"#,
         scope: "BOTH",
         access: "ALLOW",
@@ -130,7 +130,7 @@ pub const MOBILE_TOOLS: &[MobileToolSpec] = &[
         description: r#"把角色的**名称 / 正面提示词 / 负面提示词**存成桌面上的角色卡（手机本地 Run 也能建卡）。
 同名 = 已存在会明确报 CARD_EXISTS，不静默覆盖；要让用户改名或去桌面界面编辑。
 正文只存**一版自然语言**（600+ token，从头到脚），不要存 Danbooru tag 栈；tag 版当场另写给用户看，但不入卡。
-卡是"人物"的标准容器：主提示词只管场景 / 氛围，人物外貌服饰交给角色卡。规则见 skill `card-writer`。"#,
+卡是"人物"的标准容器：主提示词只管场景 / 氛围，人物外貌服饰交给角色卡。规则见 skill `prompt-engine` 的 `references/identity.md`。"#,
         input_schema: r#"{"type":"object","properties":{"name":{"type":"string","description":"角色名（用户叫的名字；同名视为同一张卡）"},"prompt":{"type":"string","description":"正面提示词（整段自然语言）：600+ token，从头到脚描述这个角色"},"negative":{"type":"string","description":"负面提示词（整段）：这个角色常踩的那些词"}},"required":["name"],"additionalProperties":false}"#,
         // 卡片真源在桌面（手机只写经桌面 API）；手机上要用它，是因为"从设定图建卡"
         // 这条流程就发生在手机输入区，不能把用户踢回桌面。

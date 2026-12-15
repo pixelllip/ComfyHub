@@ -172,9 +172,9 @@
 - 全部 `comfy_*` 工具、`comfy-mcp` 的 39 个工具
 - 文件工具（`read_file`/`write_file`/`list_dir`）—— 手机没有"项目根"这个概念
 - `register_skill` / `delete_skill`（要写磁盘；手机侧最多是"只读加载"）——**但"只读加载"要能加载**：
-  手机投放口出厂由 `SkillSeeder` 从 APK assets 种进那几份提示词 skill（`r2i-prompt` /
-  `card-writer` / `krea-2` / `moss-image`），否则系统提示里列着的 skill 一个都打不开。
-  出图 / 工作流类的 skill（`comfy-*` / `lora-training` / `inpaint-composite`）**不种**：
+  手机投放口出厂由 `SkillSeeder` 从 APK assets 种进那几份提示词 skill（`prompt-engine` /
+  `krea-2` / `moss-image`），否则系统提示里列着的 skill 一个都打不开。
+  出图 / 工作流类的 skill **不种**：
   它们要 ComfyUI 在场上，手机本地既不能跑也不该假装能跑
 - `WorkflowAudit` / `WorkflowFit` / `WorkflowConvert` / `FrontendNodes`（≈130KB）
   —— 工作流校验是**提交前**的事，由桌面的 `comfy_submit` 负责

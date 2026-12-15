@@ -23,6 +23,9 @@ async fn run_kit_ships_every_rule_the_phone_needs() {
             "promptVersion",
             "schemaVersion",
             "systemPrompt",
+            // ①（2026-12-14）：实时数据段（它是 `systemPrompt` 的后缀），
+            // 手机据此把它挪到历史之后；老客户端拿不到这个键也仍然能整段用。
+            "systemPromptTail",
             "titleInstruction",
             "tools",
             "untrustedBanner",
@@ -81,7 +84,12 @@ async fn run_kit_ships_every_rule_the_phone_needs() {
     //   0 次、回复写"记了四条"，记忆文件一条没变）；`remember` 超长改成后端自动拆条。
     // v97（2026-12-13）：第 18 条把"画风卡 → 示例 → 生成提示词全文 → 同构填空"写成开工顺序
     //   （现场：五六个回合都从空白拼提示词，示例底稿一直在库里）。
-    assert_eq!(body["promptVersion"], "v97");
+    // v98（2026-12-14）：系统提示拆成**稳定段 + 实时数据段**（长期记忆 / 会话状态 /
+    //   附件标志 / 审批档搬到历史之后；工具标记不再随审批档翻转）。kit 多下发
+    //   `systemPromptTail`，手机据此照同样的位置放；结构变了 → bump。
+    // v99（2026-12-14）：`load_skill` 的工具描述改成"重复加载会重新给全文"（收起之后
+    //   靠它取回），描述逐字下发到手机 kit 与系统提示 → bump。
+    assert_eq!(body["promptVersion"], "v100");
     assert_eq!(body["nsfwEnabled"], false, "夹具里没开 NSFW");
     assert_eq!(body["inlineBudget"]["perImageBytes"], 8388608, "单图 8MB");
     assert_eq!(body["inlineBudget"]["totalBytes"], 20971520, "合计 20MB");
@@ -182,6 +190,26 @@ async fn run_kit_ships_every_rule_the_phone_needs() {
     assert!(
         prompt.contains("本机没有开启 NSFW 模式"),
         "关掉时要**如实说明**"
+    );
+
+    // ①（2026-12-14）：`systemPromptTail` 必须是 `systemPrompt` 的**后缀** —— 手机就是按
+    // "去掉这个后缀 + 把它挪到历史之后"来拆的。不是后缀的话它一个字都不切（宁可少省缓存）。
+    let tail = body["systemPromptTail"].as_str().unwrap();
+    assert!(
+        prompt.ends_with(tail),
+        "实时数据段必须是整份正文的后缀（手机按后缀拆）"
+    );
+    assert!(
+        tail.contains("- 本次请求附带图片附件: 无"),
+        "附件标志属于实时数据段：{tail}"
+    );
+    assert!(
+        tail.contains("**长期记忆**"),
+        "长期记忆属于实时数据段（写一次记忆不该作废整段历史）：{tail}"
+    );
+    assert!(
+        !tail.contains("事实纪律（不要猜本机状态）"),
+        "规则与人格必须留在稳定段里：{tail}"
     );
 
     // models[]：只有启用的两个；12 个键永远在，5 个可空键按行给

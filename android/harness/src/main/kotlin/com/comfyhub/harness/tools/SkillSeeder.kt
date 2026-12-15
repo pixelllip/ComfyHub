@@ -39,15 +39,13 @@ interface SkillAssetSource {
 object SkillSeeder {
 
     /** 种子的版本：改了清单或格式就 +1，下次启动会重新走一遍（仍然不覆盖已存在的文件）。 */
-    const val SEED_VERSION = 1
+    const val SEED_VERSION = 2
 
     /** 种进手机的那几份（与 `skills/builtin/` 里的目录同名；改名前先确认资源里有它）。 */
     val SEEDED_SKILLS: List<String> = listOf(
         // 提示词写作的唯一入口（2026-12-05 由 r2i-prompt / aesthetic-direction / card-writer 合并）：
         // 手机上的主力场景——参考图 + 角色卡 + 画风卡 → 一段可直接出图的提示词
         "prompt-engine",
-        // 写 / 改角色卡与画风卡（内容已并入 prompt-engine/references/identity.md，留名兼容旧引用）
-        "card-writer",
         // 两个模型的提示词规则：换模型写提示词时用得上，正文自带，不依赖 references/
         "krea-2",
         "moss-image",

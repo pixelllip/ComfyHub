@@ -1,6 +1,6 @@
 ---
 name: part-asset-sheet
-description: 一张图同时出「完整立绘」与「可裁成部件差分的资产」：左侧全身立绘，右侧每个部件单独成块（上衣、下装、鞋、发型、眼、饰物…），全部平铺、完整不裁切、彼此不重叠，按固定格位排开，裁完即用。含排料定列、颜色分离、零件透视、左右映射、隔离底、出图后验收与重切退路。只做这张图，镜头与景层走 r2i-prompt。
+description: 一张图同时出「完整立绘」与「可裁成部件差分的资产」：左侧全身立绘，右侧每个部件单独成块（上衣、下装、鞋、发型、眼、饰物…），全部平铺、完整不裁切、彼此不重叠，按固定格位排开，裁完即用。含排料定列、颜色分离、零件透视、左右映射、隔离底、出图后验收与重切退路。只做这张图，镜头与景层走 prompt-engine。
 whenToUse: 用户要立绘+部件差分 / 拆件图 / 换装素材 / 游戏换装资产，或要一张图能切成部件图层、差分立绘、部件表、asset sheet、part sheet 时用。单图、三视图不用。
 version: 1
 ---
@@ -9,9 +9,9 @@ version: 1
 
 ## 0. 边界
 
-- 这份管**一张图里同时有立绘和可裁部件**的排版、零件写法与验收。出图链路按 `comfy-workflow-guide` / `krea-2` / `moss-image` 走。
-- **成品提示词的正文骨架仍归 `r2i-prompt`**：本 skill 只规定它写不进的部分——版面分栏、格位、部件清单、零件透视、隔离底、裁切边距。直接套 r2i 的七段会得到"一个人穿一套衣服"，不是部件表。
-- 三视图（同一角色三个朝向）走 `three-view-prompt`；只画一个人不拆件走 `r2i-prompt`。
+- 这份管**一张图里同时有立绘和可裁部件**的排版、零件写法与验收。出图工作流由用户或应用选定。
+- **成品提示词的正文骨架归 `prompt-engine`**：本 skill 只规定它写不进的部分——版面分栏、格位、部件清单、零件透视、隔离底、裁切边距。直接套七段会得到"一个人穿一套衣服"，不是部件表。
+- 三视图（同一角色三个朝向）走 `three-view-prompt`；只画一个人不拆件走 `prompt-engine`。
 - 一次采样画十几块部件，**必须接受**部件尺寸不会像素级一致、细扣子与蕾丝会糊。这是重切与分图退路的理由（§6），不要向用户承诺"裁完完全对齐"。
 
 ## 1. 先问清三件事（只问真影响成图的）
@@ -20,7 +20,7 @@ version: 1
 2. **拆哪些件**：证件照级别的细件（扣子、缝线、蕾丝）画不出可用的差分，**不要拆**；默认拆"换装会换的层"（§2）。用户点名要拆的照拆，但要告诉他会糊的件。
 3. **用什么底**：默认**纯色隔离底**（同一色，拉开与服装的明度）。抠图流程需要绿幕时说清是绿幕；用户没提就用纯色。
 
-其余（风格、画风、比例、seed）按 `r2i-prompt` 的默认；用户说"你定"就不要反问。
+其余（风格、画风、比例、seed）按 `prompt-engine` 的默认；用户说"你定"就不要反问。
 
 ## 2. 部件清单：先分层，再定件数
 
@@ -89,12 +89,12 @@ version: 1
 
 ## 5. 英文骨架（多段式，可套）
 
-把 `r2i-prompt` 的七段换成下面这块**版面段**，接在画风与镜头段之后、取景段之前。方括号是槽位，块名只是给你核对结构，不要留在成品里。
+把 `prompt-engine` 的七段换成下面这块**版面段**，接在画风与镜头段之后、取景段之前。方括号是槽位，块名只是给你核对结构，不要留在成品里。
 
 ```text
 [Opening] An asset sheet on one uniform [底色] field with nothing else in it: a full-length figure of [角色] standing on the left in a narrow vertical strip about one third of the frame width, head to shoes fully inside the frame with narrow equal margins, and on the right a grid of separate [N] clothing and prop pieces laid out flat, each piece in its own cell with clear empty gaps between them, nothing overlapping, nothing touching.
 
-[Figure] [按 r2i-prompt 写立绘：姿势、脸、发、衣物；穿在身上的成套状态]
+[Figure] [按 prompt-engine 写立绘：姿势、脸、发、衣物；穿在身上的成套状态]
 
 [Pieces] In the right-hand columns, from top to bottom and left to right: [件1，完整件描述] in its own cell; [件2] in its own cell; [件3，一对] in its own cell; …（每件一句：件名、颜色、款式、闭合方式、完整轮廓，写在格子里、正面朝向、平铺）
 
@@ -156,7 +156,7 @@ other people, multiple views, three-quarter view, cropping, out of frame, overla
 一张图里立绘加满格部件，小件一定会糊。按顺序退，不要硬改到第十版：
 
 1. **先收件数**：把"内搭 + 外衣"合成一块，把饰物折进最近的大件，回到 6~8 块再出一版。
-2. **立绘单出**：先出一张干净的全身立绘当基准（按 `r2i-prompt` 写），这张图只用它锁人物与配色。
+2. **立绘单出**：先出一张干净的全身立绘当基准（按 `prompt-engine` 写），这张图只用它锁人物与配色。
 3. **部件分图出**：一张图 4~6 块，底颜色、光向、视角与立绘那张**逐字一致**；用户要"一张图"就如实说是拼的。
 4. **重切**：拼好的图或单出的部件图，交给外部抠图 / 切图脚本按格裁；本 skill 不承诺模型把块对得像网格，裁之前先按 6.1 逐块看过。
 
@@ -164,9 +164,9 @@ other people, multiple views, three-quarter view, cropping, out of frame, overla
 
 - 成品是**提示词正文**，放进三反引号 `text` 围栏；围栏里只有提示词（不要标题、不要分点、不要注释）。按 [Opening] → [Figure] → [Pieces] → [Pieces layout] → [Background] → [Light] 分段，段间空一行。
 - 围栏外最多一句：用了哪个版式、几块部件、你替用户定的假设（例如"鞋未指定，按黑色短靴写"）、下一步。
-- 用户要直接出图：按 `comfy-workflow-guide` 选工作流，**横画幅**（1536×1024 起步，件数多就加宽或降到 3×3），出图后按 §6.1 验收，改掉不合格项对应的那句再跑。
+- 用户要直接出图：工作流由用户或应用选定，**横画幅**（件数多就加宽或降到 3×3），出图后按 §6.1 验收，改掉不合格项对应的那句再跑。
 - 底模是 Krea 2 / MOSS 时先按 `krea-2` / `moss-image` 的规则写，再套本 skill 的版面段；Anima 那种 tag 模型做不了这张图，别把 tag 栈套上来。
-- 用户只给了模糊人设：先按 `card-writer` 把脸、发型、服装、鞋定下来再回来——部件表会把每个临时决定都钉死。
+- 用户只给了模糊人设：先按 `prompt-engine` 的 `references/identity.md` 把脸、发型、服装、鞋定下来再回来——部件表会把每个临时决定都钉死。
 
 ## 8. 发送前自检
 

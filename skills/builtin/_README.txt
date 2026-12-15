@@ -13,49 +13,33 @@
 - `<name>` 必须是小写 kebab-case（`^[a-z0-9][a-z0-9-]{0,63}$`），且与 frontmatter 里的
   `name` 一致；
 - `SKILL.md` 开头是 `---` 围起来的 frontmatter：`name`（必需）、`description`（必需）、
-  可选 `whenToUse` / `version` / `user-invocable` / `disable-model-invocation`；
+  可选 `whenToUse` / `version` / `user-invocable` / `disable-model-invocation` /
+  `required-references`（逗号分隔的附带文件，`load_skill` 时整份预加载，手机上也靠它）/
+  `audit-gates`（逗号分隔的自检闸门名，加载时登记进会话状态，没过完 `comfy_submit` 会被拒）；
 - 同名的用户 Skill（`<storage>/ai/skills/<name>`）**优先级更高**：用户版本胜出，
   这一份会被隐藏并在界面上标"冲突"；
 - 这个目录里的 Skill **不能通过界面或 AI 删除**（`DELETE /api/ai/skills/{name}` 返回
   `SKILL_READONLY`），只能停用；
-- 本目录里目前有这些**随包分发**的内置 Skill：
-  `comfy-workflow-guide`（工作流第一站：判断 t2i / i2i / edit / inpaint / video 用途、
-   给用户选现有工作流、复制副本再改、TextGenerate 摘线）；
-  `img2img-reference`（把用户发来的图投放进 ComfyUI 的 input 目录，再覆盖 LoadImage）；
-  `inpaint-composite`（图像编辑的局部重绘：保背景换人物 / 换背景保人物 / 两阶段"先生成人物再换上去"。
-   配套工具 `comfy_make_mask` + `comfy_use_media`；工作流用**用户自己的**（本软件 2026-10-28 起不再随包带模板），
-   贴人那条链要求 `easy imageRemBg` + `refine_foreground=true`）；
-  `comfy-workflow-audit`（工作流审核的判定与修法）；
-  `lora-training`（LoRA 数据集 / 打标 / 训练配方与验收）；
-  `workflow-recipe`（换新模型：学配方 / 绑模型 / 四档结论）；
-  `krea-2`（Krea 2 出图流程：先找用户自己保存的 krea2 工作流、按 apiGraph 认节点、只覆盖真实存在
-    的输入，以及 Krea 官方的提示词写法与 RAW / Turbo 参数；成品提示词的正文规则在 `prompt-engine`，
-    只加载这一份会缺镜头与景层的判据；官方原文逐字放在它的 `references/` 里，出处 / 许可见那份
-    `SOURCES.md`）；
-  `moss-image`（MOSS-Image 提示词 / Layout JSON 单套 schema / 参数 + 官方 ComfyUI 模板四个
-   变体与 TextGenerate 摘线）；
-  `prompt-engine`（**提示词写作的唯一入口**，2026-12-05 由 `r2i-prompt` / `aesthetic-direction` /
-    `card-writer` 合并而来）：七段固定骨架 + 写作判据留在 SKILL.md，配方与细则按需读它的
-    `references/`——`framing.md`（景别只写裁切边界，**米数与头高百分比实测无效、一律不写**）、
-    `traps.md`（实测措辞禁令 + 颜文字记号表）、`identity.md`（角色卡 / 画风卡，含画风卡纠错）、
-    `from-example.md`（画风卡有示例时以示例的提示词为底稿改，卡只当验收清单）、
-    `styles.md`（介质族与 12 套画风）、`compositions.md`（12 种构图）、`outpaint.md`（扩图）、
-    `workbench.md`（工作台槽位与负面块）。`framing.md` 与 `traps.md` 每次动笔前都要读；
-  `r2i-prompt` / `aesthetic-direction` / `card-writer` 三份**保留名字但内容已转发**，
-    只为兼容旧引用与历史记录，不要再按它们写作；
+- 本目录里目前有这些**随包分发**的内置 Skill（只保留提示词撰写与提示词分析）：
+  `prompt-engine`（**提示词写作与合理性审查的唯一入口**）：七段固定骨架、写作判据、
+  构图与画风规则、自检硬闸门留在 SKILL.md；配方与细则按需读它的 `references/`——
+  `framing.md`（景别只写裁切边界，米数与头高百分比实测无效、一律不写）、
+  `traps.md`（实测措辞禁令 + 颜文字记号表）、`identity.md`（角色卡 / 画风卡，含画风卡纠错）、
+  `from-example.md`（画风卡有示例时以示例的提示词为底稿改，卡只当验收清单）、
+  `styles.md`（介质族与 12 套画风、跨图一致性）、`compositions.md`（12 种构图）、
+  `outpaint.md`（扩图）、`workbench.md`（工作台槽位与负面块）、
+  `light-color.md`（光色与细节预算）、`evaluation.md`（出图后的四眼与五轴诊断）。
+  `framing.md` 与 `traps.md` 每次动笔前都要读；
+  `style-reverse`（看图反推画风：十轴取证、材质表、负面词与交付格式）；
   `three-view-prompt`（角色 / 角色卡 → 一张三视图提示词：正面、左侧面、背面三份同高同比例、
-    同一套服装，左右不对称细节按"她自己的左 / 右"映射；结构是默认按正面写全身、最后一段锁
-    侧面 / 背面，关键细节量化、单侧写可见性、叠穿写边线、反漂移贴部件；单次出图做不到 90 度
-    与像素级一致时给分图重绘的退路。只写提示词，出图仍走 comfy-workflow-guide）；
-  `part-asset-sheet`（立绘 + 部件差分资产图：左边一条全身立绘，右边每个可换的层各自成块
-    （上衣 / 下装 / 鞋 / 发型 / 大配饰…），6~12 块、平铺、完整轮廓、各占一格、互不重叠，
-    裁完即用；按换装层列件而把内搭 / 袖口 / 腰带折进大件，零件写"平铺的完整件"而不是
-    "她穿着的…"，成对件写一对、单侧写她的哪一侧，纯色隔离底并拉开明度，出图后按硬验收
-    逐条查、小件糊了就先收件数再分图重切。只管版面 / 部件 / 验收，成品正文骨架仍归
-    `prompt-engine`，三视图走 `three-view-prompt`）。
+    同一套服装，左右不对称细节按"她自己的左 / 右"映射；只写提示词）；
+  `part-asset-sheet`（立绘 + 部件差分资产图：6~12 块、平铺、完整轮廓、各占一格、互不重叠，
+    只管版面 / 部件 / 验收，成品正文骨架归 `prompt-engine`）；
+  `krea-2`（Krea 2 提示词规则、RAW / Turbo 参数档与合理性检查；官方原文在 `references/`）；
+  `moss-image`（MOSS-Image 提示词规则、参数档、Layout JSON 单套 schema 与编译格式）。
   这些 Skill 随发布包一起分发。
 
-  **手机端只有其中四份**：`prompt-engine` / `card-writer` / `krea-2` / `moss-image`
+  **手机端只有其中三份**：`prompt-engine` / `krea-2` / `moss-image`
   会在 App 第一次启动时由 `SkillSeeder` 从 APK 资源种进本机投放口
   （`<filesDir>/ai/skills`，只种一次、绝不覆盖用户改过的文件）。其余几份要 ComfyUI
   在场上，手机本地既不能跑也不该假装能跑 —— 所以**不种**。改名 / 换清单要同步改

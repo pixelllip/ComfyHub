@@ -449,32 +449,10 @@ DSH 用 `read-only / workspace-write / danger-full-access` 三档 preset + `work
 > 移植自 DSH 的两个细节：工具的 JSON Schema 里 `additionalProperties: false`（模型乱加参数会当场报错，
 > 而不是悄悄忽略）；工具结果**视为不可信数据**，写进系统提示第 4 条（防提示注入，对应 RSK-004）。
 
-## 2.2 训练引擎工具（`anima_*`，2026-10-21）
+## 2.2 训练引擎工具（已移除，2026-12-15）
 
-`tools/mcp.rs` 现在有**两条独立 MCP 桥**：
-
-| 桥 | 子进程 | 工具名 | 失败时 |
-| --- | --- | --- | --- |
-| `comfy` | comfy-mcp（MCP 运行时） | 原名（`system_stats` / `run_workflow`…） | 只影响 comfy 那批 |
-| `anima` | `<引擎>\.venv\Scripts\python.exe -m anima_daemon.mcp` | 统一前缀 `anima_` | 只影响训练那批 |
-
-- **前缀是必须的**：两边都有 `health` / `list_jobs`，不加前缀会撞车；模型看到
-  `anima_studio_train` 也知道这一步动的是训练，不是 ComfyUI。
-- **权限档**：只读（`studio_projects` / `studio_images` / `studio_caption` / `studio_status` /
-  `list_jobs` / `get_job` / `get_progress` / `health` / `tail_log`）→ ALLOW；其余 → ASK
-  （导入 / 筛选 / 写 caption / 打标 / 预处理 / 训练 / 停队列都会写盘或占显卡）。
-- **类别是 `train`，不是 `comfy`**：`category_of` 的 `_ => "comfy"` 兜底会让每次
-  `anima_studio_*` 都吃掉 ComfyUI 的 9 次查询额度（它根本不查 ComfyUI）。
-  回归：`ai_settings/tests.rs` 的「类别与权限档的线上字与 kotlin 一致」。
-- **人工筛选是硬闸门**：`studio_import` 只进 `inbox`；系统提示第 2.2 条那一段明确
-  “先让用户筛完（或逐个 studio_review 确认）再预处理/训练”。不要替用户决定留哪张图。
-- **预热失败不拦启动**：`warmup` 先后 `ensure`（comfy）与 `ensure_anima`；没装引擎只是
-  少一批工具，`problems` 里如实记原因。
-- **依赖**：`server-rs/src/train/mod.rs` 的 `discover_engine` 与 `scripts/train-engine.ps1`
-  同一套顺序（环境变量 → `<根>\training\anima_lora` → 同级/上上级 `anima-lora-next`）；
-  WebUI 源码**先找引擎自带的 `anima_lora_webui`**（2026-10-18 已并回下游仓库）。
-- **界面**：`GET /api/train/{status,start,stop}` 只给 Flutter 状态与起停；训练表单 /
-  数据集 / 进度全在 WebUI（`webview_all` 内嵌），AI 与人共用同一批 `/studio/*`。
+本地 LoRA 训练引擎（`anima-lora-next`）的工具、MCP 桥、界面入口与后端 `train` 域已整体移除；
+项目 AI 现在只专注提示词撰写与分析。`skills/builtin/lora-training` 与训练台页面一并删除。
 
 ## 3. 工具循环（HarnessRunner）
 
@@ -579,6 +557,15 @@ TTL / 有界 / 超长 / 非对象负载 / 写后清空）+ `tools/tools/tests.rs
 
 ## 4. Skills（M5）
 
+> **2026-12-15 改组**：项目定位收敛为“提示词撰写与分析”。内置 skill 只保留
+> `prompt-engine`、`style-reverse`、`three-view-prompt`、`part-asset-sheet`、`krea-2`、
+> `moss-image` 六份；`r2i-prompt` / `aesthetic-direction` / `card-writer` 已彻底删除，
+> 工作流与训练类 skill（`comfy-workflow-guide` / `comfy-workflow-audit` / `workflow-recipe` /
+> `inpaint-composite` / `img2img-reference` / `lora-training`）也已删除。
+> 系统提示仍按目录注入，但删掉条目后目录行从约 5.3 千字符降到约 3 千字符；按任务路由尚未实现。
+> 下文保留的是改组前的设计记录，若与现行 skill 清单冲突，
+> 以 `skills/builtin/` 实际文件和 `skill_bundles.rs` 的 `defaults()` 为准。
+
 ### 4.1 磁盘布局与来源
 
 ```
@@ -631,6 +618,8 @@ whenToUse: 用户要 Anima 生图提示词时
 version: 1
 user-invocable: true
 disable-model-invocation: false
+required-references: references/framing.md, references/traps.md
+audit-gates: 构图与空间, 画风脊椎, 角色与设定
 ---
 正文（Markdown）
 ```
@@ -644,6 +633,12 @@ disable-model-invocation: false
   `/名字` 显式调用（这一轮由后端把正文写进系统提示，外部未审核 Skill 的推荐姿势）。
 - `user-invocable: false` → 不出现在 `/` 菜单里；内置与用户 Skill 都能在右侧栏**停用**
   （只影响对话与 `/` 菜单，磁盘文件不动；停用名单在 `<storage>\ai\skills.disabled.json`）。
+- `required-references`（可选，逗号分隔的相对路径）→ 这几份细则**随正文一起**交给模型，
+  不再靠它自觉去读。写错的路径不会让整份 skill 变非法，`load_skill` 会在正文里点名缺了哪一份。
+- `audit-gates`（可选，逗号分隔的闸门名）→ 加载时登记进**会话状态**，没过完之前
+  `comfy_submit` 被直接拒（`SELF_CHECK_PENDING`）。这是"正文里写必须自检"唯一有后果的形态：
+  模型必须逐条 `session_state(gates=[{label, status:"passed", evidence}])`，且证据至少 8 字。
+  换 `task` 会自动清掉上一单的闸门；手机没有 `session_state`，这一层只在桌面生效。
 
 ### 4.3 即时生效
 
@@ -669,12 +664,29 @@ disable-model-invocation: false
   `PROMPT_VERSION` 因此 v86 → v87（同批还改了 `aesthetic-direction` v6、`style-reverse` v10 的目录行）。
 - `load_skill` 的结构化结果带 `dir` 与 `files`（相对路径 + 字节数）；需要读 Skill 自带的
   `references/` 时用 `read_skill_file`，路径被限制在这个 Skill 自己的目录内。
+- **必读细则改成结构化预加载**（2026-12-13）：附件清单只列不载是对的，但"正文写着每次都必读、
+  清单写着按需读"时模型一律挑省力的那条 —— `prompt-engine` 的 `framing.md` / `traps.md`
+  从来没进过上下文，正文里那套自相矛盾闸门也就从没执行过。现在 frontmatter 声明
+  `required-references` 的那几份由 `load_skill` **整份拼进正文**（`required_references_block`
+  / `requiredReferencesBlock`），清单里只标一句"必读·已随正文加载"；没声明的附件行为不变。
+  手机侧尤其依赖它：手机没有 `read_skill_file`，不预加载等于永远读不到。
+  单份上限 256 KB、总量上限 48k 字符，超了或读不到都**在正文里点名**，不静默少给。
 - **`load_skill` 的正文整份回给模型，不受 32k 截断**（2026-12-05，用户："AI 需要使用完整
   skill，不应该截断"）：`ToolOutcome::whole()` 让执行器换一份上限（`MAX_UNTRUNCATED_RESULT_CHARS`
   = 20 万字符的保险丝），手机侧是 `ToolResults.whole`。在此之前 `r2i-prompt`（46715 字符）只进去
-  前 32000，结尾的收尾纪律和"别做"清单全丢，而且同一轮里再调只会拿到 `SKILL_ALREADY_LOADED`，
-  模型没有任何补救手段。补齐正文只给 Skill 这一条路开；MCP、`web_fetch`、资料库查询照旧截断。
+  前 32000，结尾的收尾纪律和"别做"清单全丢。补齐正文只给 Skill 这一条路开；MCP、`web_fetch`、
+  资料库查询照旧截断。
   机制与代价写在 [`ai-tools-wiring.md`](ai-tools-wiring.md) §1。
+- **重复加载同一个 Skill 会再给一遍全文**（2026-12-14，审计）：请求里的大工具结果一旦被收起
+  （只留开头 1200 字符，见 `ai-tools-wiring.md` §1 的"读过即降级"），正文后半段与必读细则就
+  不在这一轮的上下文里了，而收起的提示写着"需要细节就重新调用 `load_skill`"。此前这里回
+  `SKILL_ALREADY_LOADED`，那条提示就是死路 —— `load_skill` → `session_state` → 真执行这条
+  常见流程从第三轮起只剩半套规则。现在重复加载照旧整份返回（`whole()`），只多一句"这是重读的
+  全文"；会话状态那一次读改写照旧走（`remember_loaded_skill` 同名覆盖、`register_gates` 只补
+  不重置），已加载名单不会多一条 —— 换过 `task` 之后闸门被清掉时，重读正文会把闸门重新登记
+  回来，不留"重读一遍再提交"这条绕过自检的路。
+  工具描述同步改成"需要细节就再调一次，它会重新给出全文"（`PROMPT_VERSION` v98 → v99）。
+  防线：`tools/tools/tests.rs` 的「load_skill_重复加载会再给一遍全文」。
 - **`load_skill` 的卡片是「skill 快照卡」**（2026-12-01）：结构化结果多一个 `skillSnapshot`
   （`name` / `description` / `whenToUse` / `version` / `source` / `digest` / `dir` / `chars` /
   `files` / `excerpt` / `body`）。界面据此把那一次调用画成快照卡片，而不是一句 400 字的预览 ——
@@ -734,10 +746,10 @@ disable-model-invocation: false
 
 | 组合 | 什么时候用 | 必载 | 默认 | 可选 |
 | --- | --- | --- | --- | --- |
-| `character-prompt` | 用角色卡 / 画风卡写成品提示词 | `prompt-engine` | `aesthetic-direction`、`three-view-prompt` | `style-reverse`、`card-writer`、`img2img-reference`、`r2i-prompt` |
-| `image-generation` | 生图、跑批与工作流选型 | `comfy-workflow-guide` | `krea-2`、`moss-image`、`comfy-workflow-audit` | `workflow-recipe`、`inpaint-composite` |
-| `character-assets` | 角色设定图与部件差分 | `three-view-prompt` | `part-asset-sheet`、`card-writer` | `lora-training`、`img2img-reference` |
-| `style-direction` | 定画风与反推画风 | — | `style-reverse`、`aesthetic-direction` | `card-writer` |
+| `character-prompt` | 用角色卡 / 画风卡写成品提示词 | `prompt-engine` | `three-view-prompt` | `style-reverse`、`part-asset-sheet` |
+| `image-generation` | Krea 2 / MOSS 提示词与参数档 | — | `krea-2`、`moss-image` | — |
+| `character-assets` | 角色设定图与部件差分 | `three-view-prompt` | `part-asset-sheet` | — |
+| `style-direction` | 定画风与反推画风 | — | `style-reverse` | — |
 | `anima-prompting` | 用 Anima 模型写提示词 | — | `anima-*` | — |
 | `video-production` | 视频套路与 H3 提示词 | — | `h3-prompt-writing` | 7 套视频套路 + `music-video-subtitle-generator` |
 | `music-production` | 音乐 caption 与 MV 贴字 | — | `music-caption-rewriter` | `music-video-subtitle-generator` |

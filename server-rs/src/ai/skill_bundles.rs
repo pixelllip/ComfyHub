@@ -48,7 +48,7 @@ use serde::{Deserialize, Serialize};
 /// **10 组（version 2，2026-12-12）**：训练退出必载栏，新增 `video-production`、
 /// `music-production` 两组。旧版（4 组）读惯了的人看编辑器，第一眼会少一组
 /// `character-assets` 的必载通配、多出两组 —— 版本号就是给这种"看起来变了"留的线索。
-pub const BUNDLES_VERSION: u32 = 2;
+pub const BUNDLES_VERSION: u32 = 3;
 
 /// 通配符：`anima-*` 表示同一前缀下装在本机的成员全部算数。
 pub const WILDCARD: char = '*';
@@ -344,24 +344,17 @@ pub fn defaults() -> Vec<SkillBundle> {
             title: "用角色卡 / 画风卡写成品提示词".to_string(),
             triggers: names(&["角色卡", "画风卡", "提示词", "全身", "半身"]),
             required: names(&["prompt-engine"]),
-            default: names(&["aesthetic-direction", "three-view-prompt"]),
-            // `r2i-prompt` 已并入 prompt-engine（正文开头写明"请改用 prompt-engine"），
-            // 留在可选档只为让它在编辑器里有个名字可点，而不是"装了一直看不见"。
-            optional: names(&[
-                "style-reverse",
-                "card-writer",
-                "img2img-reference",
-                "r2i-prompt",
-            ]),
+            default: names(&["three-view-prompt"]),
+            optional: names(&["style-reverse", "part-asset-sheet"]),
         },
         // 出图与跑批：流程一份必须读，模型配方的几份按工作流选。
         SkillBundle {
             name: "image-generation".to_string(),
-            title: "生图、跑批与工作流选型".to_string(),
+            title: "Krea 2 / MOSS 提示词与参数档".to_string(),
             triggers: names(&["生图", "出图", "跑批", "工作流"]),
-            required: names(&["comfy-workflow-guide"]),
-            default: names(&["krea-2", "moss-image", "comfy-workflow-audit"]),
-            optional: names(&["workflow-recipe", "inpaint-composite"]),
+            required: vec![],
+            default: names(&["krea-2", "moss-image"]),
+            optional: vec![],
         },
         // 设定图：三视图骨架一份必须读。训练**不进必载**（2026-12-12）：
         // `lora-training` 是"要训了才读"，`anima-*` 一族是用户自己装的，钉成必载
@@ -371,8 +364,8 @@ pub fn defaults() -> Vec<SkillBundle> {
             title: "角色设定图与部件差分".to_string(),
             triggers: names(&["三视图", "设定图", "部件表", "立绘", "差分"]),
             required: names(&["three-view-prompt"]),
-            default: names(&["part-asset-sheet", "card-writer"]),
-            optional: names(&["lora-training", "img2img-reference"]),
+            default: names(&["part-asset-sheet"]),
+            optional: vec![],
         },
         // 定画风：反推与定调两份默认启用，写回卡片时才需要 card-writer。
         SkillBundle {
@@ -380,8 +373,8 @@ pub fn defaults() -> Vec<SkillBundle> {
             title: "定画风与反推画风".to_string(),
             triggers: names(&["画风", "风格", "参考这张"]),
             required: vec![],
-            default: names(&["style-reverse", "aesthetic-direction"]),
-            optional: names(&["card-writer"]),
+            default: names(&["style-reverse"]),
+            optional: vec![],
         },
         // Anima 一族：写 Anima 模型的提示词（Danbooru tag 口径），不是训练。
         // 通配写在**默认档**：装了几份就启用几份，没装的由预览标出来，不当缺项报。

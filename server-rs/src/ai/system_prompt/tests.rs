@@ -47,6 +47,7 @@ fn render_with_skills(skills: &[SkillEntry]) -> String {
         true,
         false,
     )
+    .full()
 }
 
 fn skill(name: &str, description: &str) -> SkillEntry {
@@ -98,6 +99,7 @@ fn render_with_tools(
         true,
         nsfw,
     )
+    .full()
 }
 
 #[test]
@@ -148,6 +150,73 @@ fn 同一个日期渲染两次逐字节相同() {
     );
 }
 
+/// ① **稳定段不随实时数据变化**（2026-12-14，前缀缓存的第一条判据）。
+///
+/// 稳定段后面紧跟整段历史；它一抖，历史就按全价重读。所以长期记忆、会话状态、
+/// 附件标志、审批档这四样**各自变一次**时，稳定段必须逐字节相同 —— 变的东西只能出现在
+/// 实时数据段里（那一段由调用方接在历史之后）。
+///
+/// 去掉这条约束（比如把记忆搬回 `stable`）必红。
+#[test]
+fn 稳定段不随记忆会话状态附件与审批档变化() {
+    let tools: Vec<ToolView<'_>> = MOBILE_TOOLS
+        .iter()
+        .map(ToolView::from)
+        .chain(std::iter::once(session_state_tool()))
+        .collect();
+    let build = |memory_text: &str, state: &str, has_attachment: bool, permission: &str| {
+        render(
+            "Command Code Goat",
+            "openai-completions",
+            "demo-model",
+            TODAY,
+            &tools,
+            &[],
+            &policy(permission),
+            &memory_of(memory_text),
+            state,
+            false,
+            has_attachment,
+            true,
+            false,
+        )
+    };
+
+    let base = build("- 甲\n", "当前任务：A", false, "{}");
+    let other_memory = build("- 乙\n- 丙\n", "当前任务：A", false, "{}");
+    let other_state = build("- 甲\n", "当前任务：B\n计划：1. [已完成] X", false, "{}");
+    let with_image = build("- 甲\n", "当前任务：A", true, "{}");
+    let full_permission = build("- 甲\n", "当前任务：A", false, r#"{"permissionMode":"full"}"#);
+
+    for (name, other) in [
+        ("长期记忆", &other_memory),
+        ("会话状态", &other_state),
+        ("附件标志", &with_image),
+        ("审批档", &full_permission),
+    ] {
+        assert_eq!(
+            base.stable, other.stable,
+            "{name}变了，稳定段**一个字节都不许动**（它就是前缀）"
+        );
+        assert_ne!(
+            base.volatile, other.volatile,
+            "{name}变了，实时数据段必须跟着变（否则模型看不到新事实）"
+        );
+    }
+
+    // 反过来：稳定段里确实**没有**这些实时内容（搬错地方时上面那条也能抓到，
+    // 但这一条把"到底在不在前缀里"说死）。
+    assert!(!base.stable.contains("**长期记忆**"));
+    assert!(!base.stable.contains("## 会话状态"));
+    // ⚠ 用整行前缀判：NSFW 规则正文里会**提到**「视觉能力」「本次请求附带图片附件」这两个词
+    // （第 23 条在讲两者是两件事），按短语判会误报。
+    assert!(!base.stable.contains("- 本次请求附带图片附件: "));
+    assert!(!base.stable.contains("- 本次是**自动允许（无需批准）**档"));
+    // 规则与人格仍然在稳定段（它们不许被一起搬走）。
+    assert!(base.stable.contains("事实纪律（不要猜本机状态）"));
+    assert!(base.stable.contains("- 可调用的工具"));
+}
+
 #[test]
 fn nsfw_开关决定注不注入那一段() {
     let off = render_with(&policy("{}"), false, "");
@@ -162,14 +231,22 @@ fn nsfw_开关决定注不注入那一段() {
 }
 
 #[test]
-fn 全权限档多一段而白名单一个字都不放宽() {
+fn 全权限档只多一段说明而工具标记一个字都不变() {
     let ask = render_with(&policy("{}"), false, "");
     let full = render_with(&policy(r#"{"permissionMode":"full"}"#), false, "");
     assert!(!ask.contains("本次是**自动允许（无需批准）**档"));
-    assert!(full.contains("本次是**自动允许（无需批准）**档"));
-    // 全权限档下 ask 的工具不再标「需要批准」，但 deny 的保持不变
+    assert!(
+        full.contains("本次是**自动允许（无需批准）**档"),
+        "这一档要告诉模型（写在实时数据段里）"
+    );
+    // ⚠ 标记**不随审批档变**：系统提示是前缀，切一次档就让整份工具清单连同后面的
+    // 历史一起作废（2026-12-13 审计 C3）。免掉的是"问一下"，标记说的是策略档。
     assert!(ask.contains("web_search（需要用户批准）："));
-    assert!(full.contains("web_search（只读）："));
+    assert!(
+        full.contains("web_search（需要用户批准）："),
+        "切到自动允许之后，标记仍然写『需要用户批准』：\n{full}"
+    );
+    assert!(!full.contains("web_search（只读）："));
     // ⚠ `render` 自己**不过滤**清单（过滤在 `run_kit::kit_parts` —— 与 Kotlin 的
     // `kitParts` 同一处，那条路上被 deny 的工具连描述都不出现，见 `run_kit` 的用例）。
     // 这里只钉住"万一真递进来一个 deny 的工具，标记必须是『已被禁用』"。
@@ -178,6 +255,14 @@ fn 全权限档多一段而白名单一个字都不放宽() {
     assert_eq!(mark_of(ToolAccess::Ask, false), "（需要用户批准）");
     assert_eq!(mark_of(ToolAccess::Allow, true), "（会写数据）");
     assert_eq!(mark_of(ToolAccess::Allow, false), "（只读）");
+
+    // 策略档（用户显式覆盖）仍然要变 —— 那是真的换了规则，不是"这一档免不免问"。
+    let overridden = render_with(
+        &policy(r#"{"overrides":{"web_search":"allow"}}"#),
+        false,
+        "",
+    );
+    assert!(overridden.contains("web_search（只读）："));
 }
 
 #[test]
@@ -257,6 +342,7 @@ fn 会话状态按数据注入_空状态给开工引导_没有这个工具就整
             true,
             false,
         )
+        .full()
     };
     let with = render_state(
         "当前任务：改画风\n计划（1/2 完成）：\n1. [已完成] 定方向",
@@ -272,8 +358,8 @@ fn 会话状态按数据注入_空状态给开工引导_没有这个工具就整
     );
     assert!(
         with.find("## 会话状态").unwrap()
-            < with.find("事实纪律（不要猜本机状态）").unwrap(),
-        "状态段在人格 / NSFW 段之前"
+            > with.find("事实纪律（不要猜本机状态）").unwrap(),
+        "状态段在**实时数据段**里（人格 / NSFW 段之后），不在前缀里"
     );
 
     // 空状态：段**在**，写的是"开工第一件事是先建任务与计划"，而不是一个空壳数据块。
@@ -328,7 +414,8 @@ fn 会话状态按数据注入_空状态给开工引导_没有这个工具就整
         false,
         true,
         false,
-    );
+    )
+    .full();
     assert!(!without.contains("## 会话状态"));
     assert!(!without.contains("开工第一件事"));
     assert!(!without.contains("写下任务与 3~7 步计划"));
@@ -421,7 +508,8 @@ fn 记忆被省略时告诉模型去查_且只在有那个工具时说() {
         false,
         true,
         false,
-    );
+    )
+    .full();
     assert!(!without.contains("recall_memory"));
 
     // 没有省略时这半句根本不出现（`recall_memory` 本身在工具清单里，别拿工具名当判据）
@@ -444,10 +532,10 @@ fn 开工顺序先加载技能再动笔() {
     assert!(text.contains("开工顺序"), "{}", text);
     assert!(text.contains("命中就先 `load_skill` 取正文"));
     assert!(
-        text.contains("一个任务常常要两份 Skills"),
-        "写提示词要两份 Skill（流程一份、正文一份），开工顺序里必须点名：\n{text}"
+        text.contains("一个任务常常要两份提示词 Skills"),
+        "写提示词要两份 Skill（骨架一份、模型/画风一份），开工顺序里必须点名：\n{text}"
     );
-    assert!(text.contains("管流程的那份不能替管正文的那份"));
+    assert!(text.contains("按任务分别加载，不能互相替代"));
     assert!(
         text.contains("没拿到正文之前不写提示词"),
         "目录摘要不能当规则用，必须先把加载正文写成硬步骤"

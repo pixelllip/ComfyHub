@@ -1,6 +1,6 @@
 {
   "$comment": "默认 Skill 组合的出厂定义（可读样例）。真源是 server-rs/src/ai/skill_bundles.rs 的 defaults()：这份文件与它逐字对应，改一边必须改另一边（用例钉住）。用户的改动不进这份文件，落在 <storage>\\ai\\skill-bundles.json，形状与本文件里的 bundles 相同。",
-  "version": 2,
+  "version": 3,
   "howToRead": {
     "required": "必载。命中这一组就必须 load_skill 取正文，缺任何一份都要先说出来。用户取消不掉。写成 anima-* 表示同一前缀下装在本机的成员全部算数，一份都没有就报缺。必载只放出厂包里就有的名字。",
     "default": "默认启用，允许在组合编辑器里取消。用户自己装的 skill（Anima 一族、视频套路、音乐）只能落在这里或可选，因为它们换个数据目录就没装。",
@@ -14,32 +14,32 @@
       "title": "用角色卡 / 画风卡写成品提示词",
       "triggers": ["角色卡", "画风卡", "提示词", "全身", "半身"],
       "required": ["prompt-engine"],
-      "default": ["aesthetic-direction", "three-view-prompt"],
-      "optional": ["style-reverse", "card-writer", "img2img-reference", "r2i-prompt"]
+      "default": ["three-view-prompt"],
+      "optional": ["style-reverse", "part-asset-sheet"]
     },
     {
       "name": "image-generation",
-      "title": "生图、跑批与工作流选型",
+      "title": "Krea 2 / MOSS 提示词与参数档",
       "triggers": ["生图", "出图", "跑批", "工作流"],
-      "required": ["comfy-workflow-guide"],
-      "default": ["krea-2", "moss-image", "comfy-workflow-audit"],
-      "optional": ["workflow-recipe", "inpaint-composite"]
+      "required": [],
+      "default": ["krea-2", "moss-image"],
+      "optional": []
     },
     {
       "name": "character-assets",
       "title": "角色设定图与部件差分",
       "triggers": ["三视图", "设定图", "部件表", "立绘", "差分"],
       "required": ["three-view-prompt"],
-      "default": ["part-asset-sheet", "card-writer"],
-      "optional": ["lora-training", "img2img-reference"]
+      "default": ["part-asset-sheet"],
+      "optional": []
     },
     {
       "name": "style-direction",
       "title": "定画风与反推画风",
       "triggers": ["画风", "风格", "参考这张"],
       "required": [],
-      "default": ["style-reverse", "aesthetic-direction"],
-      "optional": ["card-writer"]
+      "default": ["style-reverse"],
+      "optional": []
     },
     {
       "name": "anima-prompting",

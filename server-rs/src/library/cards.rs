@@ -1597,7 +1597,7 @@ pub fn tool_save(
         text.push_str(&format!(
             "\n⚠ 这张卡还空着**正面提示词**。写一版**自然语言**正文再带完整字段保存一次；\
              只写 tag 栈不算数（用户要 tag 版时当场另翻一版给他看，不要存进卡里）。\
-             {length_rule}。规则见 skill `card-writer`。"
+             {length_rule}。规则见 skill `prompt-engine` 的 `references/identity.md`。"
         ));
     }
     Ok(crate::tools::tools::ToolOutcome::new(

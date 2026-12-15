@@ -30,8 +30,7 @@ pwsh -File scripts\dev-app.ps1           # 日常开发：debug 版起起来，�
 
 | 页面 | 做什么 |
 | --- | --- |
-| **AI 工作台**（默认落地页） | 和模型对话干活：写提示词、查 danbooru、投放参考图、提交 ComfyUI、看实时进度与产物入口卡。生成中也能继续提问（按顺序排队，可「立即推送」让当前这一轮在动作边界收尾）；实时进度卡上可以直接停止正在跑的 ComfyUI 任务。审批闸门 / 提问闸门 / 轮次、调用与自动提交次数上限都在这一页看得见。AppBar 的「LoRA 训练台」进次级页（见下） |
-| **LoRA 训练台**（次级页） | 可选能力：本机 anima-lora-next 的**完整训练台**（与 Qt GUI 的页签对齐，MOSS 页除外）—— 取训练集 → **人工筛选** → 打标（可选）→ 预处理 → **参数（复现 Qt GUI 的 Config 表单）** → 正式训练；另有 **Krea-2**、**合并（烘焙 / 融合 / ΔW 提取）**、**EasyControl**（方法 / 描述符变体）、**TensorBoard**、**Anime Tools 策展面板**、**实验（Turbo / Soup）** 与**全局作业队列**。内嵌引擎自己的响应式 WebUI（手机 / 电脑同一份状态），AI 工作台调的是同一批 `anima_studio_*` 工具 |
+| **AI 工作台**（默认落地页） | 和模型对话干活：写提示词、查 danbooru、投放参考图、提交 ComfyUI、看实时进度与产物入口卡。生成中也能继续提问（按顺序排队，可「立即推送」让当前这一轮在动作边界收尾）；实时进度卡上可以直接停止正在跑的 ComfyUI 任务。审批闸门 / 提问闸门 / 轮次、调用与自动提交次数上限都在这一页看得见 |
 | **画廊** | 生成产物：列表 / 详情 / 大图（滚轮缩放）/ 视频播放；NSFW 标记与模糊；右键菜单。**手机上默认缓存看过的缩略图 / 原件**，详情菜单可「保存到手机相册」 |
 | **提示词** | 本机提示词库：搜索、收藏、标签、工作流原文（界面格式 ↔ API 图的转换在服务端） |
 | **标签** | 标签库与分类、使用次数；入库时按提示词 / 底模 / LoRA 自动补标签，产物可手动增删，标签页可给存量内容补标签 |
@@ -124,15 +123,15 @@ Rust 后端（单文件 exe，SQLite 单文件）◄──► ComfyUI（127.0.0.
   界面画成缩略图，AI 用 `comfy_use_media` 把示例投进 ComfyUI 当参考。
 
 正文空着 = 卡没写完：工具会提醒，AI 会按角色 / 画风的长度要求补。写作规则与自检清单在
-skill `card-writer`（角色卡 600+ token 全身上下；画风卡 100~200 token 起，复杂画风按覆盖清单写长）。
+skill `prompt-engine` 的 `references/identity.md`（角色卡 600+ token 全身上下；画风卡 100~200 token 起，复杂画风按覆盖清单写长）。
 
-**工作台怎么用**（`r2i-prompt` skill）：输入区底行的 `+` 菜单里选「角色卡 / 画风卡…」
+**工作台怎么用**（`prompt-engine` skill）：输入区底行的 `+` 菜单里选「角色卡 / 画风卡…」
 （或直接输入 `@`）→ 点卡选中，面板**不收起**，可以接着点第二、第三张角色卡（多角色同框）；
 再点同一张 = 取消，画风卡仍然只有一张（选新的替换）。输入框上方每张卡一个 chip，发送时
 每张角色卡各拼一段 `[CHARACTER CARD]`、画风卡一段 `[STYLE SPEC]`（**逐字正文**，按选中顺序）
 放在用户要求前面；卡上有负面提示词时再各带一段 `[CHARACTER NEGATIVE]` / `[STYLE NEGATIVE]`
 （模型据此选正面措辞，不把排除表抄进正文），末尾再带一行 `[卡片来源]`（说明这段正文就是
-卡片库里的当前版本，核对内容不必再 `search_*` 查一遍）。模型按 skill `r2i-prompt` 扩写成一整段提示词。AI 给的成品提示词一律放进
+卡片库里的当前版本，核对内容不必再 `search_*` 查一遍）。模型按 skill `prompt-engine` 扩写成一整段提示词。AI 给的成品提示词一律放进
 Markdown 代码块（系统提示第 24 条，围栏语言 `text`），聊天气泡里可以一键复制。
 
 为什么是结构化的一张表而不是长期记忆：记忆是"一行一条文本"、有 100 条上限、超限**直接报错**，
@@ -224,7 +223,6 @@ D:\dist\ComfyHub\ComfyHub.exe
 | `check-skills.ps1` | 打包 / 构建前体检：修正 skills 的转义，校验 `SKILL.md` 的 frontmatter（`pack-release.ps1` 与 `flutter build windows` 都会跑；失败详情用 `flutter build windows -v` 看） |
 | `comfy-path.ps1` | 找 ComfyUI（判据与后端 `comfy_dirs` 必须一致） |
 | `mcp-runtime.ps1` | 可选能力：MCP 运行时（检测优先，装不上下载便携版兜底） |
-| `train-engine.ps1` | 可选能力：本地 LoRA 训练引擎（探测器 / 起停守护进程与自有 WebUI / 打开界面）。见 [docs/training-engine.md](docs/training-engine.md) |
 | `video-poster.ps1` | 给视频产物取封面 / 预览帧（可选能力） |
 | `gen-builtin-catalog.ps1` | 重新生成内置模型目录的冻结副本 |
 | `build-apk.ps1` | 打 Android 包（只出 arm64-v8a）；加 `-Install` 编完直接 `adb install -r` 到接上的手机 |
@@ -362,7 +360,6 @@ pwsh -File scripts\e2e-submit-test.ps1                                # 提交�
 | [docs/pairing-design.md](docs/pairing-design.md) | 配对闸门与密钥下行 |
 | [docs/workflow-recipe-design.md](docs/workflow-recipe-design.md) | 工作流配方 |
 | [docs/workflow-blueprint-design.md](docs/workflow-blueprint-design.md) | 工作流蓝图与接线体检（含两份 krea2 结构样例的实测结论；样例不是出图起点） |
-| [docs/training-engine.md](docs/training-engine.md) | 可选能力「本地 LoRA 训练引擎」：全链路（项目 / 数据集 / 打标 / 预处理 / 训练）、Rust `train` 域、内嵌 WebUI |
 | [docs/mobile-harness-design.md](docs/mobile-harness-design.md) | 移动端 harness（Android Kotlin） |
 | [docs/archive/](docs/archive/README.md) | **已归档**：做完了的任务书、被取代的进度快照、当时的审计与调研 —— 不是当前依据 |
 
