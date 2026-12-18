@@ -752,30 +752,30 @@ async fn auto_apply_tags_backfills_prompts_and_media() {
     .await;
     assert_eq!(applied.0, StatusCode::OK, "body={}", applied.1);
     assert_eq!(
-        applied.1["prompts"], 2,
-        "两条提示词都该补上标签：{}",
+        applied.1["prompts"], 1,
+        "只有带底模 / 启用 LoRA 的提示词才有工作流标签：{}",
         applied.1
     );
     assert_eq!(applied.1["media"], 1, "产物 100 也要补：{}", applied.1);
     assert!(
-        applied.1["tags"].as_u64().unwrap_or(0) > 0,
-        "要有新增关联：{}",
+        applied.1["tags"].as_u64().unwrap_or(0) == 4,
+        "提示词与产物各补 Krea / anima 两条：{}",
         applied.1
     );
 
     let (_, media) = get_json(router_for(state.clone()), "/api/media/100").await;
     let own = media["ownTags"].as_array().unwrap();
     let names: Vec<&str> = own.iter().map(|v| v.as_str().unwrap()).collect();
-    assert!(names.contains(&"少女"), "1girl 应推断出角色标签：{names:?}");
-    assert!(
-        names.contains(&"赛博朋克"),
-        "cyberpunk 应推断出风格标签：{names:?}"
-    );
     assert!(
         names.contains(&"Krea"),
         "底模 krea2 应推断出模型标签：{names:?}"
     );
     assert!(names.contains(&"anima"), "LoRA 文件名应成为标签：{names:?}");
+    assert_eq!(
+        own.len(),
+        2,
+        "不再从提示词正文推断少女 / 赛博朋克等内容标签：{names:?}"
+    );
 
     // 幂等：再补一遍不应再新增
     let again = send_json(

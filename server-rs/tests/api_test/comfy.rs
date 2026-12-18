@@ -1097,7 +1097,7 @@ async fn poll_captures_a_run_into_prompts_and_media() {
     );
     assert!(extra.as_deref().unwrap_or("").starts_with('{'), "{extra:?}");
 
-    // ⑤ 产物：真的落进 storage/media、挂在提示词上、带了标签与 sha256
+    // ⑤ 产物：真的落进 storage/media、挂在提示词上、带 sha256
     let asset: (i64, String, i64, Option<i64>, String) = state
         .with(|conn| {
             conn.query_row(
@@ -1127,12 +1127,8 @@ async fn poll_captures_a_run_into_prompts_and_media() {
         })
         .unwrap();
     assert!(
-        tags.contains(&"ComfyUI".to_string()),
-        "autoTag 要挂上：{tags:?}"
-    );
-    assert!(
-        tags.contains(&"少女".to_string()) && tags.contains(&"水墨".to_string()),
-        "提示词 1girl, ink painting 要推断出角色与风格标签：{tags:?}"
+        tags.is_empty(),
+        "只保留工作流元数据标签；这条既无底模也无启用 LoRA：{tags:?}"
     );
 
     // ⑥ 幂等：再轮询一次**什么都不该变**（success 是终态）

@@ -548,6 +548,20 @@ async fn main() {
         Err(e) => eprintln!("[capture] NSFW 标记回填失败（不影响使用）：{}", e.human()),
     }
 
+    // ---- 标签只保留工作流元数据（2026-12-18）--------------------------------
+    //
+    // 旧版本的提示词 / NSFW / 静态来源标签噪声大且误伤多，产品收口为**只保留模型 / 实际
+    // 启用的 LoRA / 类型**。这里按版本执行一次：一次事务里重建整库标签，并把所有删除与新
+    // 增记进同步账本，避免旧标签继续留在手机与合并数据里。
+    match comfyhub_server_rs::library::auto_tag::run_workflow_tag_cleanup(&state) {
+        Ok(report) if report.prompts > 0 || report.media > 0 || report.tags > 0 => println!(
+            "[tags] 已把标签重建为工作流元数据：{} 条提示词、{} 条产物，新增 {} 条关联",
+            report.prompts, report.media, report.tags
+        ),
+        Ok(_) => {}
+        Err(e) => eprintln!("[tags] 工作流标签清理失败（下次启动重试）：{}", e.human()),
+    }
+
     // ---- 「生成的产物」入口的历史回填（2026-11-20）-------------------------
     //
     // 2026-11-20 之前 `push_tool_result` 只把 `mediaIds` 抄进消息块：`capturedPromptId`

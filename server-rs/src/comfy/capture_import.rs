@@ -405,7 +405,7 @@ async fn import_one(
             if !claim.claimed {
                 return Ok(Outcome::Duplicate);
             }
-            auto_tags = crate::library::auto_tag::infer(parsed, nsfw);
+            auto_tags = crate::library::auto_tag::infer(parsed);
             let title = make_import_title(parsed, name);
             let tags_owned = tags.to_vec();
             let workflow_ref = workflow.clone();

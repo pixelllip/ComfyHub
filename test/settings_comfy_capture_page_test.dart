@@ -45,7 +45,6 @@ class _CaptureBackend {
     'comfyUrl': 'http://127.0.0.1:8188',
     'outputDir': r'D:\Comfy\output',
     'pollSeconds': 6,
-    'autoTag': 'ComfyUI',
     'maxPerPoll': 20,
     'downloadFallback': true,
   };
@@ -217,7 +216,7 @@ void main() {
       .controller!
       .text;
 
-  testWidgets('加载成功：状态、最近捕获、上一次错误、三项配置都如实显示', (tester) async {
+  testWidgets('加载成功：状态、最近捕获、上一次错误、两项配置都如实显示', (tester) async {
     await pumpPage(tester);
 
     expect(
@@ -235,7 +234,6 @@ void main() {
 
     expect(fieldText(tester, 0), 'http://127.0.0.1:8188');
     expect(fieldText(tester, 1), r'D:\Comfy\output');
-    expect(fieldText(tester, 2), 'ComfyUI');
   });
 
   testWidgets('加载失败：如实报错，且「保存配置」是灰的（不许拿空配置盖用户设置）', (tester) async {

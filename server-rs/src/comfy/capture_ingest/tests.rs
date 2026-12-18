@@ -568,8 +568,9 @@ fn has_nsfw_tag(conn: &rusqlite::Connection, media_id: i64) -> bool {
 }
 
 /// 回填只认**提示词里明确写着成人内容**的那些；正常题材一张都不许动。
+/// NSFW 是产物标记，不再生成同名的内容标签。
 #[test]
-fn nsfw_backfill_marks_only_explicit_prompts_and_adds_the_tag() {
+fn nsfw_backfill_marks_only_explicit_prompts_without_tags() {
     let conn = memory_db();
 
     let explicit = prompt_with(&conn, "1girl, nsfw, nipples, uncensored");
@@ -592,7 +593,10 @@ fn nsfw_backfill_marks_only_explicit_prompts_and_adds_the_tag() {
 
     assert_eq!(backfill_nsfw_media(&conn).unwrap(), 1, "只补明确那一张");
     assert!(nsfw_of(&conn, marked), "提示词写着 nsfw 的产物要补标记");
-    assert!(has_nsfw_tag(&conn, marked), "标记与标签必须同源");
+    assert!(
+        !has_nsfw_tag(&conn, marked),
+        "NSFW 只保留产物标记，不再生成标签"
+    );
     assert!(!nsfw_of(&conn, untouched), "正常题材不许被糊住");
     assert!(!has_nsfw_tag(&conn, untouched));
     assert!(nsfw_of(&conn, already), "已经标记过的不动");
@@ -628,7 +632,10 @@ fn mark_run_media_nsfw_promotes_already_captured_media() {
     let promoted = promote_run_media_nsfw(&conn, "run:race").unwrap();
     assert_eq!(promoted, vec![first, second], "只补这一跑的产物");
     assert!(nsfw_of(&conn, first) && nsfw_of(&conn, second));
-    assert!(has_nsfw_tag(&conn, first) && has_nsfw_tag(&conn, second));
+    assert!(
+        !has_nsfw_tag(&conn, first) && !has_nsfw_tag(&conn, second),
+        "只补产物标记，不补 NSFW 标签"
+    );
     assert!(!nsfw_of(&conn, other), "别的运行不许跟着标记");
 
     // 第二遍没有可补的

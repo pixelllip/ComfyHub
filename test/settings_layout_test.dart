@@ -39,7 +39,6 @@ MockClient _mockClient() {
         'enabled': true,
         'comfyUrl': 'http://127.0.0.1:8188',
         'pollSeconds': 4,
-        'autoTag': 'ComfyUI',
         'maxPerPoll': 20,
         'downloadFallback': true,
       };

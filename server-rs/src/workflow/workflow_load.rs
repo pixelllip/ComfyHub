@@ -308,8 +308,9 @@ pub async fn load_from_file(
                 "（API 格式，原样使用）"
             }
         );
-        let tags = vec![SOURCE.to_string()];
-        let auto_tags = crate::library::auto_tag::infer(&parsed, false);
+        // 标签只由工作流元数据（模型 / 实际启用的 LoRA / 类型）推断；导入来源不再写成标签。
+        let tags: Vec<String> = Vec::new();
+        let auto_tags = crate::library::auto_tag::infer(&parsed);
         let created = state
             .write(|tx| {
                 capture_ingest::create_captured_prompt(

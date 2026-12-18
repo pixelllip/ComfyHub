@@ -98,7 +98,7 @@ class TagsPageState extends State<TagsPage> {
             : const Text('标签'),
         actions: [
           IconButton(
-            tooltip: '为已有内容补标签',
+            tooltip: '为已有内容补工作流标签',
             icon: const Icon(Icons.auto_awesome_outlined),
             onPressed: () => _autoTag(context, store),
           ),
@@ -214,7 +214,7 @@ class TagsPageState extends State<TagsPage> {
                   ? EmptyState(
                       icon: Icons.sell_outlined,
                       title: _query.isEmpty ? '还没有标签' : '没有匹配的标签',
-                      subtitle: '标签是提示词的检索维度，建议按「风格 / 角色 / 画质」分类管理',
+                      subtitle: '标签只记录工作流实际用到的模型、LoRA 和产物类型。',
                       action: FilledButton.icon(
                         onPressed: () => _editTag(context, null),
                         icon: const Icon(Icons.add),
@@ -378,14 +378,14 @@ class TagsPageState extends State<TagsPage> {
     );
   }
 
-  /// 给库里已有的提示词与产物补一遍自动标签。
+  /// 给库里已有的提示词与产物补一遍工作流标签。
   ///
   /// 只追加、不删除：手动加 / 删过的标签不会因为点这一下被覆盖。
   Future<void> _autoTag(BuildContext context, LibraryStore store) async {
     final ok = await confirmDialog(
       context,
-      title: '为已有内容补标签',
-      message: '会根据提示词、底模和 LoRA 给已有内容补上标签。已有的标签不会删除。',
+      title: '为已有内容补工作流标签',
+      message: '会根据底模、实际启用的 LoRA 和产物类型给已有内容补上标签。已有的标签不会删除。',
       confirmText: '开始补标签',
     );
     if (!ok || !context.mounted) return;
@@ -401,7 +401,7 @@ class TagsPageState extends State<TagsPage> {
         ),
       );
     } catch (e) {
-      messenger.showSnackBar(SnackBar(content: Text('补标签失败: $e')));
+      messenger.showSnackBar(SnackBar(content: Text('补工作流标签失败: $e')));
     }
   }
 
@@ -432,7 +432,7 @@ class TagsPageState extends State<TagsPage> {
                   controller: categoryController,
                   decoration: const InputDecoration(
                     labelText: '分类',
-                    hintText: '风格 / 角色 / 画质 / 负面 / 其它',
+                    hintText: '模型 / LoRA / 类型',
                   ),
                 ),
                 const SizedBox(height: 12),

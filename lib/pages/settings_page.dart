@@ -269,7 +269,7 @@ class SettingsPageState extends State<SettingsPage> {
         child: SettingsEntryTile(
           icon: Icons.sync_alt,
           title: 'ComfyUI 自动捕获',
-          subtitle: '地址、输出目录、轮询间隔、自动标签、立即同步与目录导入',
+          subtitle: '地址、输出目录、轮询间隔、立即同步与目录导入',
           onTap: () => _push(context, const ComfyCaptureSettingsPage()),
         ),
       ),

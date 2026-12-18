@@ -953,9 +953,6 @@ class CaptureConfig {
   final String? outputDir;
   final int pollSeconds;
 
-  /// 捕获到的提示词自动打上的标签
-  final String autoTag;
-
   /// 一轮轮询最多处理几条未捕获的运行
   final int maxPerPoll;
 
@@ -967,7 +964,6 @@ class CaptureConfig {
     this.comfyUrl = 'http://127.0.0.1:8188',
     this.outputDir,
     this.pollSeconds = 4,
-    this.autoTag = 'ComfyUI',
     this.maxPerPoll = 20,
     this.downloadFallback = true,
   });
@@ -979,7 +975,6 @@ class CaptureConfig {
         ? null
         : (j['outputDir'] as String).trim(),
     pollSeconds: (j['pollSeconds'] as num?)?.toInt() ?? 4,
-    autoTag: (j['autoTag'] ?? 'ComfyUI') as String,
     maxPerPoll: (j['maxPerPoll'] as num?)?.toInt() ?? 20,
     downloadFallback: (j['downloadFallback'] as bool?) ?? true,
   );
@@ -989,7 +984,6 @@ class CaptureConfig {
     'comfyUrl': comfyUrl,
     'outputDir': outputDir,
     'pollSeconds': pollSeconds,
-    'autoTag': autoTag,
     'maxPerPoll': maxPerPoll,
     'downloadFallback': downloadFallback,
   };
@@ -1000,7 +994,6 @@ class CaptureConfig {
     String? outputDir,
     bool clearOutputDir = false,
     int? pollSeconds,
-    String? autoTag,
     int? maxPerPoll,
     bool? downloadFallback,
   }) => CaptureConfig(
@@ -1008,7 +1001,6 @@ class CaptureConfig {
     comfyUrl: comfyUrl ?? this.comfyUrl,
     outputDir: clearOutputDir ? null : (outputDir ?? this.outputDir),
     pollSeconds: pollSeconds ?? this.pollSeconds,
-    autoTag: autoTag ?? this.autoTag,
     maxPerPoll: maxPerPoll ?? this.maxPerPoll,
     downloadFallback: downloadFallback ?? this.downloadFallback,
   );

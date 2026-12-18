@@ -199,7 +199,7 @@ pub fn finish_run(
     })
 }
 
-/// 把**已经入库**的这一跑产物补标为 NSFW（只做 0 → 1，并补 `NSFW` 标签）。
+/// 把**已经入库**的这一跑产物补标为 NSFW（只做 0 → 1）。
 ///
 /// 用在"已经捕获过了"这一档：轮询（4 秒一轮）先收下了这一跑，`comfy_submit(nsfw=true)`
 /// 回来时产物已经在库里、`media_assets.nsfw` 还是 0。这里只补标记，不重复入库。
@@ -223,16 +223,9 @@ fn promote_run_media_nsfw(
     if ids.is_empty() {
         return Ok(ids);
     }
-    // 与自动标签同一个分类词：标记与标签必须同源，否则会出现"标签写着 NSFW、预览图不糊"。
-    let tag = [crate::library::auto_tag::AutoTag {
-        name: "NSFW".to_string(),
-        category: "内容",
-    }];
     for media_id in &ids {
         tx.execute("UPDATE media_assets SET nsfw = 1 WHERE id = ?1", [media_id])?;
-        crate::library::repo::append_media_auto_tags(tx, *media_id, &tag)?;
     }
-    crate::library::repo::refresh_use_counts(tx)?;
     Ok(ids)
 }
 
@@ -826,8 +819,7 @@ pub fn run_nsfw_backfill(
 /// 把"提示词本身写着成人内容、但产物没被标记"的老数据补上 NSFW。
 ///
 /// 现场（2026-12-06 真库）：提示词里明确写着 `nsfw` / `explicit anatomy` / `uncensored`
-/// 的 6 张图，`media_assets.nsfw` 全是 0，`NSFW` 标签的使用次数也是 0 —— 因为标记只认
-/// AI 声明与手动标记，自动标签又只在"已标记"时才打 `NSFW`（循环依赖）。
+/// 的 6 张图，`media_assets.nsfw` 全是 0 —— 因为标记只认 AI 声明与手动标记。
 ///
 /// 纪律与 LoRA 回填一致：**只做 0 → 1**，不改已经标记过的、不碰没有提示词的孤儿产物、
 /// 整个扫描在一个写事务里（调用方 `state.write` 提供）。同一版本只跑一次。
@@ -849,10 +841,6 @@ pub fn backfill_nsfw_media(
         found
     };
 
-    let tag = [crate::library::auto_tag::AutoTag {
-        name: "NSFW".to_string(),
-        category: "内容",
-    }];
     let mut updated = 0usize;
     for (media_id, positive) in rows {
         if !crate::library::nsfw::looks_nsfw(&positive) {
@@ -862,11 +850,7 @@ pub fn backfill_nsfw_media(
             "UPDATE media_assets SET nsfw = 1 WHERE id = ?1",
             params![media_id],
         )?;
-        crate::library::repo::append_media_auto_tags(conn, media_id, &tag)?;
         updated += 1;
-    }
-    if updated > 0 {
-        crate::library::repo::refresh_use_counts(conn)?;
     }
     Ok(updated)
 }
@@ -1075,26 +1059,23 @@ async fn ingest_inner(
         }
     }
 
-    // 标签：ComfyUI 来源自动带上配置里的 autoTag，再加上调用方给的
+    // 标签：只保留调用方显式给定的标签；配置里的静态自动标签已停用。
     let mut tags: Vec<String> = Vec::new();
-    if source == "ComfyUI" && !config.auto_tag.trim().is_empty() {
-        push_unique(&mut tags, config.auto_tag.trim());
-    }
     for tag in &req.tags {
         if !tag.trim().is_empty() {
             push_unique(&mut tags, tag.trim());
         }
     }
-    // 自动标签：从**这次真正解析出来的**提示词 / 底模 / LoRA / 类型推断。
+    // 自动标签：只从**这次真正解析出来的**底模 / 实际启用的 LoRA / 类型推断。
     // 与「给存量补标签」共用同一个纯函数，两条路的标签集合不会分叉。
     //
     // NSFW 标记有两个来源，**缺一不可**：
     //  ① 调用方声明（`comfy_submit(nsfw=true)` / 导入接口的 `extra.nsfw`）；
     //  ② 提示词本身就是成人内容（`library::nsfw`）—— 用户自己在 ComfyUI 里跑的那批
-    //     没有任何声明，只有这条能认出来。两条都走同一个 `nsfw`，标签与标记才同源。
+    //     没有任何声明，只有这条能认出来。标记仍然保留，但不再生成 NSFW 标签。
     let inferred_nsfw = crate::library::nsfw::looks_nsfw(&parsed.positive);
     let nsfw = req.nsfw || inferred_nsfw;
-    let auto_tags = crate::library::auto_tag::infer(&parsed, nsfw);
+    let auto_tags = crate::library::auto_tag::infer(&parsed);
 
     // 只收真正的输出：文件名非空 + type 空或 output（大小写不敏感），并按三元组去重
     let mut files: Vec<&IngestOutput> = Vec::new();

@@ -127,21 +127,8 @@ pub fn update(state: &AppState, id: i64, input: &MediaUpdate) -> Result<MediaDto
         );
         let refs: Vec<&dyn rusqlite::ToSql> = args.iter().map(|a| a.as_ref()).collect();
         let changed = tx.execute(&sql, refs.as_slice())? > 0;
-        if changed {
-            // 手动标记 / 取消标记时把 `NSFW` 标签一起改掉：标记与标签同源，
-            // 否则会出现"标签写着 NSFW、预览图不糊"（或反过来）的假象。
-            //
-            // 同一次请求**显式给了 tags** 时不代劳：那是"整体替换标签"，
-            // 用户写什么就是什么（测试与界面都按这个契约）。
-            if let Some(nsfw) = input.nsfw {
-                if input.tags.is_none() {
-                    sync_nsfw_tag(tx, id, nsfw)?;
-                    tags_touched = true;
-                }
-            }
-            if tags_touched {
-                repo::refresh_use_counts(tx)?;
-            }
+        if changed && tags_touched {
+            repo::refresh_use_counts(tx)?;
         }
         Ok(changed)
     })?;
@@ -152,35 +139,6 @@ pub fn update(state: &AppState, id: i64, input: &MediaUpdate) -> Result<MediaDto
         )));
     }
     media::get(state, id)
-}
-
-/// 让 `NSFW` 标签跟着 `media_assets.nsfw` 走（标记 → 有标签，取消 → 没标签）。
-///
-/// 自动标签那条路只在**入库 / 补标签**时追加，手动标记以前完全不碰标签；
-/// 结果同一张图"被标记了却没有 NSFW 标签"，用户按标签筛也找不到它。
-fn sync_nsfw_tag(conn: &rusqlite::Connection, media_id: i64, nsfw: bool) -> Result<(), WriteError> {
-    if nsfw {
-        return repo::append_media_auto_tags(
-            conn,
-            media_id,
-            &[crate::library::auto_tag::AutoTag {
-                name: "NSFW".to_string(),
-                category: "内容",
-            }],
-        )
-        .map(|_| ());
-    }
-    let tag_id: Option<i64> = conn
-        .query_row(
-            "SELECT id FROM tags WHERE name = 'NSFW' LIMIT 1",
-            [],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if let Some(tag_id) = tag_id {
-        repo::remove_media_tag(conn, media_id, tag_id)?;
-    }
-    Ok(())
 }
 
 /// 删产物：先删库（走事务），再删原件 / 缩略图 / 封面。

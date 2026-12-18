@@ -222,7 +222,7 @@ async fn 不递归_与_自己的_storage_都不许被导入() {
 }
 
 #[tokio::test]
-async fn 导入目录_按提示词把成人内容标出来_并打上_nsfw_标签() {
+async fn 导入目录_按提示词把成人内容标出来_但不生成_nsfw_标签() {
     let dir = temp_dir("nsfw");
     let source = dir.join("in");
     std::fs::create_dir_all(&source).unwrap();
@@ -275,7 +275,7 @@ async fn 导入目录_按提示词把成人内容标出来_并打上_nsfw_标签
         .find(|(name, _, _)| name == "normal.png")
         .expect("正常那张也要入库");
     assert_eq!(explicit.1, 1, "提示词写着 nsfw 的产物必须补标记：{rows:?}");
-    assert_eq!(explicit.2, 1, "标记与 NSFW 标签必须同源：{rows:?}");
+    assert_eq!(explicit.2, 0, "NSFW 只保留标记，不再生成标签：{rows:?}");
     assert_eq!(normal.1, 0, "正常题材不许被糊住：{rows:?}");
     assert_eq!(normal.2, 0, "{rows:?}");
 

@@ -573,7 +573,7 @@ class ApiClient {
     ),
   );
 
-  /// 给库里已有的提示词与产物补一遍自动标签（标签页的「补标签」按钮）。
+  /// 给库里已有的提示词与产物补一遍工作流标签（标签页的「补标签」按钮）。
   ///
   /// 后端只追加、不删除已有标签；返回的三个数字都是**新增**条数。
   Future<AutoTagReport> autoApplyTags() async => AutoTagReport.fromJson(

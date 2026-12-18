@@ -162,12 +162,16 @@ void main() {
     );
   });
 
-  testWidgets('标签页：补标签按钮会调用后端并如实报出新增条数', (tester) async {
+  testWidgets('标签页：补工作流标签按钮会调用后端并如实报出新增条数', (tester) async {
     await pumpTags(tester, const Size(1200, 900));
 
-    await tester.tap(find.byTooltip('为已有内容补标签'));
+    await tester.tap(find.byTooltip('为已有内容补工作流标签'));
     await tester.pumpAndSettle();
-    expect(find.text('为已有内容补标签'), findsOneWidget, reason: '先确认再执行');
+    expect(
+      find.text('为已有内容补工作流标签'),
+      findsOneWidget,
+      reason: '先确认再执行',
+    );
 
     await tester.tap(find.text('开始补标签'));
     await tester.pumpAndSettle();

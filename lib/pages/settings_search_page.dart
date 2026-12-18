@@ -409,15 +409,6 @@ List<SettingsSearchEntry> buildSettingsSearchIndex({
     destination: (_) =>
         const ComfyCaptureSettingsPage(initialSectionId: 'polling'),
   );
-  add(
-    title: '自动标签',
-    location: _where(['设置', 'ComfyUI 自动捕获', '轮询与操作']),
-    keywords: const ['标签', '自动标签', '捕获'],
-    icon: Icons.sell_outlined,
-    destination: (_) =>
-        const ComfyCaptureSettingsPage(initialSectionId: 'polling'),
-  );
-
   // ---- 数据目录 -----------------------------------------------------------
   if (isWindowsDesktop) {
     add(

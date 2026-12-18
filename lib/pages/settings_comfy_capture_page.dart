@@ -13,7 +13,7 @@ import '../widgets/settings_switch_row.dart';
 ///
 /// 从设置首页移出（一张卡中超过两项的配置收进子界面）。
 /// 页面内容与原来那张卡**一模一样**（状态 / 开关 / 地址 / 输出目录 / 轮询 /
-/// 自动标签 / 保存 / 立即同步 / 导入），只是现在有独立的顶栏与滚动区。
+/// 保存 / 立即同步 / 导入），只是现在有独立的顶栏与滚动区。
 class ComfyCaptureSettingsPage extends StatefulWidget {
   /// 设置搜索跳转到的区块（例如 `address` / `polling`）。null = 从页首开始。
   final String? initialSectionId;
@@ -40,14 +40,12 @@ class _ComfyCaptureSettingsPageState extends State<ComfyCaptureSettingsPage> {
 
   late final TextEditingController _comfyUrlController;
   late final TextEditingController _comfyOutputController;
-  late final TextEditingController _autoTagController;
 
   @override
   void initState() {
     super.initState();
     _comfyUrlController = TextEditingController(text: 'http://127.0.0.1:8188');
     _comfyOutputController = TextEditingController();
-    _autoTagController = TextEditingController(text: 'ComfyUI');
     WidgetsBinding.instance.addPostFrameCallback((_) => _loadCapture());
   }
 
@@ -55,7 +53,6 @@ class _ComfyCaptureSettingsPageState extends State<ComfyCaptureSettingsPage> {
   void dispose() {
     _comfyUrlController.dispose();
     _comfyOutputController.dispose();
-    _autoTagController.dispose();
     super.dispose();
   }
 
@@ -76,7 +73,6 @@ class _ComfyCaptureSettingsPageState extends State<ComfyCaptureSettingsPage> {
         _pollSeconds = cfg.pollSeconds;
         _comfyUrlController.text = cfg.comfyUrl;
         _comfyOutputController.text = cfg.outputDir ?? '';
-        _autoTagController.text = cfg.autoTag;
       });
     } catch (e) {
       if (!mounted) return;
@@ -209,7 +205,6 @@ class _ComfyCaptureSettingsPageState extends State<ComfyCaptureSettingsPage> {
           outputDir: _comfyOutputController.text.trim(),
           clearOutputDir: _comfyOutputController.text.trim().isEmpty,
           pollSeconds: _pollSeconds,
-          autoTag: _autoTagController.text.trim(),
         ),
       );
       if (!mounted) return;
@@ -447,7 +442,7 @@ class _ComfyCaptureSettingsPageState extends State<ComfyCaptureSettingsPage> {
         SettingsSection(
           title: '轮询与操作',
           id: 'polling',
-          // 轮询 + 自动标签 + 四个按钮 + 最近捕获（最多 8 条）
+          // 轮询 + 四个按钮 + 最近捕获（最多 8 条）
           estimatedHeight: 820,
           child: Card(
             child: Padding(
@@ -482,14 +477,6 @@ class _ComfyCaptureSettingsPageState extends State<ComfyCaptureSettingsPage> {
                       ),
                     ],
                   ),
-                  TextField(
-                    controller: _autoTagController,
-                    decoration: const InputDecoration(
-                      labelText: '自动标签',
-                      helperText: '捕获进来的提示词会自动打上这个标签，方便在画廊里筛「ComfyUI 生成的」',
-                    ),
-                  ),
-                  const SizedBox(height: 14),
                   Wrap(
                     spacing: 10,
                     runSpacing: 8,
