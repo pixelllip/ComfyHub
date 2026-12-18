@@ -399,4 +399,46 @@ void main() {
     expect(find.textContaining('后面还有完整结尾'), findsOneWidget);
     expect(find.text('整段正文的开头…'), findsNothing);
   });
+
+  testWidgets('带卡片的请求消息不显示「展开全文」，卡片正文也不铺在气泡里', (tester) async {
+    await _openLongConversation(
+      tester,
+      messages: [
+        {
+          'id': 'u-card',
+          'conversationId': _convId,
+          'seq': 1,
+          'role': 'user',
+          'status': 'complete',
+          'text': '[STYLE SPEC]\n卡正文不该出现在气泡里\n\n画一只猫',
+          'parts': [
+            {
+              'type': 'mention',
+              'jsonPayload': {
+                'kind': 'style_card',
+                'name': '水墨',
+                'modelText': '[STYLE SPEC]\n卡正文不该出现在气泡里',
+                'snapshot': {'prompt': '卡正文不该出现在气泡里'},
+              },
+            },
+            {'type': 'text', 'text': '画一只猫'},
+          ],
+        },
+        _freshAssistant('a-new', 2),
+      ],
+    );
+
+    expect(find.text('展开全文'), findsNothing, reason: '请求消息的 parts 本来完整，不该给展开入口');
+    expect(
+      find.textContaining('卡正文不该出现在气泡里'),
+      findsNothing,
+      reason: '卡正文只在点开卡片详情时看，气泡里只留引用卡片和用户输入',
+    );
+    expect(find.text('画一只猫'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('mention-style_card-水墨')),
+      findsOneWidget,
+    );
+    expect(_bodyRequests, 0, reason: '请求消息不需要再去后端取正文');
+  });
 }

@@ -1193,6 +1193,12 @@ class AiMessage {
   ///    副本都可能丢这个键），也不会把完整正文误判成精简 —— 后端写库时两者始终
   ///    是同一份正文（真库 973 条助手消息逐条核对过，长度全等）。
   bool get bodyTruncated {
+    // 请求消息的 `parts` 后端从不精简（见 `conversations::truncate_older_bodies`）。
+    // 而带卡片 / 预设的请求消息，`message.text` 是「卡片正文 + 输入正文」（给模型的完整
+    // 那份），`parts` 里的 `text` 块只放界面显示的输入正文（`displayText`）—— 两者
+    // 本来就不等长。下面第 ③ 条拿它们比长度，会把每条带卡的消息都误判成"正文被截过"：
+    // 气泡里因此冒出「展开全文」，还会回退成把整份 `message.text`（含卡正文）直接铺出来。
+    if (isUser) return false;
     if ((partsTotal ?? parts.length) > parts.length) return true;
     if (parts.any((p) => p.truncated)) return true;
     if (parts.isEmpty || text.isEmpty) return false;
@@ -1579,6 +1585,8 @@ class AiSkill {
   final String name;
   final String description;
   final String? whenToUse;
+  /// 这份 skill 从哪个网页整理来（没有就是 null）。
+  final String? sourceUrl;
   final String? version;
 
   /// builtin（项目自带、只读）/ user（人工或 AI 注册、可删）
@@ -1606,6 +1614,7 @@ class AiSkill {
     required this.name,
     this.description = '',
     this.whenToUse,
+    this.sourceUrl,
     this.version,
     this.source = 'user',
     this.enabled = true,
@@ -1624,6 +1633,7 @@ class AiSkill {
     name: (json['name'] ?? '').toString(),
     description: (json['description'] ?? '').toString(),
     whenToUse: json['whenToUse']?.toString(),
+    sourceUrl: json['sourceUrl']?.toString(),
     version: json['version']?.toString(),
     source: (json['source'] ?? 'user').toString(),
     // 后端缺字段时按"可用"处理，不要凭空把 skill 变成停用

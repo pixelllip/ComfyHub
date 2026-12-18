@@ -135,7 +135,7 @@ abstract class RunEventSource {
 
   /// 取消一次 Run。
   ///
-  /// [afterAction] = true 是**软取消**（当前这一轮跑完再收尾，不截断正文）。
+  /// [afterAction] = true 是**软取消**（模型这一轮说完、工具没执行就收尾，不截断正文）。
   /// 远端后端认这个语义；本机 harness 目前会退化成立即取消。
   Future<void> cancelRun(String runId, {bool afterAction = false});
 

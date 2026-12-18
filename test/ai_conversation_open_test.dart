@@ -295,6 +295,30 @@ void main() {
       );
       expect(intact.bodyTruncated, isFalse, reason: '正文块完整时不能误报');
     });
+
+    test('带卡片的请求消息不能因为 message.text 含卡正文就被当成"正文被截过"', () {
+      final message = AiMessage(
+        id: 'u-card',
+        conversationId: 'c1',
+        seq: 1,
+        role: 'user',
+        status: 'complete',
+        // 给模型的完整正文 = 卡片正文 + 用户输入；界面只应显示用户输入。
+        text: '[STYLE SPEC]\n这是画风卡的整段正文。\n\n画一只猫',
+        parts: const [
+          AiMessagePart(
+            type: 'mention',
+            payload: {'kind': 'style_card', 'name': '水墨'},
+          ),
+          AiMessagePart(type: 'text', text: '画一只猫'),
+        ],
+      );
+      expect(
+        message.bodyTruncated,
+        isFalse,
+        reason: '请求消息的 parts 从不精简；text 块是显示正文，与 message.text 本就不等长',
+      );
+    });
   });
 
   group('列表顺序：只有「新对话」在第一条，点历史会话什么都不挪', () {

@@ -1,4 +1,4 @@
-import 'dart:io' show Platform;
+import 'dart:io' show Directory, Platform;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
@@ -7,6 +7,7 @@ import 'app.dart';
 import 'core/app_presence.dart';
 import 'core/backend_launcher.dart';
 import 'core/inbound_auth_api.dart';
+import 'core/message_extent_cache.dart';
 import 'core/portable_paths.dart';
 import 'core/settings_store.dart';
 import 'core/system_accent.dart';
@@ -26,6 +27,18 @@ Future<void> main() async {
   // 受限会话里 ComfyHub.exe 写不了 %APPDATA%，偏好保存一直报 errno 5；
   // 默认位置写得进的正常机器上这一步是空操作。
   await installPortablePaths();
+  // 消息高度缓存要在首帧之前读进来，滚动条才能从第一帧起就命中上次量过的高度。
+  // 读失败 / 文件不存在只是按空缓存继续（见 core/message_extent_cache.dart），
+  // 绝不能拦住启动。
+  //
+  // Windows 落在运行根目录的 app-support（与偏好的“内容一律存在自身文件夹内”一致，
+  // 也避免受限会话写 %APPDATA%）；手机走应用自己的支持目录。
+  final root = Platform.isWindows ? BackendLauncher.detectProjectRoot() : null;
+  await AiMessageExtentCache.instance.init(
+    root: root == null
+        ? null
+        : Directory('$root${Platform.pathSeparator}app-support'),
+  );
   final settings = SettingsStore();
   await settings.load();
   // **配对令牌要在第一帧之前读进内存**（2026-11-09 真机）。

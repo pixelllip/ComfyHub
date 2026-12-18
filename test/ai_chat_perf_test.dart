@@ -21,6 +21,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:viewer/core/ai_api_client.dart';
+import 'package:viewer/core/message_extent_cache.dart';
 import 'package:viewer/core/settings_store.dart';
 import 'package:viewer/models/ai_models.dart';
 import 'package:viewer/pages/ai_home_page.dart';
@@ -1125,6 +1126,8 @@ void main() {
     tester.view.physicalSize = const Size(1100, 800);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
+    // 从空缓存开始，验证“历史消息已完成输出后再拖动”也不该再被窗口平均高度带着跳。
+    AiMessageExtentCache.instance.clear();
 
     await tester.pumpWidget(
       await _homePage(_backend(_Fake(text: _lines(1, 60)))),
@@ -1179,6 +1182,13 @@ void main() {
     debugPrint(
       '[总长稳定性] 回跳=$regressions 回缩=$shrinks 范围=${lo.toStringAsFixed(0)}~'
       '${hi.toStringAsFixed(0)} 摆动=${(swing * 100).toStringAsFixed(1)}%',
+    );
+    expect(
+      swing,
+      lessThanOrEqualTo(0.01),
+      reason:
+          '历史消息高度已量出后，拖动时总长不能再被“当前已建子项均值”重估'
+          '（实测摆动 ${(swing * 100).toStringAsFixed(1)}%）',
     );
     // 位置回跳：往上翻时滑块不许明显往回跳（这条与实现无关，永远成立）
     expect(

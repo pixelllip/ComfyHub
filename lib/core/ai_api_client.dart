@@ -1031,8 +1031,8 @@ class AiApiClient {
 
   /// 取消一次 Run。
   ///
-  /// [afterAction] = true 是**软取消**：当前这一轮（含正在执行的工具调用）跑完再收尾，
-  /// 已经生成的正文不会被截断。界面上的「立即推送排队的提问」用它；
+  /// [afterAction] = true 是**软取消**：模型这一轮说完就收尾，还没执行的工具调用
+  /// 不再执行，已经生成的正文不会被截断。界面上的「立即推送排队的提问」用它；
   /// 手机本机 harness 还不认这个参数，那边会退化成立即取消。
   Future<void> cancelRun(String runId, {bool afterAction = false}) async =>
       _send(

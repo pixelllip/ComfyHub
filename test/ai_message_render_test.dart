@@ -58,6 +58,7 @@ const _conversationId = 'c1';
 /// （快照在 `tool_result` 块里，与后端 `Sink::push_tool_result` 落的一模一样）。
 const _skillConversationId = 'c-skill';
 const _skillAsk = '用 anima 出一张图';
+const _cancelConversationId = 'c-cancel';
 
 List<Map<String, dynamic>> _skillHistory() => [
   {
@@ -182,6 +183,32 @@ List<Map<String, dynamic>> _history() => [
   },
 ];
 
+/// 被打断的回复：已经说了一半的正文要留着，气泡里给「继续」而不是「重试」。
+List<Map<String, dynamic>> _cancelHistory() => [
+  {
+    'id': 'uc1',
+    'conversationId': _cancelConversationId,
+    'seq': 1,
+    'role': 'user',
+    'status': 'complete',
+    'text': '把这段话写完',
+    'parts': [
+      {'type': 'text', 'text': '把这段话写完'},
+    ],
+  },
+  {
+    'id': 'ac1',
+    'conversationId': _cancelConversationId,
+    'seq': 2,
+    'role': 'assistant',
+    'status': 'cancelled',
+    'text': '已经写了一半的回复',
+    'parts': [
+      {'type': 'text', 'text': '已经写了一半的回复'},
+    ],
+  },
+];
+
 Object? _json(String method, String path) {
   if (path == '/api/ai/providers') {
     return [
@@ -242,6 +269,14 @@ Object? _json(String method, String path) {
         'messageCount': 2,
         'updatedAt': '2026-12-01T02:00:00.000Z',
       },
+      {
+        'id': _cancelConversationId,
+        'title': '中断后继续',
+        'providerId': 'local-gw',
+        'modelId': 'm-text',
+        'messageCount': 2,
+        'updatedAt': '2026-12-16T02:00:00.000Z',
+      },
     ];
   }
   if (RegExp(r'^/api/ai/conversations/[^/]+$').hasMatch(path) &&
@@ -255,6 +290,7 @@ Object? _json(String method, String path) {
     final convId = path.split('/')[4];
     if (convId == _conversationId) return _history();
     if (convId == _skillConversationId) return _skillHistory();
+    if (convId == _cancelConversationId) return _cancelHistory();
     return [
       {
         'id': 'u9',
@@ -406,6 +442,34 @@ void main() {
       find.descendant(of: bubble, matching: find.text('重试')),
       findsOneWidget,
       reason: '「重试」要和原因放在同一个气泡里',
+    );
+  });
+
+  testWidgets('停止后的回复：已完成的部分还在，按钮是「继续」', (tester) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(await _homePage(_backend()));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('中断后继续'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('已经写了一半的回复'), findsOneWidget);
+    final bubble = find.byKey(const ValueKey('ai-bubble-ac1'));
+    expect(
+      find.descendant(of: bubble, matching: find.textContaining('已完成的部分还在')),
+      findsOneWidget,
+      reason: '要告诉用户已完成的内容没丢',
+    );
+    expect(
+      find.descendant(of: bubble, matching: find.text('继续')),
+      findsOneWidget,
+      reason: '有已完成内容时，接着回答而不是从头重试',
+    );
+    expect(
+      find.descendant(of: bubble, matching: find.text('重试')),
+      findsNothing,
     );
   });
 

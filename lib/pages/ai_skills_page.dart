@@ -199,7 +199,7 @@ class _AiSkillsPageState extends State<AiSkillsPage> {
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
               child: M3Note(
-                text: '桌面连不上，这里只列了手机本机的 skill。',
+                text: '桌面连不上，这里只列了本机的 skill。',
                 action: TextButton(
                   onPressed: () => unawaited(store.reloadSkills()),
                   child: const Text('重试'),
@@ -641,6 +641,7 @@ class _AiSkillDetailDialogState extends State<AiSkillDetailDialog> {
     final rows = <(String, String)>[
       ('名称', skill.name),
       ('来源', skill.sourceLabel),
+      if ((skill.sourceUrl ?? '').isNotEmpty) ('来源网页', skill.sourceUrl!),
       if (skill.version != null) ('版本', 'v${skill.version}'),
       if (skill.whenToUse != null) ('什么时候用', skill.whenToUse!),
       if (skill.description.isNotEmpty) ('用途', skill.description),

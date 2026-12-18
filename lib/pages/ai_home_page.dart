@@ -18,6 +18,7 @@ import '../core/file_clipboard.dart';
 import '../core/file_drop.dart';
 import '../core/formatting.dart';
 import '../core/layout_constants.dart';
+import '../core/message_extent_cache.dart';
 import '../core/pairing_token.dart';
 import '../core/photo_capture.dart';
 import '../core/settings_store.dart';
@@ -32,6 +33,7 @@ import '../widgets/attachment_menu.dart';
 import '../widgets/attachment_preview.dart';
 import '../widgets/common.dart' show FilterChipRow;
 import '../widgets/context_menu.dart' show ContextMenuScope;
+import '../widgets/extent_cached_list_view.dart';
 import '../widgets/m3.dart';
 import '../widgets/markdown_view.dart';
 import '../widgets/nsfw_blur.dart';
@@ -203,7 +205,10 @@ const _characterSheetPrompt =
 /// 窄屏：会话列表进抽屉，状态栏进底部 Sheet（入口在标题栏，**不用 FAB** ——
 /// FAB 会盖住输入区的「发送」按钮），输入区**始终可见**。
 class AiHomePage extends StatefulWidget {
-  const AiHomePage({super.key});
+  const AiHomePage({super.key, this.extentCache});
+
+  /// 消息高度缓存；不传就走全局实例。测试可注入独立实例，避免相互污染。
+  final AiMessageExtentCache? extentCache;
 
   @override
   State<AiHomePage> createState() => _AiHomePageState();
@@ -215,6 +220,9 @@ class _AiHomePageState extends State<AiHomePage> {
   // 懒构建下也保持滑块稳定：见 `_StickyScrollController` 的注释。
   final _scroll = _StickyScrollController();
   bool _loaded = false;
+
+  /// 消息区的高度缓存（跨滚动 / 换页 / 重启复用，纯布局估算）。
+  late final AiMessageExtentCache _extentCache;
 
   /// 当前输入框内容挂在哪条会话上（用来把草稿写进本地存储）。
   String? _draftConversationId;
@@ -305,6 +313,7 @@ class _AiHomePageState extends State<AiHomePage> {
     if (_loaded) return;
     _loaded = true;
     _store = context.read<AiWorkspaceStore>();
+    _extentCache = widget.extentCache ?? AiMessageExtentCache.instance;
     // 侧栏宽度是"上次松手时"的值；越界 / 坏值在 SettingsStore.load 里已回默认，
     // 这里只负责取用（真正夹到当前窗口能容纳多少由 build 现算）。
     final settings = context.read<SettingsStore>();
@@ -694,6 +703,7 @@ class _AiHomePageState extends State<AiHomePage> {
 
     final thread = _Thread(
       controller: _scroll,
+      extentCache: _extentCache,
       atBottom: _atBottom,
       input: _input,
       inputFocus: _inputFocus,
@@ -1008,6 +1018,7 @@ class _PaneResizeHandleState extends State<_PaneResizeHandle> {
 class _Thread extends StatelessWidget {
   const _Thread({
     required this.controller,
+    required this.extentCache,
     required this.atBottom,
     required this.input,
     required this.inputFocus,
@@ -1017,6 +1028,7 @@ class _Thread extends StatelessWidget {
   });
 
   final ScrollController controller;
+  final AiMessageExtentCache extentCache;
   final bool atBottom;
   final TextEditingController input;
   final FocusNode inputFocus;
@@ -1129,6 +1141,7 @@ class _Thread extends StatelessWidget {
             Expanded(
               child: _MessageArea(
                 controller: controller,
+                extentCache: extentCache,
                 atBottom: atBottom,
                 onJumpToBottom: onJumpToBottom,
               ),
@@ -1188,6 +1201,7 @@ class _Thread extends StatelessWidget {
 /// 第三个影响气泡里的转圈，也在缓存键里。
 class _MessageArea extends StatefulWidget {
   final ScrollController controller;
+  final AiMessageExtentCache extentCache;
 
   /// 视口是否贴底（决定「回到最新消息」按钮出不出现）。
   final bool atBottom;
@@ -1196,6 +1210,7 @@ class _MessageArea extends StatefulWidget {
 
   const _MessageArea({
     required this.controller,
+    required this.extentCache,
     required this.atBottom,
     required this.onJumpToBottom,
   });
@@ -1246,7 +1261,11 @@ class _MessageAreaState extends State<_MessageArea> {
     _cachedStreamingId = streamingId;
     _cached = Stack(
       children: [
-        _MessageList(store: _store, controller: widget.controller),
+        _MessageList(
+          store: _store,
+          controller: widget.controller,
+          extentCache: widget.extentCache,
+        ),
         // 回到聊天底部：**仅在向上滚动之后**才出现，
         // 贴在对话主体右下角，不挡输入区。
         if (!widget.atBottom)
@@ -1631,32 +1650,34 @@ class _ConversationAppBar extends StatelessWidget
 //  消息区
 // ---------------------------------------------------------------------------
 
-/// 消息区（2026-12-12 按 MD3 规范重写：**懒构建**）。
+/// 消息区（**懒构建 + 外部高度缓存**）。
 ///
-/// # 为什么改回懒构建
+/// 上一版为了让滚动条不跳换成了 `SingleChildScrollView + Column`，内容高就是真高，
+/// 但 800 条气泡时同一趟滚动 990ms，也违反"长列表必须懒构建"。现在的拆法：
 ///
-/// 上一版为了"滚动条滑块一次都不跳"，把这里换成了 `SingleChildScrollView + Column`：
-/// 内容高度就是真实高度，`maxScrollExtent` 精确，滑块稳定。代价写在当时的注释里 ——
-/// 800 条气泡时同一趟滚动 990ms（懒构建 293ms），而且与 `ui-conventions.md` §3
-/// "长列表必须懒构建"正面冲突。**两个目标并不互斥**：
+///   ① 仍然用 `ListView.custom` 懒构建（只建视口附近那几条）；
+///   ② 每个气泡外面套一层测量代理，把实测外部高度按
+///      `消息 id + 内容签名 + 布局键（宽度/文字缩放/排版/渲染版本）` 存进
+///      [`AiMessageExtentCache`]（见 `lib/widgets/extent_cached_list_view.dart`）；
+///   ③ 列表总长以已建范围的真实末尾为锚点，尾部按缓存求和、未测才用已知均值，
+///      不再用"当前已建子项平均高度"估算；
+///   ④ 已建子项高度变化且完全在视口上方时，帧后把偏移补上差值，保持阅读锚点；
+///      用户拖动 / 惯性 / 程序动画期间不插脚。
 ///
-///   ① 懒构建交给 `ListView.builder`（只建视口附近那几条）；
-///   ② 滑块稳定交给 [`_StickyScrollController`] —— 往上翻时记住"从末尾算起的偏移"，
-///      子项被建出来 / 回收导致的估算误差由它在**内容窗口内**抵消，
-///      只有用户滚到首尾那一段（`_lockBand`）才重新按真实值对齐。
-///
-/// 这样：常用长度的内存与 build 次数回到懒构建的水平，滑块也只在真的能滚到底 / 顶
-/// 那几像素时产生位移 —— 而且那个位移是内容窗口的边界，不是每滚一条就跳一次。
-///
-/// 判据（`test/ai_chat_perf_test.dart`）：
-///   · 「长会话滚动时总长一次都不变」只在**头部锁定带**里滚 —— 那里退化为精确值；
-///   · 「精确总长」用最底那条气泡的相对位置反推，两种实现都成立；
-///   · 贴底跟随、往上翻不被拽回、换会话落在最新一条：行为不变。
+/// 高度缓存是纯布局估算：按设备落盘到应用支持目录的 `ai-message-extents.json`，
+/// 不写会话库、不进跨设备同步。首次进入某个布局条件时未测部分仍会随实测收敛；
+/// 缓存命中后长会话拖动总长不再变化。判据见 `test/ai_chat_perf_test.dart`与
+/// `test/extent_cached_list_view_test.dart`。
 class _MessageList extends StatelessWidget {
   final AiWorkspaceStore store;
   final ScrollController controller;
+  final AiMessageExtentCache extentCache;
 
-  const _MessageList({required this.store, required this.controller});
+  const _MessageList({
+    required this.store,
+    required this.controller,
+    required this.extentCache,
+  });
 
   /// 每一条气泡的外边距。
   ///
@@ -1683,53 +1704,127 @@ class _MessageList extends StatelessWidget {
       }
     }
 
-    return ListView.builder(
-      // 聊天气泡列表：界面里还有别的可滚动区域（会话列表、气泡里的清单），
-      // 回归用例要能精确点到**这一个**（滚动跟随 / 贴底那几条断言都靠它）。
-      key: const Key('ai-message-list'),
-      controller: controller,
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      // 只建视口附近那几条：`_MessageBubbleSlot` 的缓存是 per-item 的，
-      // 回收再建出来会重新走一遍门控（实例没变时仍会重建一次缓存，但不重解析 Markdown）。
-      itemCount: messages.length,
-      // 只建视口附近这几屏（逻辑像素）：再大就等于回到全量构建。
-      scrollCacheExtent: const ScrollCacheExtent.pixels(600),
-      itemBuilder: (context, i) {
-        final message = messages[i];
-        return Padding(
-          key: ValueKey(message.id),
-          padding: itemPadding,
-          // RepaintBoundary / 重建闸门都在 `_MessageBubbleSlot` 里：见它的注释
-          // （流式输出时只有**真的变了**的那一条会重建，历史气泡整棵跳过）。
-          child: _MessageBubbleSlot(
-            store: store,
-            message: message,
-            superseded: !message.isUser && i < lastUser,
-          ),
+    // 每条消息在某个布局条件下量出来的高度：按“消息 id + 内容签名 + 布局键”存。
+    // 键里带上宽度 / 文字缩放 / 排版与渲染版本，换窗口 / 换字号后自然不复用旧高度。
+    final signatures = <String>[
+      for (final message in messages) _messageExtentSignature(message),
+    ];
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final layoutKey = _messageLayoutKeyFor(context, constraints.maxWidth);
+        return ExtentCachedListView(
+          // 聊天气泡列表：界面里还有别的可滚动区域（会话列表、气泡里的清单），
+          // 回归用例要能精确点到**这一个**（滚动跟随 / 贴底那几条断言都靠它）。
+          key: const Key('ai-message-list'),
+          controller: controller,
+          cache: extentCache,
+          layoutKey: layoutKey,
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          // 只建视口附近这几屏（逻辑像素）：再大就等于回到全量构建。
+          scrollCacheExtent: const ScrollCacheExtent.pixels(600),
+          // 只建视口附近那几条：`_MessageBubbleSlot` 的缓存是 per-item 的，
+          // 回收再建出来会重新走一遍门控（实例没变时仍会重建一次缓存，但不重解析 Markdown）。
+          itemCount: messages.length,
+          itemIdAt: (i) => messages[i].id,
+          itemSignatureAt: (i) => signatures[i],
+          itemBuilder: (context, i) {
+            final message = messages[i];
+            return Padding(
+              key: ValueKey(message.id),
+              padding: itemPadding,
+              // RepaintBoundary / 重建闸门都在 `_MessageBubbleSlot` 里：见它的注释
+              // （流式输出时只有**真的变了**的那一条会重建，历史气泡整棵跳过）。
+              child: _MessageBubbleSlot(
+                store: store,
+                message: message,
+                superseded: !message.isUser && i < lastUser,
+              ),
+            );
+          },
         );
       },
     );
   }
 }
 
-/// **滑块稳定的滚动控制器**（懒构建下的替代方案）。
+/// 消息高度缓存的布局键：宽度 / 文字缩放 / 当前排版字体 / 语言 / 渲染版本。
 ///
-/// 先说明它**不能**做到什么：`ListView` 的总长是"已建子项平均高度 × 未建条数"
-/// 估出来的，这个估算只要还在滚就会变，所以"滑块长度全程不变"与"懒构建"两者
-/// 不能同时成立。上一版选的是滑块稳定（`SingleChildScrollView + Column`），
-/// 代价是 800 条气泡时同一趟滚动 990ms；2026-12-12 按 `ui-conventions.md` §3
-/// 改回懒构建。
+/// 高度是“在这个宽度、这个字号下”的结果；只要其中一项变了，旧高度就不能再用。
+/// [messageExtentLayoutKey] 里再带上 `kMessageExtentRenderVersion`（气泡结构变化
+/// 时改那个常量），所以改 padding / 默认折叠状态后不会命中旧高度。
+String _messageLayoutKeyFor(BuildContext context, double width) {
+  final scaler = MediaQuery.textScalerOf(context);
+  final theme = Theme.of(context);
+  String styleKey(TextStyle? style) =>
+      '${style?.fontFamily ?? ''}:${style?.fontSize ?? ''}:'
+      '${style?.height ?? ''}:${style?.fontWeight?.value ?? ''}:'
+      '${style?.letterSpacing ?? ''}';
+  final typography = [
+    styleKey(theme.textTheme.bodyMedium),
+    styleKey(theme.textTheme.bodySmall),
+    styleKey(theme.textTheme.labelSmall),
+    styleKey(theme.textTheme.titleSmall),
+  ].join('/');
+  final locale = Localizations.maybeLocaleOf(context)?.toLanguageTag() ?? '';
+  return messageExtentLayoutKey(
+    width: width,
+    textScale: scaler.scale(1.0),
+    // 非线性缩放时 scale(1) 不够代表 16 号正文；把两个采样点都放进去。
+    typography:
+        '$typography|s16=${scaler.scale(16.0).toStringAsFixed(3)}|$locale',
+  );
+}
+
+/// 一条消息的**内容签名**：只求便宜、能区分高度会变的情况，不做完整哈希。
 ///
-/// 2026-12-12（用户定稿，路线 A）：**不做按锚点的自动补偿**，只保留"贴底跟随"。
+/// 缓存命中要求签名一致；正文长度、块数量 / 内容长度、状态、失败信息、思考档位
+/// 任一变化就失配。局部展开 / 收起（思考块、工具卡）不在消息数据里，但它们变化时
+/// 子项会重建，测量回调会把真实高度写回同一个键。
+String _messageExtentSignature(AiMessage message) {
+  final out = StringBuffer()
+    ..write(message.role)
+    ..write('|')
+    ..write(message.status)
+    ..write('|')
+    ..write(message.text.length)
+    ..write('|')
+    ..write(message.parts.length)
+    ..write('|')
+    ..write(message.partsTotal ?? -1)
+    ..write('|')
+    ..write(message.bodyTruncated ? 1 : 0)
+    ..write('|')
+    ..write(message.failure?.code ?? '')
+    ..write('|')
+    ..write(message.reasoningEffort ?? '')
+    ..write('|');
+  for (final part in message.parts) {
+    out
+      ..write(part.type)
+      ..write(':')
+      ..write(part.text?.length ?? 0)
+      ..write(':')
+      ..write(part.truncated ? 1 : 0)
+      ..write(':')
+      ..write(part.attachmentId ?? '')
+      ..write(':')
+      ..write(part.toolCallId ?? '')
+      ..write(';');
+  }
+  return out.toString();
+}
+
+/// 消息区的滚动控制器：把偏移通知转给贴底判据，**不改偏移**。
+///
+/// 2026-12-12 路线 A 之后它不再做按锚点的自动补偿；2026-12-15 起总长稳定性交给
+/// [`ExtentCachedListView`] 的外部高度缓存（见 `_MessageList`），这里不再承担
+/// “补偏移”的职责。
 ///
 /// * **贴底**：新内容进来时跟随到末尾（帧后 `jumpTo`，判据在 `_onScroll` /
 ///   `_followToEnd`，与展开的思考详情同一套做法）；
 /// * **其它任何位置**：视口放哪儿就是哪儿 —— 用户往上拉一段之后，总长重估
-///   不会再把他拉回去（现场：往上拉 40px 后离末尾 68px，一次重估补回 48px）。
-///
-/// 代价是懒构建的估算误差会让滚动条滑块在长会话里跳（这是"不碰用户位置"换来
-/// 的，判据见 `test/ai_chat_perf_test.dart`：只钉"用户拖到哪儿就停在哪儿"与
-/// "贴底与换会话仍然落在最后一条"）。
+///   不会再把他拉回去。阅读锚点只在“已建子项自己变高 / 变矮且位于视口上方”
+///   时补偿，见 `ExtentCachedListView._applyCorrections`。
 class _StickyScrollController extends ScrollController {
   /// 偏移通知只转发给监听方（贴底判据），**不改偏移**：
   /// `position.pixels` 在回调里读到的必须是"用户滚到的那个值"。
@@ -2569,11 +2664,22 @@ class _MessageBubble extends StatelessWidget {
       bottomLeft: Radius.circular(m.isUser ? 16 : 4),
       bottomRight: Radius.circular(m.isUser ? 4 : 16),
     );
-    // 失败/取消的助手消息可以重试：新建一个 Run，用 retryOfRunId 关联回去（AIH-024）
+    // 失败/取消的助手消息可以重试：新建一个 Run，用 retryOfRunId 关联回去（AIH-024）。
+    // 判据按**这条会话**在不在跑（别的会话仍在回答不该挡住这里）；「继续」只在
+    // 已经留下正文或工具结果时出现 —— 后端会把这些已完成的部分当历史喂回去。
+    final hasPartialReply =
+        m.text.trim().isNotEmpty ||
+        m.parts.any(
+          (p) =>
+              (p.type == 'text' && (p.text ?? '').trim().isNotEmpty) ||
+              p.type == 'tool_call' ||
+              p.type == 'tool_result',
+        );
+    final retryActionLabel = hasPartialReply ? '继续' : '重试';
     final canRetry =
         !m.isUser &&
         (m.status == 'failed' || m.status == 'cancelled') &&
-        !sending;
+        !store.isConversationBusy(m.conversationId);
     // 待批准的工具调用（M4）：气泡里要能点「批准 / 拒绝」。
     // ⚠ 提问卡也用 `pendingApproval` 这个状态（"等你回答"），但它**不是审批**：
     // 混入后顶部会多出"有 1 个工具调用等待批准"，而找不到批准按钮。
@@ -2758,19 +2864,42 @@ class _MessageBubble extends StatelessWidget {
                     ),
                   ),
                 if (m.status == 'cancelled')
-                  Text(
-                    '（已停止）',
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: theme.colorScheme.outline,
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.stop_circle_outlined,
+                          size: 15,
+                          color: theme.colorScheme.outline,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            hasPartialReply
+                                ? '已停止。已完成的部分还在，可以继续。'
+                                : '已停止。',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: theme.colorScheme.outline,
+                            ),
+                          ),
+                        ),
+                        if (canRetry) ...[
+                          const SizedBox(width: 4),
+                          _retryButton(label: retryActionLabel),
+                        ],
+                      ],
                     ),
                   ),
                 // 失败：**原因与「重试」在同一行**（都在气泡里）。
                 // 以前原因写在 store.error 上、画成输入框上方一条关不掉的横幅，
                 // 而气泡里只有一句"（生成失败）"—— 看原因和点重试要来回找（2026-11-18）。
                 if (m.status == 'failed')
-                  _failureRow(theme, canRetry: canRetry)
-                else if (canRetry)
-                  Align(alignment: Alignment.centerLeft, child: _retryButton()),
+                  _failureRow(
+                    theme,
+                    canRetry: canRetry,
+                    actionLabel: retryActionLabel,
+                  ),
                 // 元信息（模型 / 思考 / token）在气泡**外面**渲染 —— 见下面 `_metaRow`。
               ],
             ),
@@ -2791,7 +2920,11 @@ class _MessageBubble extends StatelessWidget {
   /// 以前原因写在 `store.error` 上、画成输入框上方一条**关不掉**的横幅，
   /// 气泡里只剩一句"（生成失败）" —— 要看清原因、再点重试得眼睛来回跑。
   /// 现在原因跟在失败气泡本体后面，按钮紧挨着它；原因再长也只占这一行的左半边。
-  Widget _failureRow(ThemeData theme, {required bool canRetry}) {
+  Widget _failureRow(
+    ThemeData theme, {
+    required bool canRetry,
+    String actionLabel = '重试',
+  }) {
     final reason = (failure?.display ?? '').trim();
     return Padding(
       padding: const EdgeInsets.only(top: 6),
@@ -2807,17 +2940,23 @@ class _MessageBubble extends StatelessWidget {
               ),
             ),
           ),
-          if (canRetry) ...[const SizedBox(width: 4), _retryButton()],
+          if (canRetry) ...[
+            const SizedBox(width: 4),
+            _retryButton(label: actionLabel),
+          ],
         ],
       ),
     );
   }
 
-  /// 「重试」：新建一个 Run，用 `retryOfRunId` 关联回这一条（AIH-024）。
-  Widget _retryButton() => TextButton.icon(
+  /// 「继续」/「重试」：新建一个 Run，用 `retryOfRunId` 关联回这一条（AIH-024）。
+  Widget _retryButton({String label = '重试'}) => TextButton.icon(
     onPressed: () => onRetry(message.id),
-    icon: const Icon(Icons.refresh, size: 16),
-    label: const Text('重试'),
+    icon: Icon(
+      label == '继续' ? Icons.play_arrow_rounded : Icons.refresh,
+      size: 16,
+    ),
+    label: Text(label),
     style: TextButton.styleFrom(
       padding: const EdgeInsets.symmetric(horizontal: 8),
       // M3 的最小触控高度是 48；聊天里的次要按钮压到 44，
@@ -6060,7 +6199,7 @@ class _ComposerState extends State<_Composer> {
   ///
   /// 生成中提交的问题**不丢**、也不打断当前回答：它们按提交顺序排队，
   /// **它所属那条会话**的这一轮结束后自动接上。点「立即推送」会把那一条挪到队首，
-  /// 并让那条会话的这一轮在**动作边界**收尾（已经说完的话不截断）。
+  /// 并让那条会话的这一轮在**这一步结束**时收尾（还没执行的工具不执行，已经说完的话不截断）。
   Widget _queuePanel(ThemeData theme) {
     final store = widget.store;
     final items = store.queuedMessages;
@@ -7218,7 +7357,7 @@ class _MessageAttachment extends StatelessWidget {
       ),
       child: Tooltip(
         message: missingHere
-            ? '$label\n${fromPhone ? '这个附件在手机上，桌面没有它的文件' : '这台机器上找不到这个附件（可能已被删除）'}'
+            ? '$label\n${fromPhone ? '这个附件在本机，桌面没有它的文件' : '这台机器上找不到这个附件（可能已被删除）'}'
             : '$label\n点击在应用内预览（弹窗）\n右键复制文件 / 地址 / 文件名',
         child: InkWell(
           onTap: fileUrl == null
@@ -7697,7 +7836,7 @@ class _PendingApprovalsState extends State<_PendingApprovals> {
               padding: const EdgeInsets.only(top: 2),
               child: Text(
                 // 卡片说明：手机点过提交**不算**批准
-                '手机上点「提交」只是排队，真正提交要在这里点「批准」。',
+                '设备上点「提交」只是排队，真正提交要在这里点「批准」。',
                 style: theme.textTheme.labelSmall?.copyWith(
                   color: theme.colorScheme.outline,
                 ),
@@ -7726,7 +7865,7 @@ class _PendingApprovalsState extends State<_PendingApprovals> {
   /// 行高是常数（AGENTS §6）：右侧栏是懒构建的滚动区，行自己撑高会让滚动条越滚越短。
   Widget _row(ThemeData theme, AiPendingApproval a) {
     final label = a.isQueuedSubmit
-        ? '手机排队的提交'
+        ? '设备排队的提交'
         : (a.name.isEmpty ? '未知工具' : a.name);
     final detail = _oneLineArgs(a.argumentsJson);
     final busy = _busyCallId != null;
