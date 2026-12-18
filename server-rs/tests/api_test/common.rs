@@ -1065,6 +1065,77 @@ pub(crate) async fn scripted_tool_gateway(
     (format!("http://{addr}/v1"), handle)
 }
 
+/// 与 [`scripted_tool_gateway`] 同一套脚本，但**第 1 轮先输出一段正文再发起这些调用**。
+///
+/// 专门覆盖 2026-12-18 的现场：`ask_follow_up` 只有与正文同轮返回才是合法收尾，
+/// 正文为空时执行器要拦下它并再要一轮正文（后续轮默认回「收口了」）。
+pub(crate) async fn scripted_text_tool_gateway(
+    text: &'static str,
+    calls: Vec<(&'static str, &'static str)>,
+) -> (String, tokio::task::JoinHandle<()>) {
+    use tokio::io::AsyncWriteExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let handle = tokio::spawn(async move {
+        let mut round = 0usize;
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let counter = counter.clone();
+            round += 1;
+            let first_round = round == 1;
+            let calls = calls.clone();
+            tokio::spawn(async move {
+                let _ = read_request(&mut socket).await;
+                let _ = socket
+                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n")
+                    .await;
+                let frames: Vec<String> = if first_round {
+                    let mut out = vec![format!(
+                        r#"{{"choices":[{{"delta":{{"content":{}}}}}]}}"#,
+                        serde_json::to_string(text).unwrap()
+                    )];
+                    for (index, (tool, arguments)) in calls.iter().enumerate() {
+                        let call_id = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                        out.push(format!(
+                            r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":{index},"id":"call_{call_id}","function":{{"name":"{tool}","arguments":""}}}}]}}}}]}}"#
+                        ));
+                        out.push(format!(
+                            r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":{index},"function":{{"arguments":{}}}}}]}}}}]}}"#,
+                            serde_json::to_string(arguments).unwrap()
+                        ));
+                    }
+                    out.push(r#"{"choices":[{"finish_reason":"tool_calls"}]}"#.to_string());
+                    out.push("[DONE]".to_string());
+                    out
+                } else {
+                    vec![
+                        r#"{"choices":[{"delta":{"content":"收口了"}}]}"#.to_string(),
+                        r#"{"choices":[{"finish_reason":"stop"}]}"#.to_string(),
+                        "[DONE]".to_string(),
+                    ]
+                };
+                for frame in frames {
+                    let payload = if frame == "[DONE]" {
+                        "data: [DONE]\n\n".to_string()
+                    } else {
+                        format!("data: {frame}\n\n")
+                    };
+                    if socket.write_all(payload.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    let _ = socket.flush().await;
+                }
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+    (format!("http://{addr}/v1"), handle)
+}
+
 /// 脚本化假网关（`openai-responses`，思考模式）：**第 2 轮起必须看见 `reasoning` 项**，
 /// 不可见时按该上游原文返回 400 —— 这正是此前遇到的情形：
 /// `The reasoning_text in the thinking mode must be passed back to the API.`

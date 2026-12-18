@@ -1593,10 +1593,10 @@ async fn ask_follow_up_ends_the_run_and_keeps_questions_pending() {
         "submitText": "按这个继续"
     })
     .to_string();
-    let (base_url, gateway) = scripted_tool_gateway(vec![vec![(
-        "ask_follow_up",
-        Box::leak(arguments.into_boxed_str()),
-    )]])
+    let (base_url, gateway) = scripted_text_tool_gateway(
+        "这次要交付的正文。",
+        vec![("ask_follow_up", Box::leak(arguments.into_boxed_str()))],
+    )
     .await;
     let state = state();
     seed_provider_and_model(&state);
@@ -1623,6 +1623,10 @@ async fn ask_follow_up_ends_the_run_and_keeps_questions_pending() {
     let messages =
         comfyhub_server_rs::ai::conversations::list_messages_for_ui(&state, "conv-0").unwrap();
     let assistant = messages.iter().find(|m| m.id == assistant_id).unwrap();
+    assert_eq!(
+        assistant.text, "这次要交付的正文。",
+        "正文和提问卡在同一轮：正文必须完整显示在卡片之前"
+    );
     assert!(
         !assistant.text.contains("收口了"),
         "结尾提问之后不许再向上游要下一轮：{}",
@@ -1641,6 +1645,75 @@ async fn ask_follow_up_ends_the_run_and_keeps_questions_pending() {
     // 也不进「有人等着」总览（它不是闸门，没有 Run 挂在它上面）。
     let (_, pending) = get_json(router_for(state.clone()), "/api/ai/pending").await;
     assert!(pending["asks"].as_array().unwrap().is_empty(), "{pending}");
+
+    gateway.abort();
+}
+
+/// 空正文调用 `ask_follow_up` 不能直接结束一轮（2026-12-18 真库现场）：
+/// 模型只吐 reasoning + `ask_follow_up`，界面就只剩一张提问卡。
+/// 执行器要拦下这个调用、不建卡、不结束，给模型一次补写正文的机会。
+#[tokio::test]
+async fn ask_follow_up_without_visible_text_does_not_end_the_turn() {
+    let arguments = serde_json::json!({
+        "questions": [
+            { "question": "这份提示词接下来怎么用？", "options": ["存成预设", "直接出图"] }
+        ]
+    })
+    .to_string();
+    let (base_url, gateway) = scripted_tool_gateway(vec![vec![(
+        "ask_follow_up",
+        Box::leak(arguments.into_boxed_str()),
+    )]])
+    .await;
+    let state = state();
+    seed_provider_and_model(&state);
+    point_at_gateway(&state, &base_url);
+
+    let (_, body) = send_json(
+        router_for(state.clone()),
+        "POST",
+        "/api/ai/conversations/conv-0/runs",
+        serde_json::json!({ "text": "给我一份提示词", "providerId": "goat", "modelId": "m1" }),
+    )
+    .await;
+    let run_id = body["runId"].as_str().unwrap().to_string();
+    let assistant_id = body["assistantMessageId"].as_str().unwrap().to_string();
+
+    let run = wait_for_run(&state, &run_id).await;
+    assert_eq!(run["status"], "completed", "{run}");
+
+    // 第 1 轮（空正文 ask_follow_up）被拦下；第 2 轮脚本默认回「收口了」，必须进正文。
+    let messages =
+        comfyhub_server_rs::ai::conversations::list_messages_for_ui(&state, "conv-0").unwrap();
+    let assistant = messages.iter().find(|m| m.id == assistant_id).unwrap();
+    assert_eq!(
+        assistant.text, "收口了",
+        "空正文的 ask_follow_up 不能直接收尾，模型必须被要求补写正文"
+    );
+    assert!(
+        !assistant
+            .parts
+            .iter()
+            .any(|p| p.r#type == "tool_call" || p.r#type == "tool_result"),
+        "被拦下的 ask_follow_up 不许落成空工具卡：{:?}",
+        assistant.parts
+    );
+    let group = comfyhub_server_rs::ai::questions::pending_group_for(&state, &run_id).unwrap();
+    assert!(
+        group.is_empty(),
+        "空正文的 ask_follow_up 不许建提问卡：{group:?}"
+    );
+    let events = state
+        .with(|conn| {
+            Ok(conn.query_row(
+                "SELECT COUNT(*) FROM ai_run_events
+                  WHERE run_id = ?1 AND event_type IN ('tool.requested', 'tool.started', 'tool.completed', 'user.question')",
+                rusqlite::params![run_id],
+                |row| row.get::<_, i64>(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(events, 0, "被拦下的 ask_follow_up 不许发出任何工具事件");
 
     gateway.abort();
 }

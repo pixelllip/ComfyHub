@@ -770,6 +770,8 @@ async fn run_once(
     let mut total_usage: Option<TokenUsage> = None;
     let mut last_provider_response_id: Option<String> = None;
     let mut step = 0usize;
+    // 空正文调用 `ask_follow_up` 被拦下后，已经给模型补写正文的轮数。
+    let mut empty_follow_up_nudges = 0usize;
     // 上游把连接掐断过几次（**只用于断流续写**，与工具轮数 / 输出上限续写分开计）。
     let mut stream_restarts = 0usize;
     let mut budget_exhausted = false;
@@ -1155,7 +1157,7 @@ async fn run_once(
                 fragment.as_deref(),
             );
         }
-        let calls = accumulator.finish();
+        let mut calls = accumulator.finish();
         if calls.is_empty() {
             // **被输出长度上限截断**：再要一轮把话补完，而不是把半句当结尾（Kotlin `MAX_CONTINUATIONS`）。
             // 上限 3 次是个折中：常见模型一轮 4096 tokens（≈3000 汉字），3 次够写完一篇长回答；
@@ -1257,6 +1259,41 @@ async fn run_once(
                 last_provider_response_id.as_deref(),
                 total_usage,
             );
+        }
+
+        // `ask_follow_up` 一返回就结束这一轮（提问卡必须落在回复末尾）。模型偶尔会在
+        // 同一轮里只吐 reasoning + 这个调用、一个字正文都没有：界面就只剩一张提问卡。
+        // 2026-12-18 真库现场：整跑 0 条 `text.delta`，`message.completed.text` 为空；
+        // 提示词早就写着"先把正文写完再调用"，所以这里必须由运行时拦住：
+        // 当前这一步没有可见正文时，不执行 `ask_follow_up`、不建卡、不结束，给模型
+        // 一轮明确的补写指令（同 DSH goal 的终局收尾不能直接硬停的思路）。
+        let mut removed_empty_follow_up = false;
+        if round_text.trim().is_empty()
+            && calls.iter().any(|(_, call)| call.name == "ask_follow_up")
+        {
+            if empty_follow_up_nudges < MAX_EMPTY_FOLLOW_UP_NUDGES {
+                empty_follow_up_nudges += 1;
+                calls.retain(|(_, call)| call.name != "ask_follow_up");
+                removed_empty_follow_up = true;
+                if calls.is_empty() {
+                    trailing.push(ChatTurn {
+                        role: "user".into(),
+                        content: EMPTY_FOLLOW_UP_NUDGE.to_string(),
+                        ..Default::default()
+                    });
+                    step += 1;
+                    continue;
+                }
+            } else {
+                push_note(
+                    state,
+                    run_id,
+                    &assistant_id,
+                    &sink,
+                    EMPTY_FOLLOW_UP_GIVEUP_NOTE,
+                )?;
+                break;
+            }
         }
 
         // 这一批工具调用现在成为**已提交的历史**：先把全部 tool_call 块按顺序落进
@@ -1460,6 +1497,13 @@ async fn run_once(
                 role: "user".into(),
                 content: text,
                 images,
+                ..Default::default()
+            });
+        }
+        if removed_empty_follow_up {
+            trailing.push(ChatTurn {
+                role: "user".into(),
+                content: EMPTY_FOLLOW_UP_NUDGE.to_string(),
                 ..Default::default()
             });
         }
@@ -1752,6 +1796,20 @@ fn kickoff_nudge(needs_kickoff: bool, already: usize, call_name: &str) -> Option
 
 /// "接着写"最多来几轮（Kotlin `HarnessRunner.MAX_CONTINUATIONS`）。
 pub const MAX_CONTINUATIONS: usize = 3;
+
+/// 空正文就调用 `ask_follow_up` 时，最多补写几轮正文。
+///
+/// 模型偶尔只吐 reasoning + 工具调用：一次明确检查足够让它回神，多给一次机会但不无限烧请求。
+pub const MAX_EMPTY_FOLLOW_UP_NUDGES: usize = 2;
+
+/// 空正文 `ask_follow_up` 被拦下后喂给模型的检查说明（只进这一次请求，不落界面正文）。
+const EMPTY_FOLLOW_UP_NUDGE: &str = "（执行器检查：你刚才调用了 `ask_follow_up`，但这\
+一步还没有写出任何给用户的正文；提问卡没有创建，这一轮也没有结束。请先在正文里把要交付\
+的内容写完整，需要时再在同一步调用 `ask_follow_up`，这样卡片才会落在回复末尾。）";
+
+/// 连续补写仍为空时的兜底说明：宁可在正文里如实说没写成，也不留一张孤立提问卡。
+const EMPTY_FOLLOW_UP_GIVEUP_NOTE: &str =
+    "\n\n（这次模型没有写出回复正文，提问卡没有创建；请再发一条消息重试。）";
 
 /// 上游把连接掐断之后，**自动接着写**最多来几次。
 ///
