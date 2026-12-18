@@ -29,9 +29,9 @@
 - **列表一律用 `lib/widgets/adaptive_layout.dart` 的多列组件**，别自己写单列 `ListView`：高度接近的用 `AdaptiveColumnList`，高度差几倍的用 `AdaptiveColumns`；列数 = 可用宽度 / 550（最多 4 列）。回归 `test/adaptive_layout_test.dart`。
 - **卡片宽度按"里面装了多少东西"定**，别一律 550：内容少的（标签卡：名字 + 一行说明 + 计数 + 两个按钮）用 `minColumnWidth: kColumnWidth / 2`（275）。回归 `test\tags_layout_test.dart`（宽屏分列与窄屏单列两种形态都钉了）。
 - **长列表必须懒构建**，别用 `children: [for (...) ...]`：模型卡片、聊天气泡这类一律 `ListView.builder`；流式刷新（逐字回包）时每项包 `RepaintBoundary`。`header` 只放**固定几条**，要按状态拼的用 `switch` / `if` 分支 —— 拼回 `children` 懒构建就失效了。
-- **聊天气泡列表（2026-12-12 改回懒构建）**：`_MessageList` 用 `ListView.builder`，每项仍是 `_MessageBubbleSlot`（重建闸门 + `RepaintBoundary`）。懒构建下 `maxScrollExtent` 是"已建子项平均高度 × 未建条数"估出来的，所以：① **贴底跟随**与展开的思考详情同一套做法 —— 贴底时内容一变就在帧后 `jumpTo(maxScrollExtent)`（`_followToEnd`），判据 `max − pixels ≤ 1.5`（`_onScroll`，只吸收亚像素误差；总长重估而**偏移没动**的通知不算用户动作）；② `_StickyScrollController` 只把偏移通知转给判据，**不改偏移**。**偏移修正一律帧后做**（布局阶段 `jumpTo` 会撞 `RenderViewport was mutated`）。判据见 `test\ai_chat_perf_test.dart`：贴底时流式每段增量后仍在末尾、往上翻不被拽回、换会话落到底、滑块回跳不超过 4 次、总长摆动 < 25%。**别为了"精确总长"换回 `SingleChildScrollView + Column`**（800 条时同一趟滚动 990ms）。
+- **聊天气泡列表（2026-12-15 加高度缓存）**：`_MessageList` 用 `ExtentCachedListView`（内部仍是 `ListView.custom` + `SliverChildBuilderDelegate` 懒构建），每项仍是 `_MessageBubbleSlot`（重建闸门 + `RepaintBoundary`）。`AiMessageExtentCache` 按 `消息 id + 内容签名 + 布局键（宽度 / 文字缩放 / 排版字体 / 渲染版本）` 缓存每条气泡的外部高度（含条目 padding）：① 总长以已建范围的真实末尾为锚点，尾部按缓存求和、未测才用已知均值，不再用"当前已建子项平均高度"重估；② 子项仍自然布局，不强制 `itemExtent`，所以第一次进缓存区就能量到真实高度；③ 已建子项高度变化且**完全在视口上方**时，帧后把偏移补上差值保持阅读锚点，用户拖动 / 惯性 / 程序动画期间不插脚。**偏移修正一律帧后做**（布局阶段 `jumpTo` 会撞 `RenderViewport was mutated`）。高度缓存是纯布局估算，按设备落盘到应用支持目录的 `ai-message-extents.json`，**不写会话库、不进跨设备同步**，文件丢了 / 坏了只影响下次收敛。首次进入某个布局条件时未测部分仍会随实测收敛。贴底跟随与 `_StickyScrollController` 不改偏移的纪律不变：贴底时内容一变就在帧后 `jumpTo(maxScrollExtent)`（`_followToEnd`），判据 `max − pixels ≤ 1.5`（`_onScroll`，只吸收亚像素误差；总长重估而**偏移没动**的通知不算用户动作）。判据见 `test\ai_chat_perf_test.dart`：贴底时流式每段增量后仍在末尾、往上翻不被拽回、换会话落到底、缓存已知后长会话拖动 `maxScrollExtent` 摆动 ≤ 1%、滑块回跳不超过 4 次、懒构建不退化为全量；`test\extent_cached_list_view_test.dart` 钉缓存齐全时总长等于各项之和与上方高度变化的锚点补偿。**别为了"精确总长"换回 `SingleChildScrollView + Column`**（800 条时同一趟滚动 990ms）。
 - **高矮差大的长列表用「固定行高 + 编辑弹窗」**，别让每行自己撑高：懒构建的 `ListView` / `SliverList` 只能用平均高度估 `maxScrollExtent`，滚动条滑块会越滚越短。正解是 `CustomScrollView` + `SliverFixedExtentList(itemExtent: 常数)`，行的详细编辑搬进 `showDialog`；代价是每行高度恒定，**别在行里塞会换行的 `Wrap`**。回归 `test\model_list_scroll_test.dart`。
-- **条目数有界的详情面板反过来用「精确总长」**（2026-12-13 用户报"蓝图检查器滚动时滚动条突变"，与 2026-09-20 聊天列表同一个根因）：一个节点的详情只有标题 / 设置 / 参数 / 插口几块，`SingleChildScrollView + Column` 把真高一次性量出来，`maxScrollExtent` 从第一帧起精确、滑块全程不跳；体检页那组卡片（条数由后端问题清单决定，不是上千条）同理。判据 `test/workflow_blueprint_test.dart` 的「检查器的滚动条不跳变」：滚一趟 `maxScrollExtent` 变化 0 次，且总长严格等于真实内容高度。⚠ 这条只给**条数有上界**的面板 —— 聊天记录那种无界长列表仍按上面「聊天气泡列表」走懒构建 + `_StickyScrollController`。
+- **条目数有界的详情面板反过来用「精确总长」**（2026-12-13 用户报"蓝图检查器滚动时滚动条突变"，与 2026-09-20 聊天列表同一个根因）：一个节点的详情只有标题 / 设置 / 参数 / 插口几块，`SingleChildScrollView + Column` 把真高一次性量出来，`maxScrollExtent` 从第一帧起精确、滑块全程不跳；体检页那组卡片（条数由后端问题清单决定，不是上千条）同理。判据 `test/workflow_blueprint_test.dart` 的「检查器的滚动条不跳变」：滚一趟 `maxScrollExtent` 变化 0 次，且总长严格等于真实内容高度。⚠ 这条只给**条数有上界**的面板 —— 聊天记录那种无界长列表仍按上面「聊天气泡列表」走懒构建 + 高度缓存。
 - **大块状态不许占页顶**（用户口径：这块占得太大）：与当前选中项无关的大块内容做成折叠项或详情内的一节，别做常驻横幅。回归 `test\phone_layout_overflow_test.dart`（384 / 320dp 两档都不许溢出）。
 - **工作台的模型选择器按 Provider 分组**：`SliverToBoxAdapter(来源标注)` + `SliverPadding(SliverList(模型))` 一组一组。数据源是 `AiWorkspaceStore.catalogByProvider`（打开选择器时才拉），**不是** `store.models`；换 Provider 走 `selectModelFrom(p, m)` —— 别拆成"先 `selectProvider` 再 `selectModel`"，那两步都是 `await`，中间那次选中会被 `_loadModels()` 收尾时的"取第一个启用的"覆盖。回归 `test\ai_model_picker_test.dart`。
 - **内置模型目录那张卡与它的 Dart 客户端已删**：能力预填改由 **models.dev** 在线目录负责（`capability_refresh.rs`）。后端 `server-rs\src\provider\builtin.rs` 与 `/api/ai/builtin/{status,sync}` 还在（Rust 用例盯着），但界面上**没有任何入口** —— 别再把 `AiBuiltinCatalogStatus` / `builtinStatus()` 加回来。
@@ -164,13 +164,14 @@ App 文案本来就是中文，但文本框选择菜单、返回按钮 tooltip �
 
 - 唯一入口是 `lib/pages/detail_window_manager.dart` 的 `DetailWindowManager`，页面里**不要**自己 `WindowController(...)`：
   - `openMediaDetail` / `openPromptDetail` / `openPromptEdit` / `openWorkflowBlueprint` 四个口子；
-  - 同一个 key（如 `media:2074`）只开一个窗口，重复点不会叠窗口；
+  - 同一个 key（如 `media:2074`）只开一个窗口，重复点不会叠窗口；窗口只是**最小化**时，再次点同一入口会把它还原并叫回前台，不是新开一扇、也不是没反应；
   - 调用方一律写成"支持就开窗、否则退回 `Navigator.push`"（模板见 `gallery_page.dart` 的 `_openDetail`）。**手机端永远走 `Navigator`**：`supported` 判据只在 Windows 为真。
 - 窗口里的页面是**全新 widget 子树**（自带 `MaterialApp`），主题由 `AppTheme.build` 按当前偏好现算，所以外观与主窗口一致；共享状态（`LibraryStore` / `NsfwStore` / `SettingsStore`）通过 `MultiProvider.value` 传进去，两个窗口看到的是同一份数据。
 - `DetailWindowHost` 必须挂在 `MaterialApp.builder` 里（见 `app.dart`）：它把每个 `Window` widget 渲染到各自的原生窗口，在**主窗口里不可见**。删掉它，窗口会建出来但永远空白。
 - **建窗失败必须说出来，并退回应用内打开**：`WindowController` 在 Windowing 未启用时抛 `UnsupportedError`，异常没人接的表现就是"点了没反应"。`_openWindow` 已经接住它，弹 `SnackBar` 并把原因追加到 `<根>\.run\dart.log`（Release 下 `debugPrint` 是空的，只能靠这个文件查）。
+- **窗口位置默认按窗口类型记住**（不需要也不能在设置里开关）：主窗口和每类详情窗口都记普通状态下的位置与大小，落在 `<工作区根>\app-support\window-geometry.txt`，不占 `SettingsStore`。主窗口启动时在建窗后、`Show` 前还原；详情窗口由 `DetailWindowManager` 在创建后通知原生侧，有记录就还原、没有记录就居中到主窗口所在显示器；同类型同时开多扇按 40 逻辑像素依次错开。还原时夹到当前显示器工作区（防换屏 / 改分辨率后窗口跑到屏幕外），最小 360 逻辑像素。保存的是 `GetWindowPlacement` 的还原外框，不会把最大化 / 最小化时的矩形记下来。原生实现：`windows/runner/window_geometry.cpp`、`window_channel.cpp`；Dart 入口：`lib/core/window_geometry.dart`。
 - ⚠ **这个功能要求 Flutter `master` 分支**：stable 上 `windowingFeature` 的 `available` 为假，`flutter config --enable-windowing` 会被静默忽略。排查顺序写在 [`environment.md`](environment.md) §1 的"Flutter 必须用 master"一行。
-- 回归：`test/detail_window_manager_test.dart`（平台判据、`closeAll` 幂等）。**真正的建窗只能在 `flutter run -d windows` 上手验**：用例跑在 VM 里没有 `WindowOwner`，测试全绿不代表窗口弹得出来 —— 2026-11-29 就是这么在 stable 上"测过了、其实开不出窗口"。
+- 回归：`test/detail_window_manager_test.dart`（平台判据、`closeAll` 幂等、最小化 / 普通 / 最大化 / 已在前台四种状态下再次打开的聚焦行为）。**真正的建窗只能在 `flutter run -d windows` 上手验**：用例跑在 VM 里没有 `WindowOwner`，测试全绿不代表窗口弹得出来 —— 2026-11-29 就是这么在 stable 上"测过了、其实开不出窗口"。
 
 ## 12. AI 工作台输入区
 
@@ -189,7 +190,7 @@ App 文案本来就是中文，但文本框选择菜单、返回按钮 tooltip �
 - 程序只会做两件事：贴底时跟随新内容（帧后 `jumpTo`，见下一条）、换会话时落到底（`_settleToEnd`）。
 - **贴底跟随用帧后 `jumpTo`，不用动画**（2026-12-14 用户报"对话触底，内容刷新时没有自动保持触底"）：旧实现帧后 `animateTo(末尾附近)`，而 `_onScroll` 靠"偏移往哪边走"补方向 —— 跟随动画每走一帧 `pixels` 都在变大，被当成"用户往上拉"，**跟随在动画第一帧就把自己关掉**，之后每段增量都不再跟。现在与展开的思考详情（`_StreamingReasoningState._followIfAtBottom`）同一套：贴底只认 `max − pixels ≤ 1.5`，跟随是帧后 `jumpTo(maxScrollExtent)`，没有动画帧可以误判；懒构建的估算抖动靠"偏移没变就不算用户动作"挡掉。回归 `test\ai_chat_perf_test.dart` 的「贴底时流式不断刷新」。
 - 例外只有两个，都是"去看新的"：**换了会话**（`_resetScrollForConversation` 直接落底）与**插进了新气泡**（用户刚发的那条 / 上一轮刚落库的回复，即使视口被翻上去过也回到底部）。
-- 代价：长会话里滚动条滑块会跟着估算跳。判据因此改成"**用户拖到哪儿就停在哪儿** + 贴底 / 换会话仍落在最后一条"（`test/ai_chat_perf_test.dart`），不再要求总长摆动收敛 —— 那条收敛判据只能靠补偿满足。
+- 高度缓存防跳（2026-12-15）：`ExtentCachedListView` 不再让总长随"当前已建子项平均高度"跳；缓存命中后长会话拖动总长不变。第一次进入新的宽度 / 字号 / 渲染版本时，未测消息仍按已知均值兜底，会在滚动中随实测收敛 —— 这是懒构建不能同时拿到"精确总长"的固有限制。高度缓存是每台设备本地的纯布局估算，落应用支持目录的可丢弃文件，不进会话库、不进跨设备同步；阅读锚点补偿只在静止时、针对完全位于视口上方的已建子项做。
 
 ## 13. AI 工作台右侧栏（2026-12-08 建立）
 

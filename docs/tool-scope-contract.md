@@ -70,7 +70,7 @@
 | ComfyUI | `comfy_get_status` `comfy_get_run` `comfy_sync_history` `comfy_find_workflow` `comfy_list_workflows` `comfy_load_workflow` **`comfy_submit`** `comfy_use_attachment` `comfy_check_inputs` `comfy_fit_workflow` `comfy_env_report` `comfy_audit_workflow` `comfy_prune_workflow` | 手机**不直连 ComfyUI**、不自起服务端（架构纪律 1）；提交永远由桌面执行（纪律 2） |
 | MCP | comfy-mcp 的 39 个（`extraTools` 运行时注入） | 手机不装 Python/MCP |
 | 文件 | `read_file` `write_file` `list_dir` | 写白名单只认**桌面**的 `<项目根>\comfyui`；手机有自己的沙箱 |
-| Skills 写 | `register_skill` `delete_skill` | 投放口在桌面的 `<storage>\ai\skills` |
+| Skills 写 | `register_skill` `register_skill_from_url` `delete_skill` | 投放口在桌面的 `<storage>\ai\skills`；后一件还要出网取网页 |
 | 找模型 | `find_model` | 要读本机模型目录 + 三站定向查，属于桌面能力 |
 
 > ⚠ **手机发起的 Run 若被路由到桌面执行**（桌面在线时），工具全都可达 ——
