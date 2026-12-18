@@ -84,9 +84,9 @@ class AiProviderListPanel extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
             child: AiNote(
               text:
-                  '这些 Provider 只在这台手机上，存在本机库里，桌面看不到它们。'
+                  '这些 Provider 只在这台设备上，存在本机库里，桌面看不到它们。'
                   '两端的清单各归各，不会自动合并。桌面那份要手动点「从电脑同步 Provider」搬过来，'
-                  '同 id 会被覆盖，只在手机上有的保留不动，API Key 不在其中。'
+                  '同 id 会被覆盖，只在本机有的保留不动，API Key 不在其中。'
                   '桌面不在线时也能在这里新建、编辑、删除和改模型目录。',
               error: false,
             ),

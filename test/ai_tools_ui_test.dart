@@ -2355,7 +2355,7 @@ void main() {
     await tester.tap(find.text('立即推送'));
     await tester.pump();
     expect(
-      find.textContaining('当前这一轮结束就回答'),
+      find.textContaining('当前这一步结束就回答'),
       findsOneWidget,
       reason: '要说清楚"什么时候开始回答这条"',
     );

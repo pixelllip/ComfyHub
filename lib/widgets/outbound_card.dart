@@ -98,7 +98,7 @@ class OutboundCard extends StatelessWidget {
               Text(
                 info!.viaProxy
                     ? '这个地址来自${info!.sourceLabel}。本机与局域网地址永远直连，'
-                          'ComfyUI 和手机连过来都不受影响。'
+                          'ComfyUI 和设备连过来都不受影响。'
                     : '本机与局域网地址永远直连；公网没设代理时也是直连。'
                           '如果 Civitai、Danbooru 或模型服务连不上，'
                           '请打开系统代理，或设环境变量 COMFYHUB_HTTPS_PROXY。',

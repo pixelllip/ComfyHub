@@ -99,7 +99,7 @@ class _AiProviderCredentialsSectionState
         if (!widget.providers.supportsProbe)
           Text(
             '连接测试与「获取模型」目前只在桌面可用，因为要由那一端自己向上游发请求。'
-            '这台手机上还做不到，所以这两个按钮先禁用着。',
+            '这台设备上还做不到，所以这两个按钮先禁用着。',
             style: theme.textTheme.labelSmall?.copyWith(
               color: theme.colorScheme.outline,
             ),
@@ -140,7 +140,7 @@ class _AiProviderCredentialsSectionState
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
               child: Text(
-                '这一条保存在本机密钥库，只在这台手机上生效。想让桌面也用这一把，点下面的「推给桌面」（值会离开本机，桌面必须已允许这台设备改密钥）。反过来「从桌面同步密钥」在「远程访问与配对」那张卡里。',
+                '这一条保存在本机密钥库，只在这台设备上生效。想让桌面也用这一把，点下面的「推给桌面」（值会离开本机，桌面必须已允许这台设备改密钥）。反过来「从桌面同步密钥」在「远程访问与配对」那张卡里。',
                 style: theme.textTheme.labelSmall?.copyWith(
                   color: theme.colorScheme.outline,
                 ),
@@ -198,7 +198,7 @@ class _AiProviderCredentialsSectionState
   Future<void> _test() async {
     if (!widget.providers.supportsProbe) {
       // 兜底（按钮已经禁用了）：真被调到也要说人话，别去撞桌面那条不存在的 id
-      _toast('手机上还没有"连接测试"，这一步要由本机自己向上游发请求，本批未实现。', error: true);
+      _toast('这台设备上还没有"连接测试"，这一步要由本机自己向上游发请求，本批未实现。', error: true);
       return;
     }
     setState(() {

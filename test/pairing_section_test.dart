@@ -185,7 +185,7 @@ void main() {
       isFalse,
       reason: '默认不允许下行密钥',
     );
-    expect(find.textContaining('手机拿不到桌面上的 API Key'), findsOneWidget);
+    expect(find.textContaining('设备拿不到桌面上的 API Key'), findsOneWidget);
     expect(find.text('吊销'), findsOneWidget);
 
     // 收尾：销毁 State（连同 2 秒轮询的定时器）
@@ -362,7 +362,7 @@ void main() {
 
     // 二维码在「配对新手机」那张展开区里（收起时不该占位）
     expect(find.byType(PairingQrImage), findsNothing);
-    await tester.tap(find.text('配对新手机'));
+    await tester.tap(find.text('配对新设备'));
     await tester.pump();
 
     await tester.tap(find.text('生成二维码'));
@@ -418,7 +418,7 @@ void main() {
 
     await tester.pumpWidget(_host(client: client));
     await tester.pump();
-    await tester.tap(find.text('配对新手机'));
+    await tester.tap(find.text('配对新设备'));
     await tester.pump();
     await tester.tap(find.text('生成二维码'));
     await tester.pump();
@@ -483,7 +483,7 @@ void main() {
       matching: find.byType(SwitchListTile),
     );
 
-    final autoSwitch = switchOf('允许这台手机自动提交（免桌面批准）');
+    final autoSwitch = switchOf('允许这台设备自动提交（免桌面批准）');
     expect(tester.widget<SwitchListTile>(autoSwitch).value, isFalse);
     expect(find.textContaining('都要在桌面点一次批准'), findsOneWidget);
 
@@ -544,7 +544,7 @@ void main() {
       matching: find.byType(SwitchListTile),
     );
 
-    final autoSwitch = switchOf('允许这台手机自动提交（免桌面批准）');
+    final autoSwitch = switchOf('允许这台设备自动提交（免桌面批准）');
     await tester.tap(autoSwitch);
     await tester.pumpAndSettle();
 

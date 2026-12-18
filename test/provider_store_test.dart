@@ -490,7 +490,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // §14.4：两端各一份清单、不自动合并 —— 不说明时会被理解为桌面同样可用
-    expect(find.textContaining('只在这台手机上'), findsOneWidget);
+    expect(find.textContaining('只在这台设备上'), findsOneWidget);
     expect(find.textContaining('不会自动合并'), findsOneWidget);
 
     await tester.tap(find.text('手机网关'));
@@ -521,7 +521,7 @@ void main() {
     await tester.pumpWidget(await page(store, _Backend()));
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('只在这台手机上'), findsNothing);
+    expect(find.textContaining('只在这台设备上'), findsNothing);
     await tester.tap(find.text('手机网关'));
     await tester.pumpAndSettle();
     final test = tester.widget<OutlinedButton>(

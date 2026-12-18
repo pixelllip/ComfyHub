@@ -115,7 +115,7 @@ class PairingPayload {
     if (v != '$version') {
       // 版本不认识不等于不是本应用的码：提示先更新 App。
       return PairingParse(
-        error: '这个配对码是 v$v 格式，比这台 App 认识的新（v$version）—— 请先更新手机上的 ComfyHub',
+        error: '这个配对码是 v$v 格式，比这台 App 认识的新（v$version）—— 请先更新这台设备上的 ComfyHub',
       );
     }
     final ticket = (q['t'] ?? '').trim();

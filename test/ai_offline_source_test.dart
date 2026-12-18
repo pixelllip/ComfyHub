@@ -621,7 +621,7 @@ void main() {
     // 清单获取失败需**如实说明**，但不能显示为"连接后端失败"（否则会被理解为整个 App 异常）。
     // 手机侧清单来自本机库，所以这里的"拿不到"= 本机库还没配过（默认空）——
     // 说的必须是**本机**这件事，而不是"桌面不在线"（桌面在不在都与它无关了）。
-    expect(store.error, contains('这台手机上还没有配置任何 Provider'));
+    expect(store.error, contains('这台设备上还没有配置任何 Provider'));
     expect(store.error, isNot(contains('连接后端失败')));
   });
 
@@ -1652,7 +1652,7 @@ void main() {
         seq: 1,
         role: 'assistant',
         status: 'complete',
-        text: '手机上排队的那次提交已经跑完了，产物已入库（1 个）',
+        text: '设备上排队的那次提交已经跑完了，产物已入库（1 个）',
       ),
     );
     source.pullMode = 'changes';

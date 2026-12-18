@@ -579,7 +579,7 @@ class HarnessRunner(
                 SecretLookup.Missing -> null
                 SecretLookup.Unreadable -> throw UpstreamFailure(
                     UpstreamErrorCode.CONFIG_ERROR,
-                    "本机这把密钥解不开（换过系统用户 / 密钥库里的钥匙丢了）：请在手机上重新填一次",
+                    "本机这把密钥解不开（换过系统用户 / 密钥库里的钥匙丢了）：请在这台设备上重新填一次",
                 )
             }
             val reasoningRequest = buildReasoningRequest(request, model)

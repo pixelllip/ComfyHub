@@ -328,7 +328,7 @@ class MobileToolRegistry(val tools: List<MobileTool>) {
 
     suspend fun invoke(request: ToolCallRequest, ctx: ToolContext): ToolOutcome {
         val tool = byName[request.name]
-            ?: return ToolOutcome.failure("UNKNOWN_TOOL", "手机端没有名为 ${request.name} 的工具")
+            ?: return ToolOutcome.failure("UNKNOWN_TOOL", "设备端没有名为 ${request.name} 的工具")
         val args = runCatching {
             com.comfyhub.harness.protocol.ProtocolJson.parseToJsonElement(request.argumentsJson) as? JsonObject
         }.getOrNull() ?: JsonObject(emptyMap())

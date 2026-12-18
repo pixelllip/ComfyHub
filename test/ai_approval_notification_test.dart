@@ -120,7 +120,7 @@ void main() {
     await store.refreshPending();
 
     expect(notices, hasLength(1));
-    expect(notices.single.body, contains('手机排队的提交'));
+    expect(notices.single.body, contains('设备排队的提交'));
     expect(
       notices.single.body,
       contains('批准后才会开始生成'),
@@ -137,7 +137,7 @@ void main() {
 
     expect(notices, hasLength(1), reason: '同一批只发一条，不按条数连弹');
     expect(notices.single.body, contains('有 2 项操作等你确认'));
-    expect(notices.single.body, contains('其中 1 项是手机排队的提交'));
+    expect(notices.single.body, contains('其中 1 项是设备排队的提交'));
   });
 
   test('拉取失败不提醒（拉不到 ≠ 拿到新的待办）', () async {

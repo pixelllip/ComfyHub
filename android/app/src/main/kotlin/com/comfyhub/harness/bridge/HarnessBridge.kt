@@ -602,7 +602,7 @@ class HarnessBridge(
             SecretLookup.Missing -> null
             SecretLookup.Unreadable -> return errorEnvelope(
                 "CREDENTIAL_UNREADABLE",
-                "这台手机上的密钥解不开（换过系统用户 / 密钥库里的钥匙丢了），请重新填一次再测。",
+                "这台设备上的密钥解不开（换过系统用户 / 密钥库里的钥匙丢了），请重新填一次再测。",
             )
         }
         val spec = ProviderSpec(
@@ -1103,4 +1103,3 @@ class HarnessBridge(
         const val MAX_ATTACHMENTS = 20
     }
 }
-

@@ -252,7 +252,7 @@ class _MobileLocalSettingsPageState extends State<MobileLocalSettingsPage> {
                   _row(theme, '待上行', pending == null ? '正在读…' : '$pending 条'),
                   const SizedBox(height: 6),
                   Text(
-                    '手机上的聊天先落在本机库，桌面离线也能翻看。桌面在线时它会自己推上去，'
+                    '这台设备上的聊天先落在本机库，桌面离线也能翻看。桌面在线时它会自己推上去，'
                     '桌面上改过的东西在回到前台时也会拉下来。',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,

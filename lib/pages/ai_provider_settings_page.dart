@@ -767,9 +767,9 @@ class _AiProviderSettingsPageState extends State<AiProviderSettingsPage> {
         title: const Text('从电脑同步 Provider？'),
         content: const SingleChildScrollView(
           child: Text(
-            '把桌面上的 Provider 清单与模型目录搬到这台手机。\n\n'
-            '桌面有、手机没有的会新建。同 id 的用桌面那份覆盖，包括显示名、协议、Base URL、'
-            '额外请求参数和模型能力。只在手机上有的保留不删。\n\n'
+            '把桌面上的 Provider 清单与模型目录搬到这台设备。\n\n'
+            '桌面有、本机没有的会新建。同 id 的用桌面那份覆盖，包括显示名、协议、Base URL、'
+            '额外请求参数和模型能力。只在本机有的保留不删。\n\n'
             'API Key 不在其中，它要单独在「远程访问与配对」里取回，而且桌面要允许这台设备读密钥。',
           ),
         ),
@@ -835,7 +835,7 @@ class _AiProviderSettingsPageState extends State<AiProviderSettingsPage> {
       if (report.unchanged.isNotEmpty) '${report.unchanged.length} 个与桌面一致，没有改动',
       '模型目录写入 ${report.modelsWritten} 条',
       if (report.localOnly.isNotEmpty)
-        '只在手机上有的 ${report.localOnly.length} 个保留不动（${report.localOnly.join('、')}）',
+        '只在本机有的 ${report.localOnly.length} 个保留不动（${report.localOnly.join('、')}）',
     ];
     if (report.problems.isNotEmpty) {
       lines.add('还有 ${report.problems.length} 条没同步成。');

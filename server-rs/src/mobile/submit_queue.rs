@@ -811,7 +811,7 @@ async fn execute(state: &AppState, job: &Job) -> Terminal {
                     "NO_WORKFLOW_MATCH",
                     &format!(
                         "没找到能直接开跑的工作流（这次没有提交任何东西）。\n{tried}\n\
-                         要么在手机上指定一份工作流，要么先在电脑上把它跑通一次 / 学成配方并跑通一次。"
+                         要么在设备上指定一份工作流，要么先在电脑上把它跑通一次 / 学成配方并跑通一次。"
                     ),
                     0,
                 );
@@ -1052,7 +1052,7 @@ fn classify(payload: &Value, elapsed_ms: i64) -> Terminal {
             ok: true,
             code: None,
             message: format!(
-                "手机上排队的那次提交已经跑完了，产物已入库（{} 个），下面这张卡可以直接点开看。",
+                "设备上排队的那次提交已经跑完了，产物已入库（{} 个），下面这张卡可以直接点开看。",
                 media_ids.len()
             ),
             media_ids,
@@ -1245,7 +1245,7 @@ fn compose_reply(
         .outcome_message
         .clone()
         .filter(|m| !m.trim().is_empty())
-        .unwrap_or_else(|| "手机排队的那次提交已经收尾了。".to_string());
+        .unwrap_or_else(|| "设备排队的那次提交已经收尾了。".to_string());
     let mut payload = Map::new();
     payload.insert("name".into(), json!("comfy_submit"));
     payload.insert("ok".into(), json!(job.ok.unwrap_or(false)));

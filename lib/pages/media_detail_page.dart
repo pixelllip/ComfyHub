@@ -495,7 +495,7 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
         );
     if (file == null) {
       messenger.showSnackBar(
-        const SnackBar(content: Text('这条产物还没缓存到手机，先连上桌面再试一次')),
+        const SnackBar(content: Text('这条产物还没缓存到本机，先连上桌面再试一次')),
       );
       return;
     }
@@ -542,7 +542,7 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
         );
     if (file == null) {
       messenger.showSnackBar(
-        const SnackBar(content: Text('这条产物还没缓存到手机，先连上桌面再试一次')),
+        const SnackBar(content: Text('这条产物还没缓存到本机，先连上桌面再试一次')),
       );
       return;
     }

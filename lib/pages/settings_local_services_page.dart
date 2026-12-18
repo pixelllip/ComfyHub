@@ -292,13 +292,13 @@ class _LocalServicesSettingsPageState extends State<LocalServicesSettingsPage> {
                         ),
                       );
                     },
-                    title: '允许手机 / 局域网设备连接',
+                    title: '允许移动设备连接',
                     // ⚠ 这一项**不是**「远程访问与配对」里的配对闸门：
                     //   · 这里 = 要不要让后端监听局域网（起进程时定 → 必须重启后端）；
                     //   · 那里 = 局域网请求要不要带令牌（API 即刻生效）。
                     subtitle:
                         '① 让后端监听局域网（改完要点下面的「重启」才生效）。\n'
-                        '手机最终能不能连，还要看「远程访问与配对」里的 ② 配对闸门。',
+                        '设备最终能不能连，还要看「远程访问与配对」里的 ② 配对闸门。',
                   ),
                 ],
               ),
@@ -350,8 +350,8 @@ class _LocalServicesSettingsPageState extends State<LocalServicesSettingsPage> {
                         Expanded(
                           child: Text(
                             '端口 ${launcher.portFallbackFrom} 这次没能用上（被别的程序占了），'
-                            '后端改听了另一个端口，手机上保存的地址已经失效。'
-                            '请让手机重新扫一次「远程访问与配对」里的二维码。',
+                            '后端改听了另一个端口，设备上保存的地址已经失效。'
+                            '请让设备重新扫一次「远程访问与配对」里的二维码。',
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: theme.colorScheme.error,
                             ),

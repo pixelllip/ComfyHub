@@ -119,7 +119,7 @@ class _ScanPairingPageState extends State<ScanPairingPage> {
           Padding(
             padding: const EdgeInsets.all(12),
             child: Text(
-              _problem ?? '把桌面上的二维码放进框里。扫到之后，还要把桌面上显示的那 6 位码敲进手机。',
+              _problem ?? '把桌面上的二维码放进框里。扫到之后，还要把桌面上显示的那 6 位码敲进设备。',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: _problem == null
                     ? theme.colorScheme.outline

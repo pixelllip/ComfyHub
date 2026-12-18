@@ -195,7 +195,7 @@ class ProviderSync {
     if (p.baseURL.trim().isEmpty) return '桌面那条没有 Base URL';
     // 手机 harness 只实现这三种协议（`AiApi` / Kotlin `AiApiRef`）。不认识的**跳过**：
     // 建一条本机无法使用的 Provider，只会在发送时变成难以理解的上游错误。
-    if (AiApi.parse(p.api) == null) return '手机不支持这个协议 ${p.api}';
+    if (AiApi.parse(p.api) == null) return '本机不支持这个协议 ${p.api}';
     return null;
   }
 

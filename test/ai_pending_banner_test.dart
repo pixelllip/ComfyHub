@@ -36,7 +36,7 @@ void main() {
 
     expect(find.byKey(const Key('ai-pending-banner')), findsOneWidget);
     expect(find.textContaining('2 项待审批'), findsOneWidget);
-    expect(find.textContaining('1 项是手机排队的提交'), findsOneWidget);
+    expect(find.textContaining('1 项是设备排队的提交'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('ai-pending-banner-open')));
     expect(opened?.callId, 'submit:q1');

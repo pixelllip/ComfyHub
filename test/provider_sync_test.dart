@@ -587,7 +587,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('从电脑同步 Provider'), findsOneWidget);
-    expect(find.textContaining('只在这台手机上'), findsOneWidget);
+    expect(find.textContaining('只在这台设备上'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

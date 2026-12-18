@@ -81,7 +81,7 @@ class RemoteCredentialStore implements CredentialStore {
   /// 于是静默漏推一条 key（与"全推上去"的预期不符）。
   @override
   Future<String?> reveal(AiProvider provider) =>
-      throw StateError('桌面自己就是密钥的真源（reveal 只在手机上、且只在"推给桌面"那一个动作里用）');
+      throw StateError('桌面自己就是密钥的真源（reveal 只在设备端、且只在"推给桌面"那一个动作里用）');
 }
 
 /// 手机实现：`MethodChannel` → 本地 Kotlin harness → Android Keystore。

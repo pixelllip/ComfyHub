@@ -36,7 +36,7 @@ class AiPendingBanner extends StatelessWidget {
     final theme = Theme.of(context);
     final queued = approvals.where((a) => a.isQueuedSubmit).length;
     final label = queued > 0
-        ? '${approvals.length} 项待审批，其中 $queued 项是手机排队的提交'
+        ? '${approvals.length} 项待审批，其中 $queued 项是设备排队的提交'
         : '${approvals.length} 项待审批';
 
     return Material(

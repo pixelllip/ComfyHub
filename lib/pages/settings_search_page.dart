@@ -97,7 +97,7 @@ List<SettingsSearchEntry> buildSettingsSearchIndex({
   add(
     title: '远程访问与配对',
     location: _where(['设置']),
-    keywords: const ['二维码', '设备', '同步密钥', '配对闸门', '手机连接'],
+      keywords: const ['二维码', '设备', '同步密钥', '配对闸门', '设备连接', '手机'],
     icon: Icons.qr_code_2,
     destination: (_) => const PairingSettingsPage(),
   );
@@ -319,7 +319,7 @@ List<SettingsSearchEntry> buildSettingsSearchIndex({
           const LocalServicesSettingsPage(initialSectionId: 'switches'),
     );
     add(
-      title: '允许手机 / 局域网设备连接',
+      title: '允许移动设备连接',
       location: _where(['设置', '本地服务', '开关']),
       keywords: const ['局域网', '手机', '远程', '监听'],
       icon: Icons.lan_outlined,

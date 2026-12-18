@@ -351,7 +351,7 @@ class _PairingSectionState extends State<PairingSection> {
         _pending = next.pending;
         if (next.enabled == value) {
           _message = value
-              ? '已开启「允许移动端连接」，手机要带配对令牌才能连这台电脑。'
+              ? '已开启「允许移动端连接」，设备要带配对令牌才能连这台电脑。'
               : '已关闭，局域网内任何设备都能连。';
         } else {
           _error = '后端没有接受这个开关（响应里 enabled=${next.enabled}），设置没有被改。';
@@ -370,7 +370,7 @@ class _PairingSectionState extends State<PairingSection> {
     final ok = await _confirm(
       '吊销「${d.name.isEmpty ? d.id : d.name}」？',
       '这台设备手上的令牌会立刻失效，'
-          '要重新连上就得在手机上重新配对一次。',
+          '要重新连上就得在这台设备上重新配对一次。',
     );
     if (ok != true || !mounted) return;
     setState(() {
@@ -446,7 +446,7 @@ class _PairingSectionState extends State<PairingSection> {
                 '升级桌面后端之后再来勾这一项。';
           } else {
             _message = updated.allowCredentialsUpload
-                ? '已允许「$name」改桌面上的密钥，当桌面联网且客户端在线时，手机端改的密钥会推送到桌面端。'
+                ? '已允许「$name」改桌面上的密钥，当桌面联网且客户端在线时，设备端改的密钥会推送到桌面端。'
                 : '已禁止「$name」改桌面上的密钥。';
           }
         } else {
@@ -503,7 +503,7 @@ class _PairingSectionState extends State<PairingSection> {
               '升级桌面后端之后再来勾这一项。';
         } else {
           _message = updated.autoApproveSubmits
-              ? '已允许「$name」免桌面批准自动提交。这台手机之后排队的图会直接跑，'
+              ? '已允许「$name」免桌面批准自动提交。这台设备之后排队的图会直接跑，'
                     '不再等你点批准；随时可以在这里关掉。'
               : '已恢复「$name」的提交需要桌面批准。';
         }
@@ -618,7 +618,7 @@ class _PairingSectionState extends State<PairingSection> {
         setState(
           () => _error =
               '二维码里的地址都连不上（试了 ${candidates.length} 条，含 IPv6）。'
-              '确认手机和电脑在同一个 Wi-Fi，或电脑的 IPv6 可达；'
+              '确认设备和电脑在同一个 Wi-Fi，或电脑的 IPv6 可达；'
               '也可以先在上面的输入框手填桌面地址再扫。',
         );
         return;
@@ -716,7 +716,7 @@ class _PairingSectionState extends State<PairingSection> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('在电脑的「设置 → 远程访问与配对 → 配对新手机」里能看到这组码。'),
+            const Text('在电脑的「设置 → 远程访问与配对 → 配对新设备」里能看到这组码。'),
             const SizedBox(height: 12),
             TextField(
               controller: _codeController,
@@ -952,7 +952,7 @@ class _PairingSectionState extends State<PairingSection> {
             Padding(
               padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
               child: Text(
-                '打开后，手机要带上配对令牌才能连这台电脑的 AI。配对时码由这台电脑算，只显示在下面。',
+                '打开后，设备要带上配对令牌才能连这台电脑的 AI。配对时码由这台电脑算，只显示在下面。',
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: theme.colorScheme.outline,
                 ),
@@ -971,23 +971,23 @@ class _PairingSectionState extends State<PairingSection> {
               // 顺序写出来 —— 关掉它不是"不允许连接"，而是"局域网内任何设备
               // 都能连、不用令牌"，那反而更松。
               subtitle: _enabled
-                  ? '② 已开启，手机要带配对令牌才能连，没带会被 403 挡下。'
+                  ? '② 已开启，设备要带配对令牌才能连，没带会被 403 挡下。'
                         '前提是「本地服务」里的 ① 已开且重启过后端。'
                   : '② 未开启，局域网内任何设备都能连，不需要令牌。'
-                        '要连手机的话建议开启，前提是「本地服务」里的 ① 已开。',
+                        '要连设备的话建议开启，前提是「本地服务」里的 ① 已开。',
               value: _enabled,
               onChanged: (_busy || _loading) ? null : _setEnabled,
             ),
             const Divider(height: 1),
-            // ① 配对新手机（展开时才轮询）
+            // ① 配对新设备（展开时才轮询）
             ListTile(
               contentPadding: const EdgeInsets.symmetric(horizontal: 8),
               leading: const Icon(Icons.qr_code_2_outlined),
-              title: const Text('配对新手机'),
+              title: const Text('配对新设备'),
               subtitle: Text(
                 _pending.isEmpty
                     ? '还没有待配对的请求'
-                    : '有 ${_pending.length} 个待配对请求，下面这组码念给手机',
+                    : '有 ${_pending.length} 个待配对请求，下面这组码念给设备',
               ),
               trailing: Icon(
                 _pendingExpanded ? Icons.expand_less : Icons.expand_more,
@@ -996,17 +996,17 @@ class _PairingSectionState extends State<PairingSection> {
             ),
             if (_pendingExpanded) _sessionsArea(theme),
             const Divider(height: 1),
-            // ② 手机上填哪个地址
+            // ② 设备上填哪个地址
             Padding(
               padding: const EdgeInsets.fromLTRB(8, 10, 8, 0),
-              child: Text('手机上填这个地址', style: theme.textTheme.titleSmall),
+              child: Text('设备上填这个地址', style: theme.textTheme.titleSmall),
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(8, 4, 8, 0),
               child: _reachableUrls.isEmpty
                   ? Text(
                       '没找到局域网地址（这台电脑可能没连 Wi-Fi / 网线，或者后端不在本机）。'
-                      '也可以自己在手机上看「设置 → 后端服务」里填地址。',
+                      '也可以自己在设备上看「设置 → 后端服务」里填地址。',
                       style: theme.textTheme.bodySmall,
                     )
                   : Column(
@@ -1021,7 +1021,7 @@ class _PairingSectionState extends State<PairingSection> {
                           ),
                         const SizedBox(height: 2),
                         Text(
-                          '手机与这台电脑要在同一个局域网里，地址里的端口要与桌面后端一致。',
+                          '设备与这台电脑要在同一个局域网里，地址里的端口要与桌面后端一致。',
                           style: theme.textTheme.labelSmall?.copyWith(
                             color: theme.colorScheme.outline,
                           ),
@@ -1052,7 +1052,7 @@ class _PairingSectionState extends State<PairingSection> {
             if (_devices.isEmpty)
               Padding(
                 padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
-                child: Text('还没有配对的手机。', style: theme.textTheme.bodySmall),
+                child: Text('还没有配对的设备。', style: theme.textTheme.bodySmall),
               )
             else
               for (final d in _devices) _deviceTile(theme, d),
@@ -1104,7 +1104,7 @@ class _PairingSectionState extends State<PairingSection> {
                   ),
                   const SizedBox(width: 6),
                   Text(
-                    qr != null ? '扫码配对' : '手机举手',
+                    qr != null ? '扫码配对' : '设备发起',
                     style: theme.textTheme.labelMedium,
                   ),
                   const Spacer(),
@@ -1132,10 +1132,10 @@ class _PairingSectionState extends State<PairingSection> {
               const SizedBox(height: 2),
               Text(
                 qr != null
-                    ? '手机上敲这 6 位码（扫上面的二维码可省去手抄地址）'
+                    ? '设备上敲这 6 位码（扫上面的二维码可省去手抄地址）'
                     : (expired
-                          ? '这组码已过期，让手机重新点一次「配对新电脑」'
-                          : '$name${ip.isEmpty ? '' : ' · 来自 $ip'} —— 在手机上敲这 6 位码'),
+                          ? '这组码已过期，让设备重新点一次「配对新电脑」'
+                          : '$name${ip.isEmpty ? '' : ' · 来自 $ip'} —— 在设备上敲这 6 位码'),
                 style: theme.textTheme.labelSmall?.copyWith(
                   color: expired
                       ? theme.colorScheme.error
@@ -1155,7 +1155,7 @@ class _PairingSectionState extends State<PairingSection> {
                 const SizedBox(height: 6),
                 if (qr.urls.isEmpty)
                   Text(
-                    '桌面没枚举出可达地址 —— 手机上请手填地址。',
+                    '桌面没枚举出可达地址 —— 设备上请手填地址。',
                     style: theme.textTheme.labelSmall?.copyWith(
                       color: theme.colorScheme.error,
                     ),
@@ -1171,7 +1171,7 @@ class _PairingSectionState extends State<PairingSection> {
     );
   }
 
-  /// 「配对新手机」那一区：说明 + 所有等待中的会话（两种来路混在一条列表里）。
+  /// 「配对新设备」那一区：说明 + 所有等待中的会话（两种来路混在一条列表里）。
   Widget _sessionsArea(ThemeData theme) {
     final qr = _qr;
     return Padding(
@@ -1180,8 +1180,8 @@ class _PairingSectionState extends State<PairingSection> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            '两条路都行。手机上点「配对新电脑」（这里会出现一组 6 位码），'
-            '或者桌面出二维码（手机扫码，地址不用手抄）。两条都还要在手机上敲那 6 位码。',
+            '两条路都行。设备上点「配对新电脑」（这里会出现一组 6 位码），'
+            '或者桌面出二维码（设备扫码，地址不用手抄）。两条都还要在设备上敲那 6 位码。',
             style: theme.textTheme.bodySmall?.copyWith(
               color: theme.colorScheme.outline,
             ),
@@ -1285,8 +1285,8 @@ class _PairingSectionState extends State<PairingSection> {
             child: _switchRow(
               title: '允许把密钥发给这台设备',
               subtitle: d.allowCredentials
-                  ? '已允许，这台手机可以「从桌面同步密钥」把 API Key 取到本机密钥库。'
-                  : '未允许，手机拿不到桌面上的 API Key（配对成功不等于能取密钥）。',
+                  ? '已允许，这台设备可以「从桌面同步密钥」把 API Key 取到本机密钥库。'
+                  : '未允许，设备拿不到桌面上的 API Key（配对成功不等于能取密钥）。',
               value: d.allowCredentials,
               onChanged: _busy
                   ? null
@@ -1302,8 +1302,8 @@ class _PairingSectionState extends State<PairingSection> {
             child: _switchRow(
               title: '允许这台设备改桌面上的密钥',
               subtitle: d.allowCredentialsUpload
-                  ? '已允许，手机上可以「推给桌面」，把它本机密钥库里的那一把写到桌面上。'
-                  : '未允许（默认），此时手机推上来的密钥会被桌面拒绝（403）。',
+                  ? '已允许，设备上可以「推给桌面」，把它本机密钥库里的那一把写到桌面上。'
+                  : '未允许（默认），此时设备推上来的密钥会被桌面拒绝（403）。',
               value: d.allowCredentialsUpload,
               onChanged: _busy
                   ? null
@@ -1317,10 +1317,10 @@ class _PairingSectionState extends State<PairingSection> {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 8),
             child: _switchRow(
-              title: '允许这台手机自动提交（免桌面批准）',
+              title: '允许这台设备自动提交（免桌面批准）',
               subtitle: d.autoApproveSubmits
-                  ? '已开启：这台手机排队的图会直接跑，不再等你点批准。'
-                        '拿到这台手机的人因此可以不经过桌面确认就消耗 GPU。'
+                  ? '已开启：这台设备排队的图会直接跑，不再等你点批准。'
+                        '拿到这台设备的人因此可以不经过桌面确认就消耗 GPU。'
                   : '未开启（默认）：每次排队提交都要在桌面点一次批准。',
               value: d.autoApproveSubmits,
               onChanged: _busy ? null : (v) => _setDeviceAutoApprove(d, v),
@@ -1343,8 +1343,8 @@ class _PairingSectionState extends State<PairingSection> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              '配对之后，这台手机会把配对令牌存进本机密钥库，用它连桌面取规则工件与密钥。'
-              '配对码由桌面算出并显示在桌面屏幕上，手机这边只负责把它敲进来。',
+              '配对之后，这台设备会把配对令牌存进本机密钥库，用它连桌面取规则工件与密钥。'
+              '配对码由桌面算出并显示在桌面屏幕上，设备这边只负责把它敲进来。',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.outline,
               ),
@@ -1355,7 +1355,7 @@ class _PairingSectionState extends State<PairingSection> {
               decoration: const InputDecoration(
                 labelText: '桌面地址',
                 hintText: '例如 http://192.168.1.20:8081',
-                helperText: '电脑上「远程访问与配对 → 手机上填这个地址」里显示的那个地址',
+                helperText: '电脑上「远程访问与配对 → 设备上填这个地址」里显示的那个地址',
               ),
             ),
             const SizedBox(height: 4),

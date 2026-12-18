@@ -77,7 +77,7 @@ object PhotoBridge {
             addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         if (intent.resolveActivity(activity.packageManager) == null) {
-            result.error("NO_CAMERA_APP", "这台手机没有可用的相机应用", null)
+            result.error("NO_CAMERA_APP", "这台设备没有可用的相机应用", null)
             return
         }
         pendingResult = result

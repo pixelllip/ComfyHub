@@ -211,7 +211,7 @@ class RememberTool : MobileTool {
         if (base.isEmpty() || ctx.authToken.isNullOrBlank()) {
             return ToolOutcome.failure(
                 "MEMORY_OFFLINE",
-                "长期记忆保存在电脑上；这台手机现在没连上电脑（没有配对地址或令牌），" +
+                "长期记忆保存在电脑上；这台设备现在没连上电脑（没有配对地址或令牌），" +
                     "这次没有记下。连上电脑后再记。",
             )
         }
@@ -271,7 +271,7 @@ class RecallMemoryTool : MobileTool {
         if (base.isEmpty() || ctx.authToken.isNullOrBlank()) {
             return ToolOutcome.failure(
                 "MEMORY_OFFLINE",
-                "长期记忆保存在电脑上；这台手机现在没连上电脑（没有配对地址或令牌），" +
+                "长期记忆保存在电脑上；这台设备现在没连上电脑（没有配对地址或令牌），" +
                     "这次查不了。连上电脑后再查。",
             )
         }
@@ -345,7 +345,7 @@ class SaveCharacterCardTool : MobileTool {
         if (base.isEmpty() || ctx.authToken.isNullOrBlank()) {
             return ToolOutcome.failure(
                 "CARD_OFFLINE",
-                "角色卡存在电脑上；这台手机现在没连上电脑（没有配对地址或令牌），这张卡没有保存。",
+                "角色卡存在电脑上；这台设备现在没连上电脑（没有配对地址或令牌），这张卡没有保存。",
             )
         }
         val payload = buildJsonObject {
@@ -1063,7 +1063,7 @@ private fun resolveAskAttachment(
     if (base.isEmpty() || token.isNullOrBlank()) {
         throw AskFailure(
             "DESKTOP_OFFLINE",
-            "$label 的配图要用电脑上的图片附件；这台手机现在没连上电脑（没有配对地址或令牌）。" +
+            "$label 的配图要用电脑上的图片附件；这台设备现在没连上电脑（没有配对地址或令牌）。" +
                 "先连上电脑，或者不要带这张配图再问。",
         )
     }
@@ -1376,7 +1376,7 @@ class ComfyQueueSubmitTool : MobileTool {
             buildString {
                 append("已排队（queueId=$queueId）。\n")
                 append("**排队 ≠ 已提交**：桌面不在线时这张图还没有开始生成。")
-                append("桌面在线后它**先弹一次审批**（手机上点的那一下不算批准），")
+                append("桌面在线后它**先弹一次审批**（设备上点的那一下不算批准），")
                 append("批准了才走它那边的完整提交流程（含审核与入库），")
                 append("结果会作为一条助手消息回到这个会话。")
                 append("现在**不要**告诉用户图已经在跑了，也不要说已经生成。")

@@ -232,7 +232,7 @@ void main() {
     await store.sendMessage(OutgoingMessage.plain(longPrompt));
 
     await store.pushQueuedNow(store.queuedMessages.single.id);
-    expect(store.notice, startsWith('当前这一轮结束就回答：'));
+    expect(store.notice, startsWith('当前这一步结束就回答：'));
     expect(
       store.notice!.runes.length,
       lessThan(80),
