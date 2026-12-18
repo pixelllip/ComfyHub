@@ -27,6 +27,8 @@ fn 类别与权限档的线上字与_kotlin_一致() {
     assert_eq!(category_of("find_model"), "web");
     assert_eq!(category_of("web_search"), "web");
     assert_eq!(category_of("web_fetch"), "web");
+    // 拉网页装 Skill 也要出网：归到 web 才会吃同一份联网额度，界面也归在联网组。
+    assert_eq!(category_of("register_skill_from_url"), "web");
     assert_eq!(category_of("search_prompts"), "library");
     assert_eq!(category_of("save_character_card"), "library");
     assert_eq!(category_of("search_style_cards"), "library");

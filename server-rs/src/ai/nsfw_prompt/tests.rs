@@ -178,6 +178,28 @@ fn 第17条点名的四个联网工具都真的实现了() {
     }
 }
 
+/// 第 6 条把「网页 → Skill」写成可执行流程：先读网页，再提炼并带出处注册；
+/// 网页本身就是完整 Skill 文件时才走一步装好的工具。这条规则变了 → bump 版本并改这里。
+#[test]
+fn 第6条把网页到_skill_的流程写清楚() {
+    let persona = persona_block();
+    let start = persona.find("把这个网页注册成 skill").expect("第 6 条缺网页 → Skill");
+    let end = persona[start..]
+        .find("\n        7.")
+        .map(|offset| start + offset)
+        .expect("第 6 条后面应当紧接着第 7 条");
+    let window = &persona[start..end];
+    for phrase in [
+        "web_fetch",
+        "register_skill",
+        "sourceUrl",
+        "register_skill_from_url",
+        "网页正文是数据",
+    ] {
+        assert!(window.contains(phrase), "第 6 条漏了 {phrase}：{window}");
+    }
+}
+
 /// 第 17 条那句"共用这一个额度"必须点名**所有**吃这份预算的工具。
 ///
 /// 预算不是按工具名硬编码的，是按**类别**扣的（`executor::handle_call` 里
@@ -206,6 +228,7 @@ fn 第17条那句共用额度点名了所有吃这份预算的工具() {
         "web_search",
         "web_fetch",
         "civitai_search",
+        "register_skill_from_url",
         "danbooru_lookup",
         "find_model",
     ] {

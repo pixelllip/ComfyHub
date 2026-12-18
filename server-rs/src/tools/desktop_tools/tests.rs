@@ -107,6 +107,8 @@ fn 只列真搬过来了的那些() {
             // 参考图搜索（2026-11-04）：按 Danbooru tag 找真实图片、下载成本机附件
             "reference_image_search",
             "register_skill",
+            // 网页 → Skill（2026-12-16）：完整 SKILL.md 一步装好，普通文章回正文由模型提炼
+            "register_skill_from_url",
             "save_character_card",
             "save_prompt",
             "save_style_card",

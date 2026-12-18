@@ -182,6 +182,31 @@ fn 取正文的目标不许是内网与本机() {
     assert!(guard_public_host("8.8.8.8").is_ok());
 }
 
+/// 只有带完整 frontmatter 的 Skill 文件才自动注册；普通文章只回正文。
+#[test]
+fn 网页本身是完整_skill_文件才认作可直接注册() {
+    let raw = "---\nname: web-demo\ndescription: |\n  从网页来的规则\nwhenToUse: 用户提到网页演示时\n---\n\n## 步骤\n1. 先查事实\n";
+    let draft = skill_draft_from_page(raw).expect("完整 Skill 文件");
+    assert_eq!(draft.name, "web-demo");
+    assert_eq!(draft.description, "从网页来的规则");
+    assert_eq!(draft.when_to_use.as_deref(), Some("用户提到网页演示时"));
+    assert_eq!(draft.body, "## 步骤\n1. 先查事实");
+
+    for (bad, expected) in [
+        ("# 普通文章\n正文", "缺少 YAML frontmatter"),
+        ("---\nname: web-demo\n---\n正文", "缺少 description"),
+        ("---\ndescription: 有描述没名字\n---\n正文", "缺少 name"),
+        ("---\nname: Web_Demo\ndescription: 名字不合法\n---\n正文", "不是合法的 kebab-case"),
+        ("---\nname: web-demo\ndescription: 没正文\n---\n\n", "正文为空"),
+    ] {
+        let err = skill_draft_from_page(bad).expect_err(bad);
+        assert!(
+            err.contains(expected),
+            "{bad} 应该报 {expected}，实际：{err}"
+        );
+    }
+}
+
 /// 搜索服务**自己**的地址按推断档判：回环放行（本机假服务 / 自建代理），
 /// 云元数据仍然拒（那条红线任何档位都不放）。
 #[test]

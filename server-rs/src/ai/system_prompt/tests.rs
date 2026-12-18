@@ -55,6 +55,7 @@ fn skill(name: &str, description: &str) -> SkillEntry {
         name: name.to_string(),
         description: description.to_string(),
         when_to_use: None,
+        source_url: None,
         version: None,
     }
 }

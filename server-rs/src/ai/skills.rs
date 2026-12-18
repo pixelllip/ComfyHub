@@ -37,6 +37,11 @@ pub struct SkillEntry {
     pub name: String,
     pub description: String,
     pub when_to_use: Option<String>,
+    /// frontmatter 里的 `sourceUrl`（可选）—— 这个 Skill 是从哪个网页整理来的。
+    ///
+    /// 只是**出处**，不参与路由；模型先读网页、再注册时由 `register_skill` 写入，
+    /// 让用户与模型以后都能回答"这份规则从哪来"。老文件没有就是 `None`。
+    pub source_url: Option<String>,
     /// frontmatter 里的 `version`（可选）—— `load_skill` 把它写进
     /// `<skill_content name="…" version="…">`，与 Kotlin 同形。
     pub version: Option<String>,
@@ -456,6 +461,10 @@ pub fn parse_one(file: &Path, fallback_name: &str, source: &'static str) -> Opti
                 .get("whentouse")
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
+            source_url: meta
+                .get("sourceurl")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
             version: meta
                 .get("version")
                 .map(|s| s.trim().to_string())
@@ -627,6 +636,9 @@ pub struct SkillDto {
     pub description: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub when_to_use: Option<String>,
+    /// 这个 Skill 的网页出处（可选）；没有或老文件就是整个键不出现。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     /// builtin / user
@@ -656,6 +668,7 @@ impl SkillDto {
             name: parsed.entry.name.clone(),
             description: parsed.entry.description.clone(),
             when_to_use: parsed.entry.when_to_use.clone(),
+            source_url: parsed.entry.source_url.clone(),
             version: parsed.entry.version.clone(),
             source: parsed.source.to_string(),
             // `enabled` 是界面上的"停用"开关，扫描这条路上恒为 true（Kotlin 同）
@@ -878,7 +891,13 @@ pub fn read_detail(
 }
 
 /// `SkillStore.render`：写盘的格式（**逐字**，包括 `version: 1` 那个固定值）。
-fn render(name: &str, description: &str, when_to_use: Option<&str>, body: &str) -> String {
+fn render(
+    name: &str,
+    description: &str,
+    when_to_use: Option<&str>,
+    source_url: Option<&str>,
+    body: &str,
+) -> String {
     let mut out = String::new();
     out.push_str("---\n");
     out.push_str(&format!("name: {name}\n"));
@@ -888,6 +907,9 @@ fn render(name: &str, description: &str, when_to_use: Option<&str>, body: &str) 
     ));
     if let Some(when) = when_to_use.map(str::trim).filter(|w| !w.is_empty()) {
         out.push_str(&format!("whenToUse: {}\n", when.replace('\n', " ")));
+    }
+    if let Some(url) = source_url.map(str::trim).filter(|u| !u.is_empty()) {
+        out.push_str(&format!("sourceUrl: {url}\n"));
     }
     out.push_str("version: 1\n");
     out.push_str("---\n\n");
@@ -902,6 +924,7 @@ pub fn save(
     name: &str,
     description: &str,
     when_to_use: Option<&str>,
+    source_url: Option<&str>,
     content: &str,
 ) -> Result<SkillDto, SkillFailure> {
     validate_name(name)?;
@@ -930,6 +953,20 @@ pub fn save(
             format!("skill 正文太大（{} > {MAX_BODY_BYTES} 字节）", body.len()),
         ));
     }
+    // 出处只收 http/https 链接，且不能带换行 —— 否则会写坏 frontmatter，
+    // 下一轮扫描时整个 Skill 变成不合法。空串按"没有出处"处理。
+    let source_url = source_url.map(str::trim).filter(|u| !u.is_empty());
+    if let Some(url) = source_url {
+        if url.len() > 2048
+            || url.chars().any(|c| c.is_whitespace() || c.is_control())
+            || !(url.starts_with("http://") || url.starts_with("https://"))
+        {
+            return Err(SkillFailure::new(
+                "INVALID_ARGUMENT",
+                "sourceUrl 必须是 http/https 链接，不能带空白或换行，最长 2048 字",
+            ));
+        }
+    }
 
     let (_, user_root) = roots_of(state);
     std::fs::create_dir_all(&user_root).map_err(|e| {
@@ -946,7 +983,7 @@ pub fn save(
         )
     })?;
     let file = dir.join("SKILL.md");
-    std::fs::write(&file, render(name, desc, when_to_use, body)).map_err(|e| {
+    std::fs::write(&file, render(name, desc, when_to_use, source_url, body)).map_err(|e| {
         SkillFailure::new(
             "IO_ERROR",
             format!("写不了 skill 文件（{}）：{e}", file.display()),
@@ -1137,7 +1174,10 @@ pub fn auto_register(state: &crate::web::routes::AppState) -> SkillAutoRegisterR
             errors.push(format!("{label}：正文超过 {MAX_BODY_BYTES} 字节"));
             continue;
         }
-        match std::fs::write(&file, render(&name, &describe(body, &label), None, body)) {
+        match std::fs::write(
+            &file,
+            render(&name, &describe(body, &label), None, None, body),
+        ) {
             Ok(()) => names.push(name),
             Err(e) => errors.push(format!("{label}：写入失败（{e}）")),
         }
@@ -1294,6 +1334,7 @@ impl SkillBody {
             "name": self.entry.name,
             "description": description,
             "whenToUse": when_to_use,
+            "sourceUrl": self.entry.source_url,
             "version": self.entry.version,
             "source": self.source,
             "digest": self.digest,

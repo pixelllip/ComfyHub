@@ -109,7 +109,7 @@ pub(crate) fn category_of(name: &str) -> &'static str {
         // ⚠ 漏掉 `find_model` 的后果是**它不吃预算**（回落到 `_ => "comfy"`，
         //   变成"按 ComfyUI 查询计"，而那份额度是另一条线），且界面上分组也会错。
         "web_search" | "web_fetch" | "civitai_search" | "danbooru_lookup"
-        | "reference_image_search" | "find_model" => "web",
+        | "reference_image_search" | "find_model" | "register_skill_from_url" => "web",
         // 资料库（Kotlin `ToolCategory.LIBRARY`）：查自己的提示词库 / 角色卡 / 画风卡
         "search_prompts"
         | "search_character_cards"

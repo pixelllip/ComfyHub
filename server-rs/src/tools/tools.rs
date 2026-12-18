@@ -642,8 +642,10 @@ pub fn implemented() -> Vec<ToolView<'static>> {
 /// ⚠ 加一个名字之前先确认 [`execute`] 里真的有那条分支 —— 两个清单漂移的后果是
 /// **模型会去调一个必然失败的工具**（`TOOL_NOT_FOUND`），而界面上看不出为什么。
 ///
-/// 当前五十五个：手机那四个只碰本机的（Skills 两个 + 长期记忆 + 提问）+ 桌面文件工具五件
+/// 当前五十六个：手机那四个只碰本机的（Skills 两个 + 长期记忆 + 提问）+ 桌面文件工具五件
 /// （`list_dir` / `read_file` / `write_file` / `register_skill` / `delete_skill`，P4 第 40 步）
+/// + **网页直接装 Skill**（`register_skill_from_url`，2026-12-16：只对完整 Skill 文件自动注册，
+///   普通网页回传正文交给模型提炼）
 /// + **长期记忆的读侧**（`recall_memory`，2026-11-14：提示词只放最新一截，其余按需检索）
 /// + 联网三件（`web_search` / `web_fetch` / `civitai_search`，见 [`crate::tools::web_tools`] 与
 ///   [`crate::tools::civitai`]，P4 第 64 步；它们本来就是 `BOTH` 档，只是**实现**在这一步才落地）
@@ -667,7 +669,7 @@ pub fn implemented() -> Vec<ToolView<'static>> {
 /// + **配方三件**（`comfy_learn_workflow` / `comfy_list_recipes` / `comfy_bind_recipe`，
 ///   见 [`crate::workflow::workflow_recipe`]，P4 第 67 步；学与绑都与
 ///   `POST /api/ai/workflow-recipes*` 共用一份实现）。
-pub const IMPLEMENTED: [&str; 55] = [
+pub const IMPLEMENTED: [&str; 56] = [
     "ask_follow_up",
     "ask_user_question",
     "civitai_search",
@@ -710,6 +712,7 @@ pub const IMPLEMENTED: [&str; 55] = [
     "recall_memory",
     "reference_image_search",
     "register_skill",
+    "register_skill_from_url",
     "remember",
     "save_character_card",
     "save_prompt",
@@ -850,6 +853,9 @@ pub async fn execute(
         "write_file" => write_file(policy, arguments),
         "register_skill" => register_skill(state, arguments),
         "delete_skill" => delete_skill(state, arguments),
+        "register_skill_from_url" => {
+            crate::tools::web_tools::tool_register_skill_from_url(state, arguments).await
+        }
         // Provider 诊断（只读）：把配置、凭据状态、模型列表探测与上游错误整理成事实，
         // 解释与修复建议交给当前可用的模型。
         "diagnose_provider" => {
@@ -2202,12 +2208,26 @@ fn register_skill(state: &AppState, arguments: &Value) -> Result<ToolOutcome, To
     let description = string_arg(arguments, "description")?;
     let content = string_arg(arguments, "content")?;
     let when_to_use = arguments.get("whenToUse").and_then(Value::as_str);
-    let dto = crate::ai::skills::save(state, &name, &description, when_to_use, &content)
-        .map_err(skill_failure)?;
+    let source_url = arguments.get("sourceUrl").and_then(Value::as_str);
+    let dto = crate::ai::skills::save(
+        state,
+        &name,
+        &description,
+        when_to_use,
+        source_url,
+        &content,
+    )
+    .map_err(skill_failure)?;
     let payload = serde_json::to_value(&dto).unwrap_or(Value::Null);
+    let origin = dto
+        .source_url
+        .as_deref()
+        .filter(|u| !u.is_empty())
+        .map(|u| format!("来源：{u}。"))
+        .unwrap_or_default();
     Ok(ToolOutcome::new(
         format!(
-            "已注册 skill「{}」（{} 字节，digest {}）。\
+            "已注册 skill「{}」（{} 字节，digest {}）。{origin}\
              下一次回复即可用 load_skill 加载它；用户也能在右侧栏看到并删除。",
             dto.name,
             dto.size_bytes,

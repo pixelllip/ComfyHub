@@ -89,7 +89,7 @@ async fn run_kit_ships_every_rule_the_phone_needs() {
     //   `systemPromptTail`，手机据此照同样的位置放；结构变了 → bump。
     // v99（2026-12-14）：`load_skill` 的工具描述改成"重复加载会重新给全文"（收起之后
     //   靠它取回），描述逐字下发到手机 kit 与系统提示 → bump。
-    assert_eq!(body["promptVersion"], "v100");
+    assert_eq!(body["promptVersion"], "v101");
     assert_eq!(body["nsfwEnabled"], false, "夹具里没开 NSFW");
     assert_eq!(body["inlineBudget"]["perImageBytes"], 8388608, "单图 8MB");
     assert_eq!(body["inlineBudget"]["totalBytes"], 20971520, "合计 20MB");
@@ -657,6 +657,8 @@ async fn tool_policy_and_nsfw_endpoints() {
             // 参考图搜索（2026-11-04）：按 Danbooru tag 找真实图片、下载成本机附件
             "reference_image_search",
             "register_skill",
+            // 网页 → Skill（2026-12-16）：完整 SKILL.md 一步装好，普通文章回正文
+            "register_skill_from_url",
             "remember",
             // 第 46 步：资料库（写角色之前先查本机，而不是凭印象编 tag）
             "save_character_card",
@@ -693,6 +695,12 @@ async fn tool_policy_and_nsfw_endpoints() {
     let by_name = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap();
     assert_eq!(by_name("remember")["category"], "memory");
     assert_eq!(by_name("remember")["mutating"], true, "`remember` 会写盘");
+    assert_eq!(
+        by_name("register_skill_from_url")["category"],
+        "web",
+        "拉网页装 Skill 要走联网预算"
+    );
+    assert_eq!(by_name("register_skill_from_url")["mutating"], true);
     assert_eq!(by_name("read_file")["category"], "files");
     assert_eq!(
         by_name("write_file")["mutating"],
@@ -1428,6 +1436,7 @@ async fn skill_tools_register_then_delete() {
             "name": "e2e-helper",
             "description": "给第 40 步的用例用",
             "whenToUse": "只在用例里",
+            "sourceUrl": "https://example.com/skill-guide",
             "content": "## 步骤\n1. 别把它当真的规则"
         }),
     )
@@ -1441,14 +1450,44 @@ async fn skill_tools_register_then_delete() {
     // 结构化负载是完整的 SkillDto（界面按它画卡片）
     assert_eq!(out.payload["name"], "e2e-helper");
     assert_eq!(out.payload["source"], "user");
+    assert_eq!(out.payload["sourceUrl"], "https://example.com/skill-guide");
+    assert!(
+        out.content.contains("来源：https://example.com/skill-guide"),
+        "把网页出处回给用户：{}",
+        out.content
+    );
     assert!(out.payload["digest"].is_string(), "{:?}", out.payload);
     // 磁盘是真源：文件真的在
-    assert!(storage
+    let file = storage
         .join("ai")
         .join("skills")
         .join("e2e-helper")
-        .join("SKILL.md")
-        .is_file());
+        .join("SKILL.md");
+    assert!(file.is_file());
+    assert!(
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("sourceUrl: https://example.com/skill-guide"),
+        "出处要落在 frontmatter 里"
+    );
+
+    // 出处写坏（不是 http/https）必须当场拒绝，不能覆盖已有 Skill
+    let bad_source = call_tool(
+        &state,
+        "register_skill",
+        serde_json::json!({
+            "name": "e2e-helper",
+            "description": "覆盖一版",
+            "content": "新正文",
+            "sourceUrl": "file:///C:/secret.txt"
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(bad_source.code, "INVALID_ARGUMENT");
+    assert!(std::fs::read_to_string(&file)
+        .unwrap()
+        .contains("sourceUrl: https://example.com/skill-guide"));
 
     // 同一个名字再注册一次 = 覆盖（不报错，与 Kotlin 同）
     let again = call_tool(
@@ -1459,6 +1498,11 @@ async fn skill_tools_register_then_delete() {
     .await
     .unwrap();
     assert!(again.content.contains("已注册"), "{}", again.content);
+    assert!(
+        again.payload.get("sourceUrl").is_none(),
+        "覆盖时没给出处就不该沿用旧出处：{:?}",
+        again.payload
+    );
 
     let deleted = call_tool(
         &state,

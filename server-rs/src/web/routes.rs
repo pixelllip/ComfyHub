@@ -1972,6 +1972,9 @@ struct SkillUpsertRequest {
     /// 可选（Kotlin 是 `String? = null`）
     #[serde(default)]
     when_to_use: Option<String>,
+    /// 可选：从哪个网页整理来的（`http/https`）；界面与工具都能带上。
+    #[serde(default)]
+    source_url: Option<String>,
     content: String,
 }
 
@@ -2112,6 +2115,7 @@ async fn create_skill(
         &body.name,
         &body.description,
         body.when_to_use.as_deref(),
+        body.source_url.as_deref(),
         &body.content,
     )
     .map_err(skill_failed)?;
