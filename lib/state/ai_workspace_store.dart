@@ -14,7 +14,7 @@ import '../core/provider_store.dart';
 import '../core/run_event_source.dart';
 import '../core/workflow_blueprint.dart';
 import '../models/ai_models.dart';
-import '../models/models.dart' show ComfyWorkflowList, Prompt;
+import '../models/models.dart' show ComfyWorkflowList, MediaAsset, Prompt;
 
 /// 一条「AI 回复结束」通知的内容。
 ///
@@ -3531,6 +3531,12 @@ class AiWorkspaceStore extends ChangeNotifier {
   Future<List<StyleCard>> listStyleCards({String? query}) =>
       _api.listStyleCards(query: query);
 
+  /// 画廊产物（`@` 菜单「画廊产物」页签用）：最近一批，或按关键词搜全部。
+  ///
+  /// 与卡片库同一条纪律：失败原样抛，由面板显示"读不到画廊产物"，不伪装成空列表。
+  Future<List<MediaAsset>> listGalleryMedia({String? query, int size = 80}) =>
+      _api.searchGalleryMedia(query: query, size: size);
+
   // -----------------------------------------------------------------------
   //  发送
   // -----------------------------------------------------------------------
@@ -3835,7 +3841,9 @@ class AiWorkspaceStore extends ChangeNotifier {
       final askMessageId = start.userMessageId;
       if (askMessageId != null && askMessageId.isNotEmpty) {
         _runUserMessageIds[assistantId] = askMessageId;
-        _runAskTexts[assistantId] = visible.isNotEmpty ? message.displayText : text;
+        _runAskTexts[assistantId] = visible.isNotEmpty
+            ? message.displayText
+            : text;
         _messageOwners[askMessageId] = convId;
       }
       // 记下"助手消息 → Run"的关联：失败后的「重试」要把它作为 retryOfRunId 带回去（AIH-024）。
@@ -4212,7 +4220,8 @@ class AiWorkspaceStore extends ChangeNotifier {
           case 'conversation.updated':
             final newTitle = event.data['title']?.toString();
             // 兜底用**这一次的**会话，不是"此刻屏幕上的那条"：并发时那可能是别人。
-            final convId = event.data['conversationId']?.toString() ?? conversationId;
+            final convId =
+                event.data['conversationId']?.toString() ?? conversationId;
             if (newTitle != null && newTitle.isNotEmpty) {
               _applyConversationTitle(convId, newTitle);
               _notifyNow();
@@ -4289,7 +4298,9 @@ class AiWorkspaceStore extends ChangeNotifier {
       // 只在它还是"当前这条流式消息"时才清：并发下另一条会话可能已经把它顶掉了。
       if (_activeAssistantId == assistantMessageId) {
         // 顶上一条**还在跑**的会话的流式消息（取最后到达的那一条）
-        _activeAssistantId = _liveText.keys.isEmpty ? null : _liveText.keys.last;
+        _activeAssistantId = _liveText.keys.isEmpty
+            ? null
+            : _liveText.keys.last;
       }
       // 一轮结束即"内容定稿"时刻：同时把本机会话/消息推给桌面（M4）。
       // 桌面不在线时它只记一句"还有几条没上去"，不拦任何东西。
@@ -4817,7 +4828,8 @@ class AiWorkspaceStore extends ChangeNotifier {
     final i = messages.indexWhere((m) => m.id == messageId);
     if (i < 0) return false;
     final message = messages[i];
-    if (!message.bodyTruncated || _loadedBodies.contains(messageId)) return true;
+    if (!message.bodyTruncated || _loadedBodies.contains(messageId))
+      return true;
     if (_loadingBodies.contains(messageId)) return false;
     _loadingBodies.add(messageId);
     _bodyErrors.remove(messageId);
@@ -5300,7 +5312,9 @@ class AiWorkspaceStore extends ChangeNotifier {
         final serverAt = c.updatedAt;
         final later = mineAt == null
             ? serverAt
-            : (serverAt == null || mineAt.isAfter(serverAt) ? mineAt : serverAt);
+            : (serverAt == null || mineAt.isAfter(serverAt)
+                  ? mineAt
+                  : serverAt);
         merged.add(
           c.copyWith(messageCount: mine.messageCount, updatedAt: later),
         );

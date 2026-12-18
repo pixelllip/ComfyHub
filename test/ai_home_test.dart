@@ -72,6 +72,8 @@ MockClient _fakeBackend({
   List<Map<String, dynamic>>? styleCards,
   // 常规预设列表（`@` 面板第三页签）
   List<Map<String, dynamic>> presets = const [],
+  // 画廊产物列表（`@` 面板第四页签）
+  List<Map<String, dynamic>> galleryMedia = const [],
   // 让 `POST /runs` 永远不返回：把界面钉在"正在生成中"（底行多一枚「停止」）
   bool hangRuns = false,
   // 会话状态（S2）：右侧栏那张只读卡片的内容
@@ -232,6 +234,26 @@ MockClient _fakeBackend({
         'size': 50,
         'pages': presets.isEmpty ? 0 : 1,
       };
+    } else if (path == '/api/media') {
+      final q = (request.url.queryParameters['q'] ?? '').trim().toLowerCase();
+      final items = q.isEmpty
+          ? galleryMedia
+          : galleryMedia.where((m) {
+              final haystack =
+                  '${m['title'] ?? ''} ${m['originalName'] ?? ''} '
+                          '${m['notes'] ?? ''} ${m['promptTitle'] ?? ''} '
+                          '${m['promptPositive'] ?? ''} '
+                          '${m['promptNegative'] ?? ''}'
+                      .toLowerCase();
+              return haystack.contains(q);
+            }).toList();
+      body = {
+        'items': items,
+        'total': items.length,
+        'page': 1,
+        'size': items.length,
+        'pages': items.isEmpty ? 0 : 1,
+      };
     } else if (path == '/api/ai/character-cards') {
       body = [
         {
@@ -312,6 +334,7 @@ Future<Widget> buildAiHomePage({
   String permissionMode = AiToolPolicy.modeAsk,
   List<Map<String, dynamic>>? styleCards,
   List<Map<String, dynamic>> presets = const [],
+  List<Map<String, dynamic>> galleryMedia = const [],
   bool hangRuns = false,
   Map<String, dynamic>? sessionState,
 }) async {
@@ -334,6 +357,7 @@ Future<Widget> buildAiHomePage({
         permissionMode: permissionMode,
         styleCards: styleCards,
         presets: presets,
+        galleryMedia: galleryMedia,
         hangRuns: hangRuns,
         sessionState: sessionState,
       ),
@@ -461,8 +485,12 @@ void main() {
     // 四张能取到矩形的卡自上而下依次排开、互不重叠
     final model = tester.getRect(find.byKey(const Key('ai-panel-card-model')));
     final comfy = tester.getRect(find.byKey(const Key('ai-panel-card-comfy')));
-    final skills = tester.getRect(find.byKey(const Key('ai-panel-card-skills')));
-    final memory = tester.getRect(find.byKey(const Key('ai-panel-card-memory')));
+    final skills = tester.getRect(
+      find.byKey(const Key('ai-panel-card-skills')),
+    );
+    final memory = tester.getRect(
+      find.byKey(const Key('ai-panel-card-memory')),
+    );
     expect(comfy.top, greaterThan(model.bottom), reason: '两块之间要断开');
     expect(skills.top, greaterThan(comfy.bottom), reason: '两块之间要断开');
     expect(memory.top, greaterThan(skills.bottom), reason: '两块之间要断开');
@@ -537,10 +565,7 @@ void main() {
     for (final (key, title) in cards) {
       final card = find.byKey(Key(key));
       expect(card, findsOneWidget, reason: '$key 要画出来才量得到对齐');
-      final titleFinder = find.descendant(
-        of: card,
-        matching: find.text(title),
-      );
+      final titleFinder = find.descendant(of: card, matching: find.text(title));
       // 卡片顶端各不相同，对齐发生在卡内：比"卡顶 → 标题文字顶"的偏移。
       topOffsets[key] =
           tester.getRect(titleFinder).top - tester.getRect(card).top;
@@ -731,7 +756,8 @@ void main() {
     var now = DateTime.now().toUtc();
     final clock = Clock(() => now);
     await withClock(clock, () async {
-      await tester.pumpWidget(page);      for (var i = 0; i < 3; i++) {
+      await tester.pumpWidget(page);
+      for (var i = 0; i < 3; i++) {
         await tester.pump(const Duration(milliseconds: 50));
       }
       final card = find.byKey(const Key('ai-panel-card-session-state'));
@@ -1180,7 +1206,7 @@ void main() {
     );
     final input = tester.getRect(find.byType(TextField).first);
     final send = tester.getRect(find.widgetWithText(FilledButton, '发送'));
-    final attach = tester.getRect(find.byTooltip('添加附件 / 插入卡片或预设（@）'));
+    final attach = tester.getRect(find.byTooltip('添加附件 / 插入卡片、预设或画廊产物（@）'));
     expect(send.right, closeTo(input.right, 1), reason: '发送按钮贴右（和输入框右边缘对齐）');
     expect(
       (send.center.dy - attach.center.dy).abs(),
@@ -1205,7 +1231,7 @@ void main() {
       reason: 'tooltip 必须写出这个模型来自哪条 Provider',
     );
     final controls = <String, Finder>{
-      '添加附件 / 插入卡片（@）': find.byTooltip('添加附件 / 插入卡片或预设（@）'),
+      '添加附件 / 插入卡片（@）': find.byTooltip('添加附件 / 插入卡片、预设或画廊产物（@）'),
       '权限档': find.byTooltip(
         '当前是${AiToolPolicy.modeFullLabel}，AI 调用工具不会等你批准。'
         '可读 / 可写目录范围不变，越界仍会被拒。点一下改回「${AiToolPolicy.modeAskLabel}」。',
@@ -1251,7 +1277,7 @@ void main() {
     // 老写法整排 `Wrap(alignment: end)`，附件左边空着一大片，所有控件都被甩到右边。
     // 容差 5px 是 `IconButton` 自己的内缩（48 的命中区里那 40 宽的可见盒居中，左缩 4）。
     expect(
-      tester.getRect(find.byTooltip('添加附件 / 插入卡片或预设（@）')).left,
+      tester.getRect(find.byTooltip('添加附件 / 插入卡片、预设或画廊产物（@）')).left,
       closeTo(input.left, 5),
       reason: '第一枚操作控件（添加附件）必须贴在输入区左边缘，不能整排靠右',
     );
@@ -1300,7 +1326,7 @@ void main() {
     expect(tester.takeException(), isNull, reason: '320 宽下不许 overflow');
 
     // 附件仍在最左（用户："除了发送，其他都靠左"）
-    final attach = tester.getRect(find.byTooltip('添加附件 / 插入卡片或预设（@）'));
+    final attach = tester.getRect(find.byTooltip('添加附件 / 插入卡片、预设或画廊产物（@）'));
     expect(attach.left, greaterThanOrEqualTo(input.left - 0.5));
     expect(
       attach.left,
@@ -1312,7 +1338,7 @@ void main() {
     // ★ 每个操作控件需**尺寸足够、便于点击**。
     // 44 是 Windows / Material 都认的最小可点尺寸。
     final controls320 = <String, Finder>{
-      '添加附件 / 插入卡片（@）': find.byTooltip('添加附件 / 插入卡片或预设（@）'),
+      '添加附件 / 插入卡片（@）': find.byTooltip('添加附件 / 插入卡片、预设或画廊产物（@）'),
       '权限档': find.byTooltip(
         '当前是${AiToolPolicy.modeFullLabel}，AI 调用工具不会等你批准。'
         '可读 / 可写目录范围不变，越界仍会被拒。点一下改回「${AiToolPolicy.modeAskLabel}」。',
@@ -1490,7 +1516,11 @@ void main() {
     await tester.pumpAndSettle();
     // 340 宽（操作组 222）：先用权限项换位置，再压思考强度，模型项最后压；
     // 一路压到三枚都是图标。
-    expect(find.text(AiToolPolicy.modeFullLabel), findsNothing, reason: '340 宽先退全称');
+    expect(
+      find.text(AiToolPolicy.modeFullLabel),
+      findsNothing,
+      reason: '340 宽先退全称',
+    );
     expect(
       find.descendant(
         of: find.byKey(const Key('ai-composer-actions')),
@@ -1536,7 +1566,7 @@ void main() {
 
     expect(find.byKey(const Key('ai-composer-two-row')), findsNothing);
     // 一行时发送按钮和"添加附件"在同一水平带上（换行后发送会落到操作组下面）
-    final attach = tester.getRect(find.byTooltip('添加附件 / 插入卡片或预设（@）'));
+    final attach = tester.getRect(find.byTooltip('添加附件 / 插入卡片、预设或画廊产物（@）'));
     final send = tester.getRect(find.widgetWithText(FilledButton, '发送'));
     expect(
       (send.center.dy - attach.center.dy).abs(),
@@ -1578,7 +1608,7 @@ void main() {
 
     // 四枚操作控件 + 发送各自的矩形
     Rect rectOf(Finder f) => tester.getRect(f);
-    final attach = find.byTooltip('添加附件 / 插入卡片或预设（@）');
+    final attach = find.byTooltip('添加附件 / 插入卡片、预设或画廊产物（@）');
     final perm = find.byWidgetPredicate(
       (w) => w is Tooltip && (w.message ?? '').startsWith('当前是'),
     );
@@ -2166,7 +2196,7 @@ void main() {
 
     // 入口在底行最左的 "+" 菜单里（4 枚控件 + 发送已经占满 320~440 的宽度）
     Future<void> openCardPicker() async {
-      await tester.tap(find.byTooltip('添加附件 / 插入卡片或预设（@）'));
+      await tester.tap(find.byTooltip('添加附件 / 插入卡片、预设或画廊产物（@）'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('角色卡 / 画风卡…'));
       await tester.pumpAndSettle();
@@ -2289,7 +2319,7 @@ void main() {
     await tester.pumpAndSettle();
 
     Future<void> openPicker() async {
-      await tester.tap(find.byTooltip('添加附件 / 插入卡片或预设（@）'));
+      await tester.tap(find.byTooltip('添加附件 / 插入卡片、预设或画廊产物（@）'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('角色卡 / 画风卡…'));
       await tester.pumpAndSettle();
@@ -2347,7 +2377,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byTooltip('添加附件 / 插入卡片或预设（@）'));
+    await tester.tap(find.byTooltip('添加附件 / 插入卡片、预设或画廊产物（@）'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('角色卡 / 画风卡…'));
     await tester.pumpAndSettle();
@@ -2378,7 +2408,7 @@ void main() {
     await tester.pumpWidget(await buildAiHomePage());
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byTooltip('添加附件 / 插入卡片或预设（@）'));
+    await tester.tap(find.byTooltip('添加附件 / 插入卡片、预设或画廊产物（@）'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('角色卡 / 画风卡…'));
     await tester.pumpAndSettle();
@@ -2386,7 +2416,7 @@ void main() {
     await tester.tap(find.text('凛'));
     await tester.pumpAndSettle();
     // 选择后收起：选择第二张需重新打开
-    await tester.tap(find.byTooltip('添加附件 / 插入卡片或预设（@）'));
+    await tester.tap(find.byTooltip('添加附件 / 插入卡片、预设或画廊产物（@）'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('角色卡 / 画风卡…'));
     await tester.pumpAndSettle();
@@ -2396,7 +2426,7 @@ void main() {
     expect(find.textContaining('角色卡 · 诗音'), findsOneWidget);
 
     // 再选一次诗音 = 取消这一张
-    await tester.tap(find.byTooltip('添加附件 / 插入卡片或预设（@）'));
+    await tester.tap(find.byTooltip('添加附件 / 插入卡片、预设或画廊产物（@）'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('角色卡 / 画风卡…'));
     await tester.pumpAndSettle();
@@ -2404,6 +2434,75 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('角色卡 · 诗音'), findsNothing);
     expect(find.textContaining('角色卡 · 凛'), findsOneWidget);
+  });
+
+  testWidgets('@ 画廊产物：从 @ 菜单选择已登记产物并随消息引用', (tester) async {
+    tester.view.physicalSize = const Size(1600, 1100);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      await buildAiHomePage(
+        galleryMedia: const [
+          {
+            'id': 41,
+            'kind': 'IMAGE',
+            'title': '红狐参考',
+            'originalName': 'fox-ref.png',
+            'storedName': 'fox-ref.png',
+            'sizeBytes': 1234,
+            'width': 1024,
+            'height': 768,
+            'fileUrl': '/api/media/41/file',
+            'thumbUrl': '/api/media/41/thumb',
+            'promptTags': <Object>[],
+            'ownTags': <Object>[],
+          },
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 走用户真实的键盘入口：先打 `@` 打开选择器，再切到画廊产物页签。
+    await tester.enterText(find.byType(TextField).first, '@');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('画廊产物'));
+    await tester.pumpAndSettle();
+    expect(find.text('红狐参考'), findsOneWidget);
+    await tester.tap(find.text('红狐参考'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('画廊产物 · 红狐参考'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).first, '照着这张画');
+    await tester.tap(find.widgetWithText(FilledButton, '发送'));
+    await tester.pumpAndSettle();
+
+    final body = lastRunBody!;
+    expect(body['displayText'], '照着这张画');
+    expect(body['text'], contains('[GALLERY MEDIA]'));
+    expect(body['text'], contains('红狐参考（mediaId=41）'));
+    expect(body['text'], contains('类型：图片 · 1024×768'));
+    final mentions = body['mentions'] as List;
+    expect(mentions, hasLength(1));
+    final mention = mentions.single as Map;
+    expect(mention['kind'], 'gallery_media');
+    expect(mention['name'], '红狐参考');
+    expect(mention['modelText'], contains('mediaId=41'));
+    expect((mention['snapshot'] as Map)['id'], 41);
+    expect((mention['snapshot'] as Map)['originalName'], 'fox-ref.png');
+    expect((mention['snapshot'] as Map)['nsfw'], isFalse);
+    expect(
+      find.byKey(const ValueKey('mention-gallery_media-41')),
+      findsOneWidget,
+    );
+
+    // 点开消息里的小卡片：是发送时快照的只读详情，不是重新去画廊取一份。
+    await tester.tap(find.byKey(const ValueKey('mention-gallery_media-41')));
+    await tester.pumpAndSettle();
+    expect(find.text('画廊产物 · 红狐参考'), findsWidgets);
+    expect(find.text('原文件名'), findsOneWidget);
+    expect(find.text('fox-ref.png'), findsOneWidget);
+    expect(find.text('1024×768'), findsOneWidget);
   });
 
   // 手机上卡片选择器改为**底部弹层**：独立路由、独立高度与滚动，
@@ -2418,7 +2517,7 @@ void main() {
       await tester.pumpWidget(await buildAiHomePage());
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byTooltip('添加附件 / 插入卡片或预设（@）'));
+      await tester.tap(find.byTooltip('添加附件 / 插入卡片、预设或画廊产物（@）'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('角色卡 / 画风卡…'));
       await tester.pumpAndSettle();
@@ -2431,6 +2530,51 @@ void main() {
       // 选完弹层自动关：列表里那张卡不在了，chip 留了下来
       expect(find.text('凛'), findsNothing, reason: '弹层选完就该关掉');
       expect(find.textContaining('角色卡 · 凛'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
+  testWidgets('手机：画廊产物在底部弹层加载，选择后成为待发送 chip', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    try {
+      tester.view.physicalSize = const Size(720, 1600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        await buildAiHomePage(
+          galleryMedia: const [
+            {
+              'id': 45,
+              'kind': 'IMAGE',
+              'title': '月下小径',
+              'originalName': 'moon-path.png',
+              'storedName': 'moon-path.png',
+              'sizeBytes': 100,
+              'width': 512,
+              'height': 512,
+              'fileUrl': '/api/media/45/file',
+              'thumbUrl': '/api/media/45/thumb',
+              'promptTags': <Object>[],
+              'ownTags': <Object>[],
+            },
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('添加附件 / 插入卡片、预设或画廊产物（@）'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('画廊产物…'));
+      await tester.pumpAndSettle();
+      expect(find.text('月下小径'), findsOneWidget);
+      await tester.tap(find.text('月下小径'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('月下小径'), findsNothing, reason: '选完弹层自动关闭');
+      expect(find.text('画廊产物 · 月下小径'), findsOneWidget);
       expect(tester.takeException(), isNull);
     } finally {
       debugDefaultTargetPlatformOverride = null;
@@ -2451,7 +2595,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // 先选一张卡（走底部弹层）
-      await tester.tap(find.byTooltip('添加附件 / 插入卡片或预设（@）'));
+      await tester.tap(find.byTooltip('添加附件 / 插入卡片、预设或画廊产物（@）'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('角色卡 / 画风卡…'));
       await tester.pumpAndSettle();
@@ -2572,7 +2716,7 @@ void main() {
     await tester.pumpWidget(await buildAiHomePage());
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byTooltip('添加附件 / 插入卡片或预设（@）'));
+    await tester.tap(find.byTooltip('添加附件 / 插入卡片、预设或画廊产物（@）'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('角色卡 / 画风卡…'));
     await tester.pumpAndSettle();
@@ -2629,7 +2773,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byTooltip('添加附件 / 插入卡片或预设（@）'));
+    await tester.tap(find.byTooltip('添加附件 / 插入卡片、预设或画廊产物（@）'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('常规预设…'));
     await tester.pumpAndSettle();
@@ -2692,7 +2836,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('添加附件 / 插入卡片或预设（@）'));
+    await tester.tap(find.byTooltip('添加附件 / 插入卡片、预设或画廊产物（@）'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('常规预设…'));
     await tester.pumpAndSettle();

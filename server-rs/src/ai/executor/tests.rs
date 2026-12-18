@@ -41,6 +41,7 @@ fn turns_of(message: &AiMessageDto, plan: &AttachmentPlan) -> Vec<ChatTurn> {
     let mut already = HashSet::new();
     let mut replay = ReferenceReplay {
         enabled: false,
+        inline_mentions: false,
         can_inline: false,
         budget: &mut budget,
         already: &mut already,
@@ -118,9 +119,9 @@ fn sink_seals_reasoning_per_round() {
         2,
         "每轮的思考各成一个块，按轮回放时才能挂回正确的那一轮"
     );
-    assert!(parts.iter().any(|(kind, text, _, _)| {
-        kind == "reasoning" && text.contains("第二轮想")
-    }));
+    assert!(parts
+        .iter()
+        .any(|(kind, text, _, _)| { kind == "reasoning" && text.contains("第二轮想") }));
 }
 
 /// 流到一半打断的思考只给界面看：收尾落块带 `incomplete`，回放时跳过，也不产生空气泡轮。
@@ -133,7 +134,10 @@ fn incomplete_reasoning_is_kept_for_ui_but_not_replayed() {
         .iter()
         .find(|(kind, _, _, _)| kind == "reasoning")
         .expect("半截思考仍要落块给界面");
-    assert!(reasoning.3.as_deref().is_some_and(|p| p.contains("incomplete")));
+    assert!(reasoning
+        .3
+        .as_deref()
+        .is_some_and(|p| p.contains("incomplete")));
 
     let m = message(
         "assistant",
@@ -196,12 +200,10 @@ fn reasoning_prefix_is_checkpointed_once_when_output_starts() {
     assert_eq!(reasoning[0].1, "已经想完的");
     assert!(reasoning[0].3.is_none(), "前缀是完整思考");
     assert_eq!(reasoning[1].1, "还没想完的");
-    assert!(
-        reasoning[1]
-            .3
-            .as_deref()
-            .is_some_and(|p| p.contains("incomplete"))
-    );
+    assert!(reasoning[1]
+        .3
+        .as_deref()
+        .is_some_and(|p| p.contains("incomplete")));
 }
 
 /// 一条助手消息里的多轮工具往返必须按原顺序还原，而不是正文一堆、调用一堆、结果一堆。
@@ -262,7 +264,9 @@ fn history_replays_tool_rounds_in_order_and_skips_incomplete_tail() {
     assert_eq!(turns[2].reasoning.as_deref(), Some("第二轮想"));
     assert_eq!(turns[2].content, "第二轮正文");
     assert!(
-        turns.iter().all(|t| t.reasoning.as_deref() != Some("第三轮还没想完")),
+        turns
+            .iter()
+            .all(|t| t.reasoning.as_deref() != Some("第三轮还没想完")),
         "未完成的思考不许进下一次请求"
     );
 }
@@ -411,10 +415,7 @@ fn sink_keeps_a_whole_skill_body_but_trims_ordinary_results() {
         sink.push_tool_result(
             call_id,
             "load_skill",
-            &make(
-                crate::tools::tools::truncate_for_tool(&long, true).0,
-                true,
-            ),
+            &make(crate::tools::tools::truncate_for_tool(&long, true).0, true),
         );
         let text = sink
             .parts
@@ -645,6 +646,7 @@ fn retry_replays_the_reference_image_the_model_had_seen() {
     let mut already = HashSet::new();
     let mut replay = ReferenceReplay {
         enabled: true,
+        inline_mentions: false,
         can_inline: true,
         budget: &mut budget,
         already: &mut already,
@@ -666,6 +668,7 @@ fn retry_replays_the_reference_image_the_model_had_seen() {
     let mut already = HashSet::new();
     let mut off = ReferenceReplay {
         enabled: false,
+        inline_mentions: false,
         can_inline: true,
         budget: &mut budget,
         already: &mut already,
@@ -675,6 +678,103 @@ fn retry_replays_the_reference_image_the_model_had_seen() {
         2,
         "不重放时只有助手轮与工具轮"
     );
+    crate::infra::testpaths::cleanup(&root);
+}
+
+/// 用户从 `@` 菜单引用的画廊产物：参考图要直接挂在本条用户消息上（不等工具轮），
+/// 并与工具参考图共用同一份预算 / 图片准入。`replay.inline_mentions=true` 时才附图，
+/// 旧消息不会每跑重复占预算；`replay.enabled` 是另一条（工具结果重放）职责。
+#[test]
+fn gallery_mention_inlines_its_reference_image_on_the_user_turn() {
+    let root = crate::infra::testpaths::scratch("executor-gallery-mention");
+    std::fs::create_dir_all(&root).unwrap();
+    let file = root.join("gallery-fox.png");
+    image::RgbImage::from_pixel(64, 48, image::Rgb([30, 40, 50]))
+        .save(&file)
+        .unwrap();
+    let path = file.to_string_lossy().to_string();
+
+    let m = message(
+        "user",
+        vec![
+            AiMessagePartDto {
+                r#type: "mention".into(),
+                text: None,
+                attachment_id: None,
+                tool_call_id: None,
+                json_payload: Some(json!({
+                    "kind": "gallery_media",
+                    "name": "红狐参考",
+                    "modelText": "[GALLERY MEDIA]\n红狐参考（mediaId=41）",
+                    "snapshot": { "id": 41, "originalName": "gallery-fox.png" },
+                    "referenceImages": [{
+                        "nodeId": "41",
+                        "label": "用户引用的画廊产物 #41",
+                        "file": "gallery-fox.png",
+                        "path": path,
+                        "exists": true,
+                        "width": 64,
+                        "height": 48,
+                    }],
+                })),
+            },
+            text_part("参考它的颜色"),
+        ],
+    );
+    let mut budget = crate::ai::reference_attach::Budget::default();
+    let mut already = HashSet::new();
+    let mut replay = ReferenceReplay {
+        enabled: false,
+        inline_mentions: true,
+        can_inline: true,
+        budget: &mut budget,
+        already: &mut already,
+    };
+    let turns = turns_of_with(&m, &AttachmentPlan::empty(), &mut replay);
+    assert_eq!(
+        turns.len(),
+        1,
+        "mention 与请求正文同属一条用户消息：{turns:?}"
+    );
+    assert_eq!(turns[0].role, "user");
+    assert_eq!(turns[0].images.len(), 1, "参考图要直接随用户消息内联");
+    assert!(turns[0].content.contains("红狐参考（mediaId=41）"));
+    assert!(
+        turns[0].content.contains("原图 64×48"),
+        "要告诉模型附上的是缩图与原尺寸：{}",
+        turns[0].content
+    );
+    assert_eq!(budget.attached(), 1, "使用与工具参考图共用的每 Run 预算");
+
+    // 不支持图片的模型 / 协议：文字引用还在，但不会把不合法图片塞进请求。
+    let mut no_image_budget = crate::ai::reference_attach::Budget::default();
+    let mut no_image_already = HashSet::new();
+    let mut no_image = ReferenceReplay {
+        enabled: false,
+        inline_mentions: true,
+        can_inline: false,
+        budget: &mut no_image_budget,
+        already: &mut no_image_already,
+    };
+    let turns = turns_of_with(&m, &AttachmentPlan::empty(), &mut no_image);
+    assert_eq!(turns.len(), 1);
+    assert!(turns[0].images.is_empty());
+    assert!(turns[0].content.contains("红狐参考（mediaId=41）"));
+
+    // 旧消息（不是最新一条用户消息）：保留文字与 mediaId，但不重复附图占预算。
+    let mut old_budget = crate::ai::reference_attach::Budget::default();
+    let mut old_already = HashSet::new();
+    let mut old = ReferenceReplay {
+        enabled: false,
+        inline_mentions: false,
+        can_inline: true,
+        budget: &mut old_budget,
+        already: &mut old_already,
+    };
+    let turns = turns_of_with(&m, &AttachmentPlan::empty(), &mut old);
+    assert_eq!(turns.len(), 1);
+    assert!(turns[0].images.is_empty());
+    assert!(turns[0].content.contains("红狐参考（mediaId=41）"));
     crate::infra::testpaths::cleanup(&root);
 }
 
@@ -927,10 +1027,7 @@ fn 记下发出去的那一份只写_payload() {
         .iter()
         .find(|(kind, _, _, _)| kind == "tool_result")
         .expect("工具结果块必须在");
-    assert_eq!(
-        part.1, "工具原文",
-        "界面读的 text 仍然是去掉回执的那一份"
-    );
+    assert_eq!(part.1, "工具原文", "界面读的 text 仍然是去掉回执的那一份");
     assert_eq!(
         part.3.as_ref().unwrap()["replayText"],
         "工具原文\n\n（计划进度 1/3）"
@@ -1257,7 +1354,10 @@ fn 跨跑时历史断点落在下一跑请求里的同一段字节上() {
         second[2]["content"][0]["cache_control"],
         serde_json::json!({ "type": "ephemeral" })
     );
-    assert!(second[3]["content"][0].get("cache_control").is_some(), "滚动断点照旧在最末一条");
+    assert!(
+        second[3]["content"][0].get("cache_control").is_some(),
+        "滚动断点照旧在最末一条"
+    );
 }
 
 /// 递归抹掉 `cache_control`（只用于前缀比较）。

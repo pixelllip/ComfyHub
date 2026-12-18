@@ -930,9 +930,7 @@ class _ExamplePickerDialogState extends State<_ExamplePickerDialog> {
       _error = null;
     });
     try {
-      final items = await widget.api.searchMediaForExamples(
-        query: _search.text,
-      );
+      final items = await widget.api.searchGalleryMedia(query: _search.text);
       if (!mounted) return;
       // 默认视图同时包含卡片当前的示例（它们可能早于最近 60 条，否则
       // "管理示例"中不可见，无法取消勾选）。

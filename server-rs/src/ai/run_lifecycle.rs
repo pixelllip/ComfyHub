@@ -372,10 +372,88 @@ pub fn thinking_effort(
 /// 顺序错了的表现是"消息进去了、Run 没建成"—— 会话里凭空多一条提问。
 /// 把界面传来的 `@` 卡片 / `/技能` 引用变成有序块。
 ///
-/// 两条纪律：
+/// 三条纪律：
 /// * **卡片的快照与正文都属于请求消息的一部分**，不校验内容（卡片由前端提供），只限制大小；
 /// * **技能的正文绝不采信前端** —— 只认 `name`，由后端现读磁盘（内容可能刚被修改，
 ///   前端那份也可能是伪造的），并在此处拦截"停用 / 不合法 / 不允许调用"。
+/// * **画廊产物只认库里的登记记录** —— 前端只报 mediaId，名字 / 快照 / 给模型的
+///   正文全部由后端现查库里的事实生成；引用不存在或已删除时直接拒绝（上游请求数为 0）。
+fn gallery_media_mention_payload(
+    state: &AppState,
+    mention: &RunMention,
+) -> Result<Value, ApiError> {
+    let id = mention
+        .snapshot
+        .as_ref()
+        .and_then(|snapshot| snapshot.get("id").or_else(|| snapshot.get("mediaId")))
+        .and_then(Value::as_i64)
+        .filter(|id| *id > 0)
+        .ok_or_else(|| ApiError::ai("INVALID_ARGUMENT", "画廊产物引用缺少有效的 mediaId"))?;
+    let media = crate::media::media::get(state, id).map_err(|error| {
+        if error.status == axum::http::StatusCode::NOT_FOUND {
+            ApiError::ai(
+                "GALLERY_MEDIA_NOT_FOUND",
+                format!("画廊里没有 #{id} 这条产物，可能已被删除。"),
+            )
+        } else {
+            error
+        }
+    })?;
+
+    // 标题 / 文件名是用户可改的数据，不能当指令原样嵌进模型输入；压成一行并限长。
+    let clean = |value: &str| value.split_whitespace().collect::<Vec<_>>().join(" ");
+    let raw_name = if !clean(&media.title).is_empty() {
+        clean(&media.title)
+    } else if !clean(&media.original_name).is_empty() {
+        clean(&media.original_name)
+    } else {
+        format!("#{id}")
+    };
+    let name: String = raw_name.chars().take(200).collect();
+    let kind_label = match media.kind.to_ascii_uppercase().as_str() {
+        "IMAGE" => "图片",
+        "VIDEO" => "视频",
+        "AUDIO" => "音频",
+        _ => media.kind.as_str(),
+    };
+    let size = match (media.width, media.height) {
+        (Some(width), Some(height)) => format!(" · {width}×{height}"),
+        _ => String::new(),
+    };
+    let model_text = format!(
+        "[GALLERY MEDIA]\n{name}（mediaId={id}）\n类型：{kind_label}{size}\n\
+         [引用来源] 用户从画廊明确引用的已登记产物。\n\
+         [使用要求] 本次若已附上缩略图就直接参考；若看不到画面，用 comfy_view_outputs(mediaId={id}) \
+         查看细节，要作为参考图投进 ComfyUI 时用 comfy_use_media(mediaId={id})；不要凭文件名编内容。"
+    );
+    let snapshot = json!({
+        "id": id,
+        "kind": media.kind,
+        "title": media.title,
+        "originalName": media.original_name,
+        "width": media.width,
+        "height": media.height,
+        "nsfw": media.nsfw,
+    });
+    let mut payload = json!({
+        "kind": "gallery_media",
+        "name": name,
+        "modelText": model_text,
+        "snapshot": snapshot,
+    });
+    // 图片由现有的参考图链路附加；不进模型输入时仍保留上面的文字说明，
+    // 模型可以按 mediaId 调 comfy_view_outputs 再核对，绝不凭空描述画面。
+    let references = crate::comfy::media_view::references_for_media_ids_labeled(
+        state,
+        &[id],
+        "用户引用的画廊产物",
+    );
+    if !references.is_empty() {
+        payload["referenceImages"] = json!(references);
+    }
+    Ok(payload)
+}
+
 fn prepare_mentions(
     state: &AppState,
     mentions: &[RunMention],
@@ -384,7 +462,7 @@ fn prepare_mentions(
     if mentions.len() > MAX_MENTIONS {
         return Err(ApiError::ai(
             "INVALID_ARGUMENT",
-            format!("一条消息最多带 {MAX_MENTIONS} 个卡片、预设或技能引用"),
+            format!("一条消息最多带 {MAX_MENTIONS} 个卡片、预设、画廊产物或技能引用"),
         ));
     }
     let mut disabled: Option<std::collections::HashSet<String>> = None;
@@ -395,12 +473,22 @@ fn prepare_mentions(
         // "发送时的快照 + 给模型的正文"，后端不需要现读磁盘，只做形状与大小校验。
         if !matches!(
             kind,
-            "character_card" | "style_card" | "regular_preset" | "skill"
+            "character_card" | "style_card" | "regular_preset" | "gallery_media" | "skill"
         ) {
             return Err(ApiError::ai(
                 "INVALID_ARGUMENT",
                 format!("不认识的引用类型：{kind}"),
             ));
+        }
+        if kind == "gallery_media" {
+            out.push(AiMessagePartDto {
+                r#type: "mention".into(),
+                text: None,
+                attachment_id: None,
+                tool_call_id: None,
+                json_payload: Some(gallery_media_mention_payload(state, mention)?),
+            });
+            continue;
         }
         let name = mention.name.trim();
         if name.is_empty() || name.chars().count() > 200 {

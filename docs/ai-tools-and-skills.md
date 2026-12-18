@@ -838,6 +838,8 @@ skill，写进预览只会显示成红条）；`AiSkillBundle.enabledFor` 与后
   "mentions": [
     { "kind": "character_card", "name": "凛", "modelText": "[CHARACTER CARD]\n凛\n…\n\n[CHARACTER NEGATIVE]\n…",
       "snapshot": { "prompt": "…", "negative": "…" } },
+    { "kind": "gallery_media", "name": "红狐参考", "modelText": "[GALLERY MEDIA]\n红狐参考（mediaId=41）…",
+      "snapshot": { "id": 41, "kind": "IMAGE", "originalName": "fox.png", "width": 1024, "height": 768, "nsfw": false } },
     { "kind": "skill", "name": "demo-skill" }
   ]
 }
@@ -859,6 +861,16 @@ skill，写进预览只会显示成红条）；`AiSkillBundle.enabledFor` 与后
 - `kind=skill` 的正文**只认后端**：前端只报名字，后端现读磁盘、校验停用 / 不合法 /
   `user-invocable`，把正文写进块里，并在这一轮的系统提示末尾追加技能规则。
   重试复用同一条用户消息，mention 块原样生效。
+- **`kind=gallery_media` 只认库里的登记记录**（2026-12-18）：用户从 `@` 菜单的
+  「画廊产物」页签选一条已登记产物，`snapshot.id` 是唯一被采信的字段；桌面后端现查
+  `media_assets`，名字 / `modelText` / 快照全部由库里的事实重建，不采信前端传来的
+  标题、文件名和正文。产物不存在或已删除时返回 `GALLERY_MEDIA_NOT_FOUND`，不落半条消息、
+  不产生上游请求。图片产物由后端写一份 `referenceImages`，执行器复用工具参考图同一条
+  准入 / 预算链路，直接缩图随**当前用户消息**内联（不用先调一次 `comfy_view_outputs`）；
+  模型看不到图时仍保留媒体编号、类型与尺寸的文字说明，禁止凭文件名编画面。界面气泡的
+  小卡片保留`#{id}` 的发送时快照，重开会话后仍是当时那条产物；标题变了不追改旧消息。
+  手机本机 harness 没有桌面那份产物文件，保留同形 mention（正文 + 快照），图片像素要到
+  桌面端 `comfy_view_outputs` 才能查看。
 
 ## 4.5 长期记忆（M6）
 

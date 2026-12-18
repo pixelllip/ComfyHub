@@ -1240,7 +1240,45 @@ class AiReplyFailure {
   }
 }
 
-/// 发送消息时附带的一张卡 / 一个技能（只在 `POST .../runs` 与消息 parts 中出现）。
+/// 画廊产物的界面称呼：标题优先，其次原始文件名，最后退回 media id。
+///
+/// 名字可能被用户写成很长一段或多行，压成一行并限长，避免 mention 名字超限。
+String galleryMediaMentionName(MediaAsset media) {
+  String clean(String value) => value.trim().replaceAll(RegExp(r'\s+'), ' ');
+  var name = clean(media.title);
+  if (name.isEmpty) name = clean(media.originalName);
+  if (name.isEmpty) name = '#${media.id}';
+  final runes = name.runes.toList();
+  if (runes.length <= 200) return name;
+  return '${String.fromCharCodes(runes.take(199))}…';
+}
+
+/// 画廊产物的发送时快照（界面弹窗只读，模型侧的正式版本由桌面后端从库里重建）。
+Map<String, dynamic> galleryMediaMentionSnapshot(MediaAsset media) => {
+  'id': media.id,
+  'kind': media.kind.wire,
+  'title': media.title,
+  'originalName': media.originalName,
+  'width': media.width,
+  'height': media.height,
+  'nsfw': media.nsfw,
+};
+
+/// 画廊产物 mention 的默认正文块（手机本机 harness 直接用这一份；桌面由后端现查库）。
+String galleryMediaMentionModelText(MediaAsset media) {
+  final name = galleryMediaMentionName(media);
+  final size = media.width != null && media.height != null
+      ? ' · ${media.width}×${media.height}'
+      : '';
+  final buffer = StringBuffer('[GALLERY MEDIA]\n')
+    ..writeln('$name（mediaId=${media.id}）')
+    ..writeln('类型：${media.kind.label}$size')
+    ..writeln('[引用来源] 用户从画廊明确引用的已登记产物。')
+    ..write('[使用要求] 需要核对画面时先查看这一条；看不到画面就不要凭文件名编内容。');
+  return buffer.toString();
+}
+
+/// 发送消息时附带的一张卡 / 一个技能 / 一条画廊产物（只在 `POST .../runs` 与消息 parts 中出现）。
 ///
 /// 携带 snapshot：卡和技能可能在下次打开会话前被修改，快照用于核对发送时的版本。
 class OutgoingMention {
@@ -1251,7 +1289,7 @@ class OutgoingMention {
     this.snapshot,
   });
 
-  /// character_card / style_card / skill
+  /// character_card / style_card / regular_preset / gallery_media / skill
   final String kind;
   final String name;
 
@@ -1585,6 +1623,7 @@ class AiSkill {
   final String name;
   final String description;
   final String? whenToUse;
+
   /// 这份 skill 从哪个网页整理来（没有就是 null）。
   final String? sourceUrl;
   final String? version;
@@ -1871,7 +1910,9 @@ class AiSkillBundle {
         (json['triggers'] as List?)?.map((e) => e.toString()).toList() ??
         const [],
     resolvedRequired:
-        (json['resolvedRequired'] as List?)?.map((e) => e.toString()).toList() ??
+        (json['resolvedRequired'] as List?)
+            ?.map((e) => e.toString())
+            .toList() ??
         const [],
     missingRequired:
         (json['missingRequired'] as List?)?.map((e) => e.toString()).toList() ??
@@ -1879,7 +1920,9 @@ class AiSkillBundle {
     skills:
         (json['skills'] as List?)
             ?.whereType<Map>()
-            .map((e) => AiSkillBundleItem.fromJson(Map<String, dynamic>.from(e)))
+            .map(
+              (e) => AiSkillBundleItem.fromJson(Map<String, dynamic>.from(e)),
+            )
             .toList() ??
         const [],
   );
@@ -1932,7 +1975,9 @@ class AiSkillBundle {
     final out = <String>[];
     void push(String name) {
       final trimmed = name.trim();
-      if (trimmed.isNotEmpty && !trimmed.contains('*') && !out.contains(trimmed)) {
+      if (trimmed.isNotEmpty &&
+          !trimmed.contains('*') &&
+          !out.contains(trimmed)) {
         out.add(trimmed);
       }
     }
@@ -1972,7 +2017,8 @@ class AiSkillBundle {
 }
 
 /// 长期记忆（M6）：真源是 `<storage>\ai\memory.md`。
-class AiMemory {  final String content;
+class AiMemory {
+  final String content;
   final String path;
   final int entryCount;
   final int maxChars;
@@ -3787,6 +3833,7 @@ class AiSessionFact {
   final String key;
   final String value;
   final String source;
+
   /// ISO8601（UTC），例如 `2026-12-08T12:55:55.042Z`。
   final String at;
 
@@ -3834,8 +3881,7 @@ class AiLoadedSkill {
     at: (json['at'] ?? '').toString(),
   );
 
-  String get shortDigest =>
-      digest.length > 8 ? digest.substring(0, 8) : digest;
+  String get shortDigest => digest.length > 8 ? digest.substring(0, 8) : digest;
 }
 
 /// 会话状态（只读；写只走模型的 `session_state` 工具）。
@@ -3867,7 +3913,9 @@ class AiSessionState {
     plan:
         (json['plan'] as List?)
             ?.whereType<Map>()
-            .map((e) => AiSessionPlanStep.fromJson(Map<String, dynamic>.from(e)))
+            .map(
+              (e) => AiSessionPlanStep.fromJson(Map<String, dynamic>.from(e)),
+            )
             .toList() ??
         const [],
     facts:

@@ -457,7 +457,9 @@ async fn run_once(
         // 所以只在真的用了它的那一跑里变一次 —— 这类跑很少（2026-12-13 审计：
         // 影响面小），值得为"指令要贴在规则区"付这点缓存代价。
         if !explicit_skills.is_empty() {
-            rendered.stable.push_str("\n\n## 本次用户显式调用的技能（已加载，直接按它执行）\n");
+            rendered
+                .stable
+                .push_str("\n\n## 本次用户显式调用的技能（已加载，直接按它执行）\n");
             for (name, version, body) in &explicit_skills {
                 let ver = version
                     .as_deref()
@@ -482,7 +484,8 @@ async fn run_once(
     // 于是裁剪从来没生效过：4 条消息的会话一跑发 11 次、合计 87 万输入 token。
     // `context_window_declared` 只用于日志措辞（说清楚这是默认值还是模型自己声明的）。
     let context_window_declared = model.context_window.filter(|w| *w > 0);
-    let context_window = context_window_declared.unwrap_or(crate::ai::context::DEFAULT_CONTEXT_WINDOW);
+    let context_window =
+        context_window_declared.unwrap_or(crate::ai::context::DEFAULT_CONTEXT_WINDOW);
     let plan_for = |rendered: &crate::ai::system_prompt::Rendered| {
         // 预算按**实际发出去的两段**一起算：实时数据段虽然排在历史之后，
         // 它占的窗口一样是真的（少算它等于预算超支而不自知）。
@@ -584,8 +587,16 @@ async fn run_once(
         .next_back()
         .filter(|m| m.status == "failed" || m.status == "cancelled")
         .map(|m| m.id.clone());
+    // 最新一条用户消息里的画廊产物才需要附图；旧消息已把 mediaId 留在历史文本里，
+    // 再每跑重放只会占满每 Run 的参考图预算，挤掉当前提问或工具刚拿到的图。
+    let mention_target = history
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .map(|m| m.id.clone());
     let mut reference_replay = ReferenceReplay {
         enabled: false,
+        inline_mentions: false,
         can_inline: can_inline_reference_images,
         budget: &mut reference_budget,
         already: &mut attached_reference_paths,
@@ -599,6 +610,7 @@ async fn run_once(
             continue;
         }
         reference_replay.enabled = replay_target.as_deref() == Some(message.id.as_str());
+        reference_replay.inline_mentions = mention_target.as_deref() == Some(message.id.as_str());
         turns.extend(turns_of_with(
             message,
             &attachment_plan,
@@ -900,10 +912,7 @@ async fn run_once(
                             let guard = sink.lock().unwrap_or_else(|e| e.into_inner());
                             if let Err(e) = sink_now(&state_for_cb, &assistant, &guard) {
                                 // 检查点写失败不打断这一轮；正文里的事件仍在，收尾还会再写一次。
-                                eprintln!(
-                                    "[run {run}] 思考段检查点写库失败：{}",
-                                    e.human()
-                                );
+                                eprintln!("[run {run}] 思考段检查点写库失败：{}", e.human());
                             }
                         }
                     }
@@ -1283,7 +1292,8 @@ async fn run_once(
         let mut ends_turn = false;
         for (index, (call_id, call)) in calls.iter().enumerate() {
             // 插队/停止落在这批调用之间：已经提交的调用补上"未派发"的结果，其余不再执行。
-            if state.executor.is_cancelled(run_id) || state.executor.is_cancelled_after_step(run_id) {
+            if state.executor.is_cancelled(run_id) || state.executor.is_cancelled_after_step(run_id)
+            {
                 push_aborted_tool_results(&sink, &calls, index);
                 return finish_cancelled(
                     state,
@@ -2791,9 +2801,7 @@ impl Sink {
                     .as_ref()
                     .and_then(|p| p.get("name"))
                     .and_then(Value::as_str)
-                    .is_some_and(|name| {
-                        name == "ask_user_question" || name == "ask_follow_up"
-                    })
+                    .is_some_and(|name| name == "ask_user_question" || name == "ask_follow_up")
         })
     }
 }
@@ -3099,6 +3107,9 @@ fn explicit_skills_of(
 struct ReferenceReplay<'a> {
     /// 这一条历史消息要不要重放（只有队尾那条失败 / 被停止的要）
     enabled: bool,
+    /// 是不是**最新一条用户消息**：只有它的画廊产物 mention 要在本条消息上附参考图。
+    /// 旧消息的 mention 保留 `[GALLERY MEDIA]` 文字与 mediaId，但不每跑重放图。
+    inline_mentions: bool,
     /// 模型 + 协议能不能收图（判据与 [`crate::ai::reference_attach::supports_images`] 同一条）
     can_inline: bool,
     budget: &'a mut crate::ai::reference_attach::Budget,
@@ -3233,13 +3244,15 @@ fn turns_of_with(
     // ⚠ 顺序要紧：**正文先成一轮、工具结果各成一轮**，而工具结果必须紧跟在
     // 发起它的那个助手工具轮之后 —— OpenAI 会校验"每个 tool_call_id 都要有对应的结果"，
     // 顺序错了直接 400（而错误信息完全指不到这里）。
-    let body = if message.parts.is_empty() {
-        message.text.clone()
+    let (body, mut images) = if message.parts.is_empty() {
+        (message.text.clone(), Vec::new())
     } else {
         // 请求消息的 parts 现在是"卡片/技能 mention + 请求正文"：
         // mention 的 `modelText` 是**给模型的原文**（卡正文），text 块是输入的正文。
         // 二者按 ordinal 顺序拼回去，才是模型这一轮该看到的那条消息。
         let mut out = String::new();
+        let mut images: Vec<crate::provider::protocol::ChatImage> = Vec::new();
+        let mut image_notes: Vec<String> = Vec::new();
         for part in &message.parts {
             match part.r#type.as_str() {
                 "text" => {
@@ -3248,22 +3261,42 @@ fn turns_of_with(
                     }
                 }
                 "mention" => {
-                    if let Some(model_text) = part
-                        .json_payload
-                        .as_ref()
-                        .and_then(|p| p.get("modelText"))
-                        .and_then(|v| v.as_str())
-                    {
-                        out.push_str(model_text);
+                    if let Some(payload) = part.json_payload.as_ref() {
+                        // 用户从 `@` 菜单引用的画廊产物：后端在落库时已把已登记产物的
+                        // 参考图条目写进 mention。这里复用工具参考图同一条准入与预算链路，
+                        // 把缩略图直接挂到**本条用户消息**上，模型不必再先调一次工具。
+                        // 只给最新一条用户消息附图：旧消息里的 mediaId 仍在正文里，
+                        // 模型需要时能再调 `comfy_view_outputs`，不必每跑占满附图像素预算。
+                        if replay.inline_mentions
+                            && payload.get("kind").and_then(Value::as_str) == Some("gallery_media")
+                        {
+                            if let Some(batch) = crate::ai::reference_attach::plan(
+                                payload,
+                                replay.can_inline,
+                                replay.budget,
+                                replay.already,
+                            ) {
+                                images.extend(batch.images);
+                                image_notes.push(batch.text);
+                            }
+                        }
+                        if let Some(model_text) = payload.get("modelText").and_then(Value::as_str) {
+                            out.push_str(model_text);
+                        }
                     }
                 }
                 _ => {}
             }
         }
-        out
+        for note in image_notes {
+            if !out.trim().is_empty() {
+                out.push_str("\n\n");
+            }
+            out.push_str(&note);
+        }
+        (out, images)
     };
     // 附件块：进得了计划的变成真图片块 / 正文段，其余**全部**进"未随本次请求发送"那一句
-    let mut images: Vec<crate::provider::protocol::ChatImage> = Vec::new();
     let mut extracted: Vec<String> = Vec::new();
     let mut unsent: Vec<String> = Vec::new();
     for id in message

@@ -7,8 +7,7 @@ import 'dart:ui' as ui;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform;
-import 'package:flutter/rendering.dart'
-    show RenderAbstractViewport, RenderBox;
+import 'package:flutter/rendering.dart' show RenderAbstractViewport, RenderBox;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -116,6 +115,176 @@ String attachmentDisplayName(String raw, {required bool hasPreview}) {
     return hasPreview ? '图片附件' : '附件';
   }
   return name;
+}
+
+/// 已选画廊产物的只读快照：看缩略图、原文件名 / 类型 / 尺寸，不在这里改产物。
+Future<void> showGalleryMediaMentionDialog(
+  BuildContext context, {
+  required AiWorkspaceStore store,
+  required Map<String, dynamic> snapshot,
+}) {
+  final id = (snapshot['id'] as num?)?.toInt();
+  final title = (snapshot['title'] as String? ?? '').trim();
+  final original = (snapshot['originalName'] as String? ?? '').trim();
+  final fallback = id == null ? '画廊产物' : '#$id';
+  final name = title.isNotEmpty
+      ? title
+      : (original.isNotEmpty ? original : fallback);
+  final kind = (snapshot['kind'] as String? ?? '').toUpperCase();
+  final kindLabel = switch (kind) {
+    'IMAGE' => '图片',
+    'VIDEO' => '视频',
+    'AUDIO' => '音频',
+    _ => '产物',
+  };
+  final width = (snapshot['width'] as num?)?.toInt();
+  final height = (snapshot['height'] as num?)?.toInt();
+  final size = width != null && height != null ? '$width×$height' : '';
+  final nsfw = snapshot['nsfw'] == true;
+
+  Widget info(String label, String value) => Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          width: 84,
+          child: Text(
+            label,
+            style: const TextStyle(fontWeight: FontWeight.w600),
+          ),
+        ),
+        Expanded(child: SelectableText(value)),
+      ],
+    ),
+  );
+
+  return showDialog<void>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: Text('画廊产物 · $name'),
+      content: SizedBox(
+        width: 420,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (id != null) ...[
+                Center(
+                  child: _GalleryMediaThumb(
+                    store: store,
+                    mediaId: id,
+                    kind: kind,
+                    nsfw: nsfw,
+                    size: 200,
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+              info('类型', kindLabel),
+              if (original.isNotEmpty) info('原文件名', original),
+              if (size.isNotEmpty) info('尺寸', size),
+              if (id != null) info('编号', '#$id'),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(ctx).pop(),
+          child: const Text('关闭'),
+        ),
+      ],
+    ),
+  );
+}
+
+/// 画廊产物缩略图：图片走 `/thumb`，视频走 `/poster`，音频只有图标；
+/// 与消息附件一样随身带配对令牌，否则局域网下的设备会看到破图。
+class _GalleryMediaThumb extends StatelessWidget {
+  final AiWorkspaceStore store;
+  final int mediaId;
+  final String kind;
+  final bool nsfw;
+  final double size;
+
+  const _GalleryMediaThumb({
+    required this.store,
+    required this.mediaId,
+    required this.kind,
+    required this.nsfw,
+    required this.size,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final upper = kind.toUpperCase();
+    final url = _urlFor(upper);
+    final radius = (size / 7).clamp(6.0, 16.0).toDouble();
+    final fallback = Container(
+      color: AppSurfaces.fill(theme.colorScheme),
+      child: Center(
+        child: Icon(
+          switch (upper) {
+            'AUDIO' => Icons.graphic_eq,
+            'VIDEO' => Icons.movie_outlined,
+            _ => Icons.image_not_supported_outlined,
+          },
+          size: size * 0.35,
+          color: theme.colorScheme.outline,
+        ),
+      ),
+    );
+    final image = url == null
+        ? fallback
+        : Stack(
+            fit: StackFit.expand,
+            children: [
+              Image.network(
+                url,
+                headers: attachmentPreviewHeaders(),
+                fit: BoxFit.cover,
+                cacheWidth: (size * MediaQuery.devicePixelRatioOf(context))
+                    .round()
+                    .clamp(1, 512),
+                filterQuality: FilterQuality.low,
+                errorBuilder: (_, _, _) => fallback,
+              ),
+              if (upper == 'VIDEO')
+                Center(
+                  child: Icon(
+                    Icons.play_arrow_rounded,
+                    color: Colors.white,
+                    size: size * 0.45,
+                    shadows: const [
+                      Shadow(blurRadius: 3, color: Colors.black87),
+                    ],
+                  ),
+                ),
+            ],
+          );
+    return SizedBox(
+      width: size,
+      height: size,
+      child: NsfwBlur(
+        nsfw: nsfw,
+        revealKey: 'media:$mediaId',
+        borderRadius: BorderRadius.circular(radius),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(radius),
+          child: image,
+        ),
+      ),
+    );
+  }
+
+  String? _urlFor(String upper) {
+    if (upper == 'IMAGE') return store.mediaThumbUrlFor(mediaId);
+    if (upper == 'VIDEO') return store.mediaPosterUrlFor(mediaId);
+    return null;
+  }
 }
 
 /// 一张 `.json` 附件 → 工作流蓝图（发送前可编辑 / 发送后只读）。
@@ -522,7 +691,10 @@ class _AiHomePageState extends State<AiHomePage> {
   ///   · 换了会话 —— 由 [_resetScrollForConversation] 直接落到最新一条；
   ///   · 插进了新气泡（用户刚发的那条 / 上一轮刚落库的回复）—— 即使视口被翻上去过，
   ///     也回到最新一条。
-  void _afterContentChanged({bool switched = false, bool messagesChanged = false}) {
+  void _afterContentChanged({
+    bool switched = false,
+    bool messagesChanged = false,
+  }) {
     if (switched) return;
     if (!messagesChanged && !_atBottom) return;
     // 每一次通知都重新给"等布局"的帧数（上一次那几帧的余额不带过来）。
@@ -1874,7 +2046,10 @@ class _StickyScrollPosition extends ScrollPositionWithSingleContext {
 
   @override
   bool applyContentDimensions(double minScrollExtent, double maxScrollExtent) {
-    final applied = super.applyContentDimensions(minScrollExtent, maxScrollExtent);
+    final applied = super.applyContentDimensions(
+      minScrollExtent,
+      maxScrollExtent,
+    );
     // 布局刚"吸收"了一次总长：解锁并修正（修正本身推迟到帧后，见 `_adjustTo`）。
     onUnlock();
     onStabilize();
@@ -2498,6 +2673,9 @@ class _MessageBubble extends StatelessWidget {
     } else if (kind == 'regular_preset') {
       label = '常规预设';
       icon = Icons.text_snippet_outlined;
+    } else if (kind == 'gallery_media') {
+      label = '画廊产物';
+      icon = Icons.photo_library_outlined;
     } else if (kind == 'skill') {
       label = '技能';
       icon = Icons.auto_awesome_outlined;
@@ -2505,12 +2683,17 @@ class _MessageBubble extends StatelessWidget {
       label = '引用';
       icon = Icons.link;
     }
+    final snapshot = payload['snapshot'];
+    final keyPart =
+        kind == 'gallery_media' && snapshot is Map && snapshot['id'] != null
+        ? '${snapshot['id']}'
+        : name;
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
       child: Align(
         alignment: Alignment.centerLeft,
         child: InputChip(
-          key: ValueKey('mention-$kind-$name'),
+          key: ValueKey('mention-$kind-$keyPart'),
           avatar: Icon(icon, size: 16),
           label: Text('$label · $name'),
           visualDensity: VisualDensity.compact,
@@ -2530,6 +2713,16 @@ class _MessageBubble extends StatelessWidget {
     final snapshot = payload['snapshot'] is Map
         ? Map<String, dynamic>.from(payload['snapshot'] as Map)
         : const <String, dynamic>{};
+    if (kind == 'gallery_media') {
+      unawaited(
+        showGalleryMediaMentionDialog(
+          context,
+          store: store,
+          snapshot: snapshot,
+        ),
+      );
+      return;
+    }
     final title = kind == 'skill'
         ? '技能 · $name'
         : kind == 'style_card'
@@ -2876,9 +3069,7 @@ class _MessageBubble extends StatelessWidget {
                         const SizedBox(width: 6),
                         Expanded(
                           child: Text(
-                            hasPartialReply
-                                ? '已停止。已完成的部分还在，可以继续。'
-                                : '已停止。',
+                            hasPartialReply ? '已停止。已完成的部分还在，可以继续。' : '已停止。',
                             style: theme.textTheme.labelSmall?.copyWith(
                               color: theme.colorScheme.outline,
                             ),
@@ -3220,7 +3411,6 @@ class _ToolCallCardState extends State<_ToolCallCard> {
       ],
     );
   }
-
 
   /// 普通工具卡：状态头 + 需要时给「批准 / 拒绝」+ 展开后的参数 / 结果 / 说明。
   Widget _buildToolBody(
@@ -4389,6 +4579,7 @@ class _ComposerState extends State<_Composer> {
   @override
   void dispose() {
     _dropSub?.cancel();
+    _gallerySearchTimer?.cancel();
     _cardSearch.dispose();
     widget.controller.removeListener(_onControllerChanged);
     super.dispose();
@@ -4479,6 +4670,15 @@ class _ComposerState extends State<_Composer> {
   /// 当前页签：false = 角色卡，true = 画风卡。
   bool _cardsStyled = false;
 
+  /// 「画廊产物」页签与已选的画廊产物（发送时成为 `gallery_media` mention）。
+  bool _galleryTab = false;
+  List<MediaAsset> _galleryResults = const [];
+  final List<MediaAsset> _galleryPicks = [];
+  bool _galleryLoading = false;
+  String? _galleryError;
+  Timer? _gallerySearchTimer;
+  int _galleryRequestSeq = 0;
+
   bool _cardsLoading = false;
   String? _cardsError;
   String _cardQuery = '';
@@ -4489,7 +4689,11 @@ class _ComposerState extends State<_Composer> {
   /// 打开面板并（第一次）拉卡片库：**一次拉两类**，页签切换不再打请求。
   ///
   /// 失败不冒充"没有卡"：面板里如实显示错误（[`_cardsError`]）。
-  Future<void> _openCards({bool style = false, bool preset = false}) async {
+  Future<void> _openCards({
+    bool style = false,
+    bool preset = false,
+    bool gallery = false,
+  }) async {
     final phone =
         Theme.of(context).platform == TargetPlatform.android ||
         Theme.of(context).platform == TargetPlatform.iOS;
@@ -4519,14 +4723,17 @@ class _ComposerState extends State<_Composer> {
             child: SizedBox(
               height: height,
               child: _CardPickerSheet(
+                store: widget.store,
                 characters: _characters,
                 styles: _styles,
                 presets: _presets,
                 selectedCharacterIds: _characterCards.map((c) => c.id).toSet(),
                 selectedStyleId: _styleCard?.id,
                 selectedPresetId: _regularPreset?.id,
+                selectedGalleryIds: _galleryPicks.map((m) => m.id).toSet(),
                 initialStyleTab: style,
                 initialPresetTab: preset,
+                initialGalleryTab: gallery,
                 loading: _cardsLoading,
                 error: _cardsError,
                 presetError: _presetsError,
@@ -4544,6 +4751,11 @@ class _ComposerState extends State<_Composer> {
                   picked = true;
                   Navigator.of(ctx).pop();
                   unawaited(_chooseRegularPreset(preset));
+                },
+                onPickGallery: (media) {
+                  picked = true;
+                  _chooseGallery(media);
+                  Navigator.of(ctx).pop();
                 },
               ),
             ),
@@ -4569,17 +4781,24 @@ class _ComposerState extends State<_Composer> {
       return;
     }
 
+    if (gallery) {
+      _gallerySearchTimer?.cancel();
+      _cardQuery = '';
+      _cardSearch.clear();
+    }
     setState(() {
       _cardsOpen = true;
       // 与 `/` 菜单互斥：同一时刻只留一个弹层（否则两个叠在一起必溢出）
       _slashQuery = null;
       _presetsTab = preset;
-      _cardsStyled = style && !preset;
+      _cardsStyled = style && !preset && !gallery;
+      _galleryTab = gallery;
       _cardsError = null;
     });
     await Future.wait([
       _ensureCards(refresh: true),
       if (preset) _ensurePresets(refresh: true),
+      if (gallery) _loadGallery(),
     ]);
   }
 
@@ -4662,7 +4881,49 @@ class _ComposerState extends State<_Composer> {
     }
   }
 
+  /// 拉一次画廊产物（最近 80 条；有关键词时由后端按标题 / 文件名 / 提示词搜全部）。
+  ///
+  /// 每次切换或打开「画廊产物」页签都重拉：可能刚有新产物入库，或旧条目被改过名。
+  Future<void> _loadGallery({String? query}) async {
+    final request = ++_galleryRequestSeq;
+    final keyword = (query ?? _cardQuery).trim();
+    setState(() {
+      _galleryLoading = true;
+      _galleryError = null;
+    });
+    try {
+      final media = await widget.store.listGalleryMedia(query: keyword);
+      if (!mounted || request != _galleryRequestSeq) return;
+      setState(() {
+        _galleryResults = media;
+        _galleryLoading = false;
+        // 已选条目换成刚拉到的新对象，标题 / 标记变化后下一次发送用最新版。
+        final byId = {for (final item in media) item.id: item};
+        for (var i = 0; i < _galleryPicks.length; i++) {
+          final fresh = byId[_galleryPicks[i].id];
+          if (fresh != null) _galleryPicks[i] = fresh;
+        }
+      });
+    } catch (e) {
+      if (!mounted || request != _galleryRequestSeq) return;
+      setState(() {
+        _galleryLoading = false;
+        _galleryError = '读不到画廊产物，$e';
+      });
+    }
+  }
+
+  void _onCardQueryChanged(String value) {
+    setState(() => _cardQuery = value);
+    if (!_galleryTab) return;
+    _gallerySearchTimer?.cancel();
+    _gallerySearchTimer = Timer(const Duration(milliseconds: 300), () {
+      if (mounted) unawaited(_loadGallery());
+    });
+  }
+
   void _closeCards() {
+    _gallerySearchTimer?.cancel();
     setState(() {
       _cardsOpen = false;
       _cardQuery = '';
@@ -4712,6 +4973,35 @@ class _ComposerState extends State<_Composer> {
       );
     }
     // 焦点交回输入框：选完就能直接写要求（老手感），面板留着 —— 想再加一张点一下就行。
+    widget.focusNode.requestFocus();
+  }
+
+  /// 点一条画廊产物：切换选中并收起面板（再引用一条时重新打开 `@`）。
+  void _chooseGallery(MediaAsset media) {
+    _gallerySearchTimer?.cancel();
+    setState(() {
+      final index = _galleryPicks.indexWhere((item) => item.id == media.id);
+      if (index >= 0) {
+        _galleryPicks.removeAt(index);
+      } else {
+        _galleryPicks.add(media);
+      }
+      _cardQuery = '';
+      _cardSearch.clear();
+      _cardsOpen = false;
+      _galleryTab = false;
+    });
+    widget.focusNode.requestFocus();
+    // 从键盘 `@` 进入的路径：移除行末查询词，只保留已输入的正文。
+    final text = widget.controller.text;
+    final trigger = RegExp(r'(?:^|\s)@[^\s@]*$').firstMatch(text);
+    if (trigger != null) {
+      final next = text.substring(0, trigger.start).trimRight();
+      widget.controller.value = TextEditingValue(
+        text: next,
+        selection: TextSelection.collapsed(offset: next.length),
+      );
+    }
     widget.focusNode.requestFocus();
   }
 
@@ -4976,6 +5266,18 @@ class _ComposerState extends State<_Composer> {
         ),
       );
     }
+    for (final media in _galleryPicks) {
+      final block = galleryMediaMentionModelText(media);
+      blocks.add(block);
+      mentions.add(
+        OutgoingMention(
+          kind: 'gallery_media',
+          name: galleryMediaMentionName(media),
+          modelText: block,
+          snapshot: galleryMediaMentionSnapshot(media),
+        ),
+      );
+    }
     if (invoked != null) {
       mentions.add(OutgoingMention(kind: 'skill', name: invoked.name));
     }
@@ -5099,7 +5401,8 @@ class _ComposerState extends State<_Composer> {
     final cards =
         _characterCards.length +
         (_styleCard != null ? 1 : 0) +
-        (_regularPreset != null ? 1 : 0);
+        (_regularPreset != null ? 1 : 0) +
+        (_galleryPicks.isNotEmpty ? 1 : 0);
     // 已选卡片改成**一行横向滚动**，所以只占一行的高度。
     final chips = cards == 0 ? 0.0 : 52.0;
     // 底行 76 + 卡片行 52 + 输入区上下留白 20 + 余量 20
@@ -5330,8 +5633,8 @@ class _ComposerState extends State<_Composer> {
                       // 桌面才提示这套快捷键。
                       hintText: switch (defaultTargetPlatform) {
                         TargetPlatform.android || TargetPlatform.iOS =>
-                          '描述你的生图需求。/ 可以调用 Skill，@ 可以插入角色卡（可多张）、画风卡或常规预设。',
-                        _ => '描述你的生图需求。/ 可以调用 Skill，@ 可以插入角色卡（可多张）、画风卡或常规预设。Enter 发送，Shift+Enter 换行。',
+                          '描述你的生图需求。/ 可以调用 Skill，@ 可以插入角色卡（可多张）、画风卡、常规预设或画廊产物。',
+                        _ => '描述你的生图需求。/ 可以调用 Skill，@ 可以插入角色卡（可多张）、画风卡、常规预设或画廊产物。Enter 发送，Shift+Enter 换行。',
                       },
                       border: inputBorder,
                       // 未聚焦时的边界：主题里的 `enabledBorder` 是 `BorderSide.none`
@@ -5348,7 +5651,8 @@ class _ComposerState extends State<_Composer> {
             // 底行，长文本只在输入框内部滚动。
             if (_characterCards.isNotEmpty ||
                 _styleCard != null ||
-                _regularPreset != null)
+                _regularPreset != null ||
+                _galleryPicks.isNotEmpty)
               _cardChips(theme),
             const SizedBox(height: 8),
             // 底行排版约束：
@@ -5636,6 +5940,7 @@ class _ComposerState extends State<_Composer> {
           if (v == 'camera') _takePhoto();
           if (v == 'cards') _openCards();
           if (v == 'presets') _openCards(preset: true);
+          if (v == 'gallery') _openCards(gallery: true);
           if (v == 'sheet') _startCardFromSheet();
           if (v == 'workflow') widget.onPickWorkflow?.call();
         },
@@ -5675,6 +5980,11 @@ class _ComposerState extends State<_Composer> {
             icon: Icons.text_snippet_outlined,
             label: '常规预设…',
           ),
+          const MenuOption(
+            value: 'gallery',
+            icon: Icons.photo_library_outlined,
+            label: '画廊产物…',
+          ),
           // 从设定图建卡（2026-11-04）：选图 → 新会话 → AI 逐部位带图来问。
           // 2026-11-15 起手机也能走：本地模型问完后用 `save_character_card` 写桌面卡片库。
           const MenuOption(
@@ -5688,7 +5998,7 @@ class _ComposerState extends State<_Composer> {
         // （尺寸不统一）。统一外形后，间距只由
         // `FilterChipRow.spacing` 一个值决定。
         button: (context, controller, isOpen) => Tooltip(
-          message: '添加附件 / 插入卡片或预设（@）',
+          message: '添加附件 / 插入卡片、预设或画廊产物（@）',
           child: InkWell(
             borderRadius: BorderRadius.circular(8),
             onTap: () =>
@@ -5718,13 +6028,15 @@ class _ComposerState extends State<_Composer> {
     ];
   }
 
-  /// 卡片面板：搜索 + 角色卡 / 画风卡两个页签 + 列表。
+  /// 卡片面板：搜索 + 角色卡 / 画风卡 / 常规预设 / 画廊产物页签 + 列表。
   ///
   /// 位置与 `/` 菜单一致（输入框上方），不铺遮罩：同一条理由 —— 弹出层不该吃掉
   /// 整页的滚轮 / 拖动（`AppMenuButton` 那条约定的同源问题）。
   Widget _cardsPanel(ThemeData theme) {
     final presetsTab = _presetsTab;
-    final cards = _cardsStyled ? _styles : _characters;
+    final galleryTab = _galleryTab;
+    final cardsStyled = _cardsStyled;
+    final cards = cardsStyled ? _styles : _characters;
     final query = _cardQuery.trim().toLowerCase();
     // 按空白分词：输入 "波普 平涂" 时两段都要命中，而不是拿整串去 contains
     //（整串 contains 在词之间隔了空格时永远查不到）。
@@ -5744,6 +6056,17 @@ class _ComposerState extends State<_Composer> {
             final haystack =
                 '${p.title} ${p.positivePrompt} ${p.negativePrompt ?? ''} '
                         '${p.checkpoint ?? ''}'
+                    .toLowerCase();
+            return tokens.every((token) => haystack.contains(token));
+          }).toList();
+    final shownGallery = tokens.isEmpty
+        ? _galleryResults
+        : _galleryResults.where((media) {
+            final haystack =
+                '${media.title} ${media.originalName} ${media.notes ?? ''} '
+                        '${media.promptTitle ?? ''} '
+                        '${media.promptPositive ?? ''} '
+                        '${media.promptNegative ?? ''}'
                     .toLowerCase();
             return tokens.every((token) => haystack.contains(token));
           }).toList();
@@ -5778,29 +6101,53 @@ class _ComposerState extends State<_Composer> {
             children: [
               Row(
                 children: [
-                  _cardsTab(theme, '角色卡', !presetsTab && !_cardsStyled, () {
+                  _cardsTab(
+                    theme,
+                    '角色卡',
+                    !presetsTab && !galleryTab && !cardsStyled,
+                    () {
+                      setState(() {
+                        _presetsTab = false;
+                        _galleryTab = false;
+                        _cardsStyled = false;
+                        _cardQuery = '';
+                        _cardSearch.clear();
+                      });
+                    },
+                  ),
+                  _cardsTab(
+                    theme,
+                    '画风卡',
+                    !presetsTab && !galleryTab && cardsStyled,
+                    () {
+                      setState(() {
+                        _presetsTab = false;
+                        _galleryTab = false;
+                        _cardsStyled = true;
+                        _cardQuery = '';
+                        _cardSearch.clear();
+                      });
+                    },
+                  ),
+                  _cardsTab(theme, '常规预设', presetsTab, () {
                     setState(() {
-                      _presetsTab = false;
+                      _presetsTab = true;
+                      _galleryTab = false;
                       _cardsStyled = false;
                       _cardQuery = '';
                       _cardSearch.clear();
                     });
+                    unawaited(_ensurePresets(refresh: true));
                   }),
-                  _cardsTab(theme, '画风卡', !presetsTab && _cardsStyled, () {
+                  _cardsTab(theme, '画廊产物', galleryTab, () {
                     setState(() {
                       _presetsTab = false;
-                      _cardsStyled = true;
+                      _galleryTab = true;
+                      _cardsStyled = false;
                       _cardQuery = '';
                       _cardSearch.clear();
                     });
-                  }),
-                  _cardsTab(theme, '常规预设', presetsTab, () {
-                    setState(() {
-                      _presetsTab = true;
-                      _cardQuery = '';
-                      _cardSearch.clear();
-                    });
-                    _ensurePresets(refresh: true);
+                    unawaited(_loadGallery(query: ''));
                   }),
                   const Spacer(),
                   // 多选时把"已经选了几张"说清楚（面板不会自动收起）。
@@ -5814,7 +6161,19 @@ class _ComposerState extends State<_Composer> {
                         ),
                       ),
                     )
-                  else if (!presetsTab && _characterCards.isNotEmpty)
+                  else if (galleryTab && _galleryPicks.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 4),
+                      child: Text(
+                        '画廊产物 ${_galleryPicks.length} 条',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: theme.colorScheme.primary,
+                        ),
+                      ),
+                    )
+                  else if (!presetsTab &&
+                      !galleryTab &&
+                      _characterCards.isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.only(right: 4),
                       child: Text(
@@ -5824,7 +6183,7 @@ class _ComposerState extends State<_Composer> {
                         ),
                       ),
                     ),
-                  if (_cardsLoading || _presetsLoading)
+                  if (_cardsLoading || _presetsLoading || _galleryLoading)
                     const Padding(
                       padding: EdgeInsets.only(right: 8),
                       child: SizedBox(
@@ -5858,15 +6217,21 @@ class _ComposerState extends State<_Composer> {
                       minWidth: 30,
                       minHeight: 30,
                     ),
-                    hintText: presetsTab ? '搜预设标题 / 正文 / 底模' : '搜卡片名 / 正文',
+                    hintText: galleryTab
+                        ? '搜画廊产物标题 / 文件名 / 提示词'
+                        : presetsTab
+                        ? '搜预设标题 / 正文 / 底模'
+                        : '搜卡片名 / 正文',
                     hintStyle: theme.textTheme.bodySmall,
                     border: const OutlineInputBorder(),
                   ),
-                  onChanged: (v) => setState(() => _cardQuery = v),
+                  onChanged: _onCardQueryChanged,
                 ),
               ),
               Expanded(
-                child: presetsTab
+                child: galleryTab
+                    ? _galleryBody(theme, shownGallery)
+                    : presetsTab
                     ? _presetsBody(theme, shownPresets)
                     : _cardsBody(theme, shown),
               ),
@@ -5943,6 +6308,83 @@ class _ComposerState extends State<_Composer> {
               ? Icon(Icons.check, size: 18, color: theme.colorScheme.primary)
               : null,
           onTap: () => _chooseRegularPreset(preset),
+        );
+      },
+    );
+  }
+
+  /// 画廊产物列表（`@` 面板第四页签）。
+  Widget _galleryBody(ThemeData theme, List<MediaAsset> shown) {
+    if (_galleryError != null) {
+      return Padding(
+        padding: const EdgeInsets.all(12),
+        child: Text(
+          _galleryError!,
+          style: theme.textTheme.labelSmall?.copyWith(
+            color: theme.colorScheme.error,
+          ),
+        ),
+      );
+    }
+    if (_galleryLoading) {
+      return const Center(
+        child: SizedBox(
+          width: 18,
+          height: 18,
+          child: CircularProgressIndicator(strokeWidth: 2),
+        ),
+      );
+    }
+    if (shown.isEmpty) {
+      return Center(
+        child: Text(
+          _cardQuery.trim().isEmpty ? '画廊里还没有已登记的产物。' : '没有匹配的画廊产物',
+          style: theme.textTheme.labelSmall?.copyWith(
+            color: theme.colorScheme.outline,
+          ),
+        ),
+      );
+    }
+    return ListView.builder(
+      padding: EdgeInsets.zero,
+      itemCount: shown.length,
+      itemBuilder: (context, i) {
+        final media = shown[i];
+        final selected = _galleryPicks.any((item) => item.id == media.id);
+        final size = media.width != null && media.height != null
+            ? ' · ${media.width}×${media.height}'
+            : '';
+        final original = media.originalName.trim();
+        final subtitle = [
+          '${media.kind.label}$size',
+          if (original.isNotEmpty) original,
+        ].join(' · ');
+        return ListTile(
+          dense: true,
+          visualDensity: VisualDensity.compact,
+          leading: _GalleryMediaThumb(
+            store: widget.store,
+            mediaId: media.id,
+            kind: media.kind.wire,
+            nsfw: media.nsfw,
+            size: 44,
+          ),
+          title: Text(
+            galleryMediaMentionName(media),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.labelMedium,
+          ),
+          subtitle: Text(
+            subtitle,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.labelSmall,
+          ),
+          trailing: selected
+              ? Icon(Icons.check, size: 18, color: theme.colorScheme.primary)
+              : null,
+          onTap: () => _chooseGallery(media),
         );
       },
     );
@@ -6105,6 +6547,30 @@ class _ComposerState extends State<_Composer> {
           ),
           onDeleted: () => setState(
             () => _characterCards.removeWhere((c) => c.id == card.id),
+          ),
+        ),
+      for (final media in _galleryPicks)
+        InputChip(
+          key: ValueKey('gallery-media-chip-${media.id}'),
+          avatar: Icon(
+            Icons.photo_library_outlined,
+            size: 16,
+            color: theme.colorScheme.primary,
+          ),
+          label: Text(
+            '画廊产物 · ${galleryMediaMentionName(media)}',
+            style: theme.textTheme.labelSmall,
+          ),
+          visualDensity: VisualDensity.compact,
+          onPressed: () => unawaited(
+            showGalleryMediaMentionDialog(
+              context,
+              store: widget.store,
+              snapshot: galleryMediaMentionSnapshot(media),
+            ),
+          ),
+          onDeleted: () => setState(
+            () => _galleryPicks.removeWhere((m) => m.id == media.id),
           ),
         ),
     ];
@@ -6409,12 +6875,15 @@ class _ComposerState extends State<_Composer> {
     if (sendable &&
         (_characterCards.isNotEmpty ||
             _styleCard != null ||
-            _regularPreset != null)) {
+            _regularPreset != null ||
+            _galleryPicks.isNotEmpty)) {
+      _gallerySearchTimer?.cancel();
       setState(() {
         _characterCards.clear();
         _styleCard = null;
         _regularPreset = null;
         _regularPresetUse = null;
+        _galleryPicks.clear();
         _cardsOpen = false;
       });
     }
@@ -7935,36 +8404,44 @@ class _PendingApprovalsState extends State<_PendingApprovals> {
 /// 放回输入区会与键盘争用高度，只能二选一。弹层是独立路由：自有高度（约 2/3 屏）、
 /// 独立滚动，键盘弹起时整体上移，列表始终可见、可点击。
 class _CardPickerSheet extends StatefulWidget {
+  final AiWorkspaceStore store;
   final List<CharacterCard> characters;
   final List<StyleCard> styles;
   final List<Prompt> presets;
   final Set<int> selectedCharacterIds;
   final int? selectedStyleId;
   final int? selectedPresetId;
+  final Set<int> selectedGalleryIds;
   final bool initialStyleTab;
   final bool initialPresetTab;
+  final bool initialGalleryTab;
   final bool loading;
   final String? error;
   final String? presetError;
   final ValueChanged<CharacterCard> onPickCharacter;
   final ValueChanged<StyleCard> onPickStyle;
   final ValueChanged<Prompt> onPickPreset;
+  final ValueChanged<MediaAsset> onPickGallery;
 
   const _CardPickerSheet({
+    required this.store,
     required this.characters,
     required this.styles,
     required this.presets,
     required this.selectedCharacterIds,
     required this.selectedStyleId,
     required this.selectedPresetId,
+    required this.selectedGalleryIds,
     required this.initialStyleTab,
     required this.initialPresetTab,
+    required this.initialGalleryTab,
     required this.loading,
     required this.error,
     required this.presetError,
     required this.onPickCharacter,
     required this.onPickStyle,
     required this.onPickPreset,
+    required this.onPickGallery,
   });
 
   @override
@@ -7972,14 +8449,28 @@ class _CardPickerSheet extends StatefulWidget {
 }
 
 class _CardPickerSheetState extends State<_CardPickerSheet> {
-  late int _tabIndex = widget.initialPresetTab
+  late int _tabIndex = widget.initialGalleryTab
+      ? 3
+      : widget.initialPresetTab
       ? 2
       : (widget.initialStyleTab ? 1 : 0);
   final TextEditingController _search = TextEditingController();
   String _query = '';
+  List<MediaAsset> _gallery = const [];
+  bool _galleryLoading = false;
+  String? _galleryError;
+  Timer? _gallerySearchTimer;
+  int _gallerySearchSeq = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    if (_tabIndex == 3) unawaited(_loadGallery());
+  }
 
   @override
   void dispose() {
+    _gallerySearchTimer?.cancel();
     _search.dispose();
     super.dispose();
   }
@@ -8023,13 +8514,77 @@ class _CardPickerSheetState extends State<_CardPickerSheet> {
     }).toList();
   }
 
+  List<MediaAsset> get _filteredGallery {
+    final tokens = _query
+        .trim()
+        .toLowerCase()
+        .split(RegExp(r'\s+'))
+        .where((t) => t.isNotEmpty)
+        .toList();
+    if (tokens.isEmpty) return _gallery;
+    return _gallery.where((media) {
+      final haystack =
+          '${media.title} ${media.originalName} ${media.notes ?? ''} '
+                  '${media.promptTitle ?? ''} '
+                  '${media.promptPositive ?? ''} '
+                  '${media.promptNegative ?? ''}'
+              .toLowerCase();
+      return tokens.every((token) => haystack.contains(token));
+    }).toList();
+  }
+
+  Future<void> _loadGallery() async {
+    final seq = ++_gallerySearchSeq;
+    setState(() {
+      _galleryLoading = true;
+      _galleryError = null;
+    });
+    try {
+      final items = await widget.store.listGalleryMedia(query: _query.trim());
+      if (!mounted || seq != _gallerySearchSeq) return;
+      setState(() {
+        _gallery = items;
+        _galleryLoading = false;
+      });
+    } catch (e) {
+      if (!mounted || seq != _gallerySearchSeq) return;
+      setState(() {
+        _galleryLoading = false;
+        _galleryError = '读不到画廊产物，$e';
+      });
+    }
+  }
+
+  void _switchTab(int index) {
+    if (_tabIndex != index) {
+      _gallerySearchTimer?.cancel();
+      setState(() => _tabIndex = index);
+    }
+    if (index == 3 && !_galleryLoading) unawaited(_loadGallery());
+  }
+
+  void _onSearchChanged(String value) {
+    setState(() => _query = value);
+    if (_tabIndex != 3) return;
+    _gallerySearchTimer?.cancel();
+    _gallerySearchTimer = Timer(const Duration(milliseconds: 300), () {
+      if (mounted && _tabIndex == 3) unawaited(_loadGallery());
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final count = widget.selectedCharacterIds.length;
+    final count = _tabIndex == 3
+        ? widget.selectedGalleryIds.length
+        : widget.selectedCharacterIds.length;
     final shown = _tabIndex == 1
         ? _styles.length
-        : (_tabIndex == 2 ? _presets.length : _characters.length);
+        : (_tabIndex == 2
+              ? _presets.length
+              : (_tabIndex == 3
+                    ? _filteredGallery.length
+                    : _characters.length));
     final border = AppSurfaces.raisedBorder(theme.colorScheme);
     return Material(
       // 这是"卡片选择"面板（弹在输入区上方），与底部面板同属"浮在页面上的面"，
@@ -8046,30 +8601,37 @@ class _CardPickerSheetState extends State<_CardPickerSheet> {
             padding: const EdgeInsets.fromLTRB(12, 8, 4, 0),
             child: Row(
               children: [
-                _tab(
-                  theme,
-                  '角色卡',
-                  _tabIndex == 0,
-                  () => setState(() => _tabIndex = 0),
+                Expanded(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        _tab(theme, '角色卡', _tabIndex == 0, () => _switchTab(0)),
+                        _tab(theme, '画风卡', _tabIndex == 1, () => _switchTab(1)),
+                        _tab(
+                          theme,
+                          '常规预设',
+                          _tabIndex == 2,
+                          () => _switchTab(2),
+                        ),
+                        _tab(
+                          theme,
+                          '画廊产物',
+                          _tabIndex == 3,
+                          () => _switchTab(3),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
-                _tab(
-                  theme,
-                  '画风卡',
-                  _tabIndex == 1,
-                  () => setState(() => _tabIndex = 1),
-                ),
-                _tab(
-                  theme,
-                  '常规预设',
-                  _tabIndex == 2,
-                  () => setState(() => _tabIndex = 2),
-                ),
-                const Spacer(),
                 if (count > 0)
-                  Text(
-                    '已选 $count 张',
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: theme.colorScheme.primary,
+                  Padding(
+                    padding: const EdgeInsets.only(left: 4),
+                    child: Text(
+                      _tabIndex == 3 ? '已选 $count 条' : '已选 $count 张',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: theme.colorScheme.primary,
+                      ),
                     ),
                   ),
                 IconButton(
@@ -8096,11 +8658,15 @@ class _CardPickerSheetState extends State<_CardPickerSheet> {
                   minWidth: 30,
                   minHeight: 30,
                 ),
-                hintText: _tabIndex == 2 ? '搜预设标题 / 正文 / 底模' : '搜卡片名 / 正文',
+                hintText: _tabIndex == 3
+                    ? '搜画廊产物标题 / 文件名 / 提示词'
+                    : _tabIndex == 2
+                    ? '搜预设标题 / 正文 / 底模'
+                    : '搜卡片名 / 正文',
                 hintStyle: theme.textTheme.bodySmall,
                 border: const OutlineInputBorder(),
               ),
-              onChanged: (v) => setState(() => _query = v),
+              onChanged: _onSearchChanged,
             ),
           ),
           Expanded(child: _body(theme, shown)),
@@ -8123,6 +8689,7 @@ class _CardPickerSheetState extends State<_CardPickerSheet> {
   }
 
   Widget _body(ThemeData theme, int shown) {
+    if (_tabIndex == 3) return _galleryBody(theme);
     final presetTab = _tabIndex == 2;
     if (widget.loading) {
       return const Center(child: CircularProgressIndicator());
@@ -8203,6 +8770,74 @@ class _CardPickerSheetState extends State<_CardPickerSheet> {
           selected: widget.selectedCharacterIds.contains(card.id),
           icon: Icons.badge_outlined,
           onTap: () => widget.onPickCharacter(card),
+        );
+      },
+    );
+  }
+
+  Widget _galleryBody(ThemeData theme) {
+    if (_galleryLoading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_galleryError != null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Text(
+            _galleryError!,
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.error,
+            ),
+          ),
+        ),
+      );
+    }
+    final items = _filteredGallery;
+    if (items.isEmpty) {
+      return Center(
+        child: Text(
+          _query.trim().isEmpty ? '画廊里还没有已登记的产物' : '没有匹配的画廊产物',
+          style: theme.textTheme.bodySmall,
+        ),
+      );
+    }
+    return ListView.builder(
+      padding: const EdgeInsets.fromLTRB(4, 0, 4, 16),
+      itemCount: items.length,
+      itemBuilder: (context, i) {
+        final media = items[i];
+        final size = media.width != null && media.height != null
+            ? ' · ${media.width}×${media.height}'
+            : '';
+        final original = media.originalName.trim();
+        final subtitle = [
+          '${media.kind.label}$size',
+          if (original.isNotEmpty) original,
+        ].join(' · ');
+        return ListTile(
+          leading: _GalleryMediaThumb(
+            store: widget.store,
+            mediaId: media.id,
+            kind: media.kind.wire,
+            nsfw: media.nsfw,
+            size: 44,
+          ),
+          title: Text(
+            galleryMediaMentionName(media),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          subtitle: Text(
+            subtitle,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.bodySmall,
+          ),
+          trailing: widget.selectedGalleryIds.contains(media.id)
+              ? Icon(Icons.check, color: theme.colorScheme.primary)
+              : null,
+          onTap: () => widget.onPickGallery(media),
         );
       },
     );

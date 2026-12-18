@@ -354,9 +354,8 @@ class AiApiClient {
   Future<AiSessionState> sessionState(String conversationId) async {
     final json = Map<String, dynamic>.from(
       await _get(
-            '/api/ai/conversations/${Uri.encodeComponent(conversationId)}/state',
-          )
-          as Map,
+        '/api/ai/conversations/${Uri.encodeComponent(conversationId)}/state',
+      ) as Map,
     );
     final readError = (json['readError'] ?? '').toString().trim();
     if (readError.isNotEmpty) {
@@ -483,10 +482,11 @@ class AiApiClient {
   Future<void> deleteStyleCardExample(int id, int mediaId) async =>
       _send('DELETE', '/api/ai/style-cards/$id/examples/$mediaId');
 
-  /// 卡片"管理示例"选择器用的画廊列表（最近 60 条；可按关键字搜）。
+  /// 画廊产物的只读搜索（`@` 菜单引用 / 卡片管理示例共用）。
   ///
-  /// 这不是第二个画廊 —— 只给卡片页挑示例用，所以只读、不带筛选状态。
-  Future<List<MediaAsset>> searchMediaForExamples({
+  /// 这不是第二个画廊：只读、不带画廊筛选状态；有关键词时由后端搜全部，
+  /// 默认只取最近 `size` 条。
+  Future<List<MediaAsset>> searchGalleryMedia({
     String? query,
     int size = 60,
   }) async {

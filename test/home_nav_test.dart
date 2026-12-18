@@ -308,7 +308,7 @@ void main() {
       );
       expect(send.top, greaterThanOrEqualTo(0));
       // 附件入口也要在：底行整排都在可视区里
-      expect(find.byTooltip('添加附件 / 插入卡片或预设（@）'), findsOneWidget);
+      expect(find.byTooltip('添加附件 / 插入卡片、预设或画廊产物（@）'), findsOneWidget);
 
       // 收掉页面（审批横幅 / 同步轮询会挂定时器），避免用例结束时报"Timer 还在"
       await tester.pumpWidget(const SizedBox());
