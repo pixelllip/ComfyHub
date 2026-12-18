@@ -478,18 +478,28 @@ class AppMotion {
 ///
 /// ## 为什么要单独定制字体
 ///
-/// Flutter 在 Windows 上的默认字体族是 **Segoe UI**，它**不含中文字形**，
-/// 中文只能靠引擎的系统兜底去挑一个字体。这会带来两个后果：
-///   1. 中英混排时字形风格不统一，中文明显偏细、发虚；
+/// 英文 / 拉丁文字统一使用随包内置的 **Google Sans**（[latinFontFamily]，
+/// 含 400~700 四档字重与对应斜体，见 `pubspec.yaml` 的 `fonts`）。中文仍走
+/// [cjkFallback]，桌面端首选思源黑体。这样做的原因：
+///   1. Flutter 在 Windows 上的默认字体族是 **Segoe UI**，它**不含中文字形**，
+///      中文只能靠引擎的系统兜底去挑一个字体，中英混排时字形风格不统一；
 ///   2. Material 3 的默认字号 / 字距是按 Roboto（拉丁字体）调的
 ///      （bodyMedium 14px + letterSpacing 0.25），套到方块字上会显得又小又挤。
+///      换用 Google Sans 后仍沿用原来的中文字号、行高与字重补偿。
 ///
 /// 所以这里做三件事：
-///   · 显式指定中文字体族（**思源黑体**，见 [cjkFallback]），并按平台给一串兜底；
+///   · 英文显式指定 [latinFontFamily]，中文按 [cjkFallback] 给一串兜底；
 ///   · 把字距归零、行高放到 1.5~1.6（中文需要更大的行距才不挤）；
 ///   · 小字号统一提高一档字重，让笔画在低分屏上也立得住。
 class AppTheme {
   AppTheme._();
+
+  /// 英文 / 拉丁文字默认字体族。
+  ///
+  /// 字体文件随包内置（`assets/fonts/`），不依赖系统是否安装；常规与斜体、
+  /// 400~700 字重都已在 `pubspec.yaml` 登记。Google Sans 不含中文字形，
+  /// 中文必须由 [cjkFallback] 接手，不要再把兜底链删掉。
+  static const String latinFontFamily = 'Google Sans';
 
   /// 默认种子色（深紫）。系统拿不到强调色时用它；**存量外观就是这一套**。
   ///
@@ -499,7 +509,8 @@ class AppTheme {
 
   /// 中文兜底字体链。按优先级排列，缺哪个会自动往后找。
   ///
-  /// 第一位是**思源黑体**（Source Han Sans / Noto Sans SC 是同一套字形的两个名字）：
+  /// [latinFontFamily] 只覆盖拉丁等非中文字形，中文由这里接手。第一位是
+  /// **思源黑体**（Source Han Sans / Noto Sans SC 是同一套字形的两个名字）：
   /// 桌面端装上就用它；没装则退到系统自带的 YaHei / PingFang，行为与以前一致。
   static const List<String> cjkFallback = <String>[
     'Source Han Sans SC', // 思源黑体（Adobe 名）
@@ -515,20 +526,11 @@ class AppTheme {
     'sans-serif',
   ];
 
-  /// 各平台首选字体。返回 null 表示交给系统默认（Android / iOS 自带的中文都不错）。
-  static String? primaryFontFamily() {
-    if (kIsWeb) return null;
-    try {
-      // 桌面端统一使用思源黑体：已安装时生效，未安装时沿 [cjkFallback]
-      // 回退到 YaHei，不会出现"字体名不存在 → 方块"。
-      if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
-        return 'Source Han Sans SC';
-      }
-    } catch (_) {
-      // 平台判断在个别环境会抛异常，忽略
-    }
-    return null;
-  }
+  /// 各平台首选字体：英文 / 拉丁文字一律使用随包的 [latinFontFamily]。
+  ///
+  /// 中文由 [cjkFallback] 接手，所以移动端 / Web 也不再返回 null 交给系统默认，
+  /// 各端看到的英文是同一套 Google Sans。
+  static String primaryFontFamily() => latinFontFamily;
 
   static ThemeData build(
     Brightness brightness, {
@@ -586,8 +588,15 @@ class AppTheme {
     // 不用于底色 / 卡片。
     final navBackground = AppSurfaces.navigation(scheme);
 
-    final base = ThemeData(useMaterial3: true, colorScheme: scheme);
     final family = primaryFontFamily();
+    // 把字体族也写进 base：[_tune] 没有逐个列出的那三档大标题
+    // （displayLarge / displayMedium / headlineLarge）同样落到 Google Sans。
+    final base = ThemeData(
+      useMaterial3: true,
+      colorScheme: scheme,
+      fontFamily: family,
+      fontFamilyFallback: cjkFallback,
+    );
 
     // 移动端才用 sparkle 水波纹（Android 12+ 的 M3 手感）；桌面上它是没必要的
     // shader 开销，保持 ripple。

@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../core/theme.dart';
 import '../core/workflow_blueprint.dart';
 
 /// 一次绘制实际绘制的元素数量（**供测试用例使用**，不面向界面）。
@@ -1158,6 +1159,8 @@ class BlueprintPainter extends CustomPainter {
       text: TextSpan(
         text: label,
         style: TextStyle(
+          fontFamily: AppTheme.latinFontFamily,
+          fontFamilyFallback: AppTheme.cjkFallback,
           color: Colors.white,
           fontSize: 9,
           fontWeight: FontWeight.bold,
@@ -1211,6 +1214,8 @@ class BlueprintPainter extends CustomPainter {
   // -------------------------------------------------------------------------
 
   TextStyle _style(Color color, double size, {bool bold = false}) => TextStyle(
+    fontFamily: AppTheme.latinFontFamily,
+    fontFamilyFallback: AppTheme.cjkFallback,
     color: color,
     fontSize: size,
     fontWeight: bold ? FontWeight.w600 : FontWeight.normal,
