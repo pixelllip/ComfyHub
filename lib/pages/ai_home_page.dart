@@ -3314,8 +3314,6 @@ class _ToolCallCardState extends State<_ToolCallCard> {
     final body = skillBodyFor(skill, widget.call.resultText);
     showDialog<void>(
       context: context,
-      // 标题栏右侧的关闭键已经给了明确的出口；点外面就关，会让"正读到一半"误触。
-      barrierDismissible: false,
       builder: (_) => SkillDetailDialog(skill: skill, body: body),
     );
   }

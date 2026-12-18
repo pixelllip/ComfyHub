@@ -295,6 +295,7 @@ class _DataDirSettingsPageState extends State<DataDirSettingsPage> {
     final cancelled = <bool>[false];
     final progress = ValueNotifier<MigrationProgress?>(null);
     final nav = Navigator.of(context, rootNavigator: true);
+    BuildContext? progressDialogContext;
 
     setState(() {
       _busy = true;
@@ -304,69 +305,86 @@ class _DataDirSettingsPageState extends State<DataDirSettingsPage> {
     unawaited(
       showDialog<void>(
         context: context,
-        barrierDismissible: false,
-        builder: (dialogContext) => AlertDialog(
-          title: const Text('正在搬运'),
-          content: SizedBox(
-            width: 460,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('现在的位置是 $from'),
-                const SizedBox(height: 4),
-                Text('新的位置是 $to'),
-                const SizedBox(height: 8),
-                Text(
-                  summary,
-                  style: Theme.of(dialogContext).textTheme.bodySmall,
-                ),
-                const SizedBox(height: 12),
-                ValueListenableBuilder<MigrationProgress?>(
-                  valueListenable: progress,
-                  builder: (_, value, _) {
-                    if (value == null) {
-                      return const LinearProgressIndicator();
-                    }
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        LinearProgressIndicator(value: value.fraction),
-                        const SizedBox(height: 8),
-                        Text(
-                          '已复制 ${value.copiedFiles} / ${value.totalFiles} 个文件'
-                          '（${_size(value.copiedBytes)} / ${_size(value.totalBytes)}）',
-                        ),
-                        if (value.currentPath.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 4),
-                            child: Text(
-                              value.currentPath,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(dialogContext)
-                                  .textTheme
-                                  .bodySmall,
-                            ),
+        barrierDismissible: true,
+        builder: (dialogContext) {
+          progressDialogContext = dialogContext;
+          return AlertDialog(
+            title: const Text('正在搬运'),
+            content: SizedBox(
+              width: 460,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('现在的位置是 $from'),
+                  const SizedBox(height: 4),
+                  Text('新的位置是 $to'),
+                  const SizedBox(height: 8),
+                  Text(
+                    summary,
+                    style: Theme.of(dialogContext).textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 12),
+                  ValueListenableBuilder<MigrationProgress?>(
+                    valueListenable: progress,
+                    builder: (_, value, _) {
+                      if (value == null) {
+                        return const LinearProgressIndicator();
+                      }
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          LinearProgressIndicator(value: value.fraction),
+                          const SizedBox(height: 8),
+                          Text(
+                            '已复制 ${value.copiedFiles} / ${value.totalFiles} 个文件'
+                            '（${_size(value.copiedBytes)} / ${_size(value.totalBytes)}）',
                           ),
-                      ],
-                    );
-                  },
-                ),
-                const SizedBox(height: 12),
-                const Text('搬运期间请不要关闭窗口。原来的文件夹不会被删除。'),
-              ],
+                          if (value.currentPath.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Text(
+                                value.currentPath,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(dialogContext)
+                                    .textTheme
+                                    .bodySmall,
+                              ),
+                            ),
+                        ],
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  const Text('搬运期间请不要关闭窗口。原来的文件夹不会被删除。'),
+                ],
+              ),
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => cancelled[0] = true,
-              child: const Text('取消'),
-            ),
-          ],
-        ),
+            actions: [
+              TextButton(
+                onPressed: () => cancelled[0] = true,
+                child: const Text('取消'),
+              ),
+            ],
+          );
+        },
       ),
     );
+
+    /// 只关掉仍停在最上面的进度弹窗；用户点外面提前关掉后，不能再去 pop 设置页。
+    void closeProgressDialog() {
+      final dialogContext = progressDialogContext;
+      if (dialogContext == null) {
+        nav.pop();
+        return;
+      }
+      if (!dialogContext.mounted) return;
+      final route = ModalRoute.of(dialogContext);
+      if (route != null && route.isCurrent) {
+        Navigator.of(dialogContext).pop();
+      }
+    }
 
     MigrationResult result;
     try {
@@ -387,7 +405,7 @@ class _DataDirSettingsPageState extends State<DataDirSettingsPage> {
 
     if (!mounted) {
       // 页面被关掉了也要把后端拉回可用状态：不能因为关了个弹窗让程序一直停着
-      nav.pop();
+      closeProgressDialog();
       if (!result.ok && !writeDataDirOverride(root, previousPointer)) {
         // 页面已经没了，弹不出提示：至少留一行日志（下次启动会去读这个指针）
         debugPrint('[data-dir] 迁移失败后回滚 data-dir.json 也没成功，指针可能还指着新目录');
@@ -396,7 +414,7 @@ class _DataDirSettingsPageState extends State<DataDirSettingsPage> {
       progress.dispose();
       return;
     }
-    nav.pop(); // 关掉进度弹窗
+    closeProgressDialog();
     progress.dispose();
 
     if (!result.ok) {

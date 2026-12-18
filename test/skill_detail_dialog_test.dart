@@ -48,7 +48,6 @@ Future<void> _openSkill(
             child: TextButton(
               onPressed: () => showDialog<void>(
                 context: context,
-                barrierDismissible: false,
                 builder: (_) => SkillDetailDialog(skill: skill, body: body),
               ),
               child: const Text('打开'),
@@ -69,16 +68,18 @@ Finder get _footer => find.text('关闭').last;
 /// 弹窗**自己那一层**面（`AlertDialog` 建的 `Material`：标题 / 正文 / 底栏都铺在它上面）。
 ///
 /// 不用 `find.byType(Dialog)` 量：`Dialog` 的渲染盒是整个 `insetPadding` 之外的屏幕。
-Rect _surface(WidgetTester tester) =>
-    tester.getRect(find.descendant(of: _dialog, matching: find.byType(Material)).first);
+Rect _surface(WidgetTester tester) => tester.getRect(
+  find.descendant(of: _dialog, matching: find.byType(Material)).first,
+);
 
 /// 正文那个滚动区：按 key 定位（键值表溢出时自己也有一个，不能按类型数）。
-ScrollableState _bodyScroll(WidgetTester tester) => tester.state<ScrollableState>(
-  find.descendant(
-    of: find.byKey(SkillDetailDialog.bodyScrollKey),
-    matching: find.byType(Scrollable),
-  ),
-);
+ScrollableState _bodyScroll(WidgetTester tester) =>
+    tester.state<ScrollableState>(
+      find.descendant(
+        of: find.byKey(SkillDetailDialog.bodyScrollKey),
+        matching: find.byType(Scrollable),
+      ),
+    );
 
 void main() {
   // 2026-12-13 用户："很明显在最外层套了新的容器"：旧版 `Dialog(insetPadding: 0)`
@@ -106,15 +107,23 @@ void main() {
     expect(bar.bottom, closeTo(surface.bottom, 0.5));
   });
 
-  testWidgets('面板尺寸只由屏幕决定：宽到 1100 封顶、高吃掉上下 24 之外的全部', (
-    tester,
-  ) async {
+  testWidgets('面板尺寸只由屏幕决定：宽到 1100 封顶、高吃掉上下 24 之外的全部', (tester) async {
     await _open(tester, const Size(1400, 900), _longBody());
 
     final surface = _surface(tester);
     // 宽屏 1400 时先撞上限：1100（两侧各剩 150）
     expect(surface.width, closeTo(SkillDetailDialog.maxWidth, 0.5));
     expect(surface.height, closeTo(900 - 24 * 2, 0.5));
+  });
+
+  testWidgets('点弹窗外面能关掉', (tester) async {
+    await _open(tester, const Size(1400, 900), _longBody());
+    expect(_dialog, findsOneWidget);
+
+    await tester.tapAt(const Offset(5, 5));
+    await tester.pumpAndSettle();
+
+    expect(_dialog, findsNothing, reason: '点外面应当关闭技能详情');
   });
 
   testWidgets('长正文能滚，滚到「第 40 部分」；标题栏与底部按钮不动', (tester) async {
@@ -143,16 +152,8 @@ void main() {
       findsOneWidget,
       reason: '最后一段真的被滚到了视野里',
     );
-    expect(
-      tester.getRect(_title),
-      titleBefore,
-      reason: '标题栏是固定的，不随正文滚',
-    );
-    expect(
-      tester.getRect(_footer),
-      footerBefore,
-      reason: '底部操作栏是固定的，不随正文滚',
-    );
+    expect(tester.getRect(_title), titleBefore, reason: '标题栏是固定的，不随正文滚');
+    expect(tester.getRect(_footer), footerBefore, reason: '底部操作栏是固定的，不随正文滚');
     // 最后一段的底边不能落到操作栏下面（不被遮挡）
     final last = tester.getRect(find.text('第 40 部分内容'));
     expect(last.bottom, lessThanOrEqualTo(footerBefore.top));

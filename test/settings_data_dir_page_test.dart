@@ -166,9 +166,7 @@ void main() {
     );
     expect(
       tester
-          .widget<OutlinedButton>(
-            find.widgetWithText(OutlinedButton, '搬回默认位置'),
-          )
+          .widget<OutlinedButton>(find.widgetWithText(OutlinedButton, '搬回默认位置'))
           .onPressed,
       isNull,
     );
@@ -223,6 +221,29 @@ void main() {
     await drainRealIo(tester);
     await tester.pumpAndSettle();
     await tester.tap(find.text('知道了'));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('搬运中点弹窗外面：进度弹窗关闭，但搬运继续且不会把整个页面 pop 掉', (tester) async {
+    launcher.stopGate = Completer<void>();
+    await pumpPage(tester);
+
+    await startMove(tester);
+    expect(find.text('正在搬运'), findsOneWidget);
+
+    await tester.tapAt(const Offset(5, 5));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('正在搬运'), findsNothing, reason: '点外面应当关闭进度弹窗');
+
+    launcher.stopGate!.complete();
+    launcher.stopGate = null;
+    await drainRealIo(tester);
+    await tester.pumpAndSettle();
+
+    expect(find.text('数据目录'), findsOneWidget, reason: '自动收尾不许把设置页也 pop 掉');
+    expect(find.text('搬运完成'), findsOneWidget, reason: '搬完仍要询问旧数据删不删');
+    await tester.tap(find.widgetWithText(TextButton, '暂不删除'));
     await tester.pumpAndSettle();
   });
 
