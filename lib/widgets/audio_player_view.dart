@@ -32,6 +32,8 @@ class _AudioPlayerViewState extends State<AudioPlayerView> {
   String? _error;
   bool _dragging = false;
   double _dragValue = 0;
+  double _volume = 1;
+  double _restoreVolume = 1;
 
   @override
   void initState() {
@@ -57,6 +59,7 @@ class _AudioPlayerViewState extends State<AudioPlayerView> {
 
   @override
   void dispose() {
+    // dispose 会先停止并释放音源：关掉播放器所在的窗口 / 页面时，音频不能继续播。
     _player.dispose();
     super.dispose();
   }
@@ -68,6 +71,7 @@ class _AudioPlayerViewState extends State<AudioPlayerView> {
       } else if (_position > Duration.zero && _position < _duration) {
         await _player.resume();
       } else {
+        await _player.setVolume(_volume);
         await _player.play(
           widget.file != null
               ? DeviceFileSource(widget.file!.path)
@@ -79,6 +83,24 @@ class _AudioPlayerViewState extends State<AudioPlayerView> {
     }
   }
 
+  bool get _muted => _volume <= 0;
+
+  Future<void> _setVolume(double value) async {
+    final volume = value.clamp(0.0, 1.0);
+    if (volume > 0) _restoreVolume = volume;
+    setState(() => _volume = volume);
+    try {
+      await _player.setVolume(volume);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.maybeOf(context)
+          ?.showSnackBar(SnackBar(content: Text('音量调节失败：$e')));
+    }
+  }
+
+  Future<void> _toggleMute() =>
+      _setVolume(_muted ? (_restoreVolume > 0 ? _restoreVolume : 1) : 0);
+
   String _fmt(Duration d) {
     final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
     final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
@@ -88,6 +110,7 @@ class _AudioPlayerViewState extends State<AudioPlayerView> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     final total = _duration.inMilliseconds;
     final value = _dragging
         ? _dragValue
@@ -142,7 +165,16 @@ class _AudioPlayerViewState extends State<AudioPlayerView> {
                   visualDensity: VisualDensity.compact,
                   tooltip: _playing ? '暂停' : '播放',
                   onPressed: _toggle,
-                  icon: Icon(_playing ? Icons.pause : Icons.play_arrow),
+                  // 主题的全局 iconTheme 会覆盖 IconButton.filled 的前景色，
+                  // 导致图标颜色与主色底几乎一样、看不清；这里显式指定 onPrimary。
+                  style: IconButton.styleFrom(
+                    backgroundColor: colors.primary,
+                    foregroundColor: colors.onPrimary,
+                  ),
+                  icon: Icon(
+                    _playing ? Icons.pause : Icons.play_arrow,
+                    color: colors.onPrimary,
+                  ),
                 ),
                 const SizedBox(width: 8),
                 Text(_fmt(_position), style: theme.textTheme.labelMedium),
@@ -172,6 +204,33 @@ class _AudioPlayerViewState extends State<AudioPlayerView> {
                 Text(_fmt(_duration), style: theme.textTheme.labelMedium),
               ],
             ),
+          if (_error == null) ...[
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                IconButton(
+                  iconSize: 20,
+                  visualDensity: VisualDensity.compact,
+                  tooltip: _muted ? '取消静音' : '静音',
+                  onPressed: _toggleMute,
+                  icon: Icon(
+                    _muted
+                        ? Icons.volume_off
+                        : (_volume < 0.5 ? Icons.volume_down : Icons.volume_up),
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+                Expanded(
+                  child: Slider(
+                    value: _volume,
+                    min: 0,
+                    max: 1,
+                    onChanged: _setVolume,
+                  ),
+                ),
+              ],
+            ),
+          ],
         ],
       ),
     );
