@@ -288,6 +288,36 @@ void main() {
     launcher.dispose();
   });
 
+  test('切换数据目录：先停旧后端，再按新数据目录重启后端', () async {
+    // 旧后端已在运行（端口文件里有它的 pid），但端口已经没人听。
+    writeApiJson(await deadPort(), pid: 123456);
+    final settings = await loadSettings();
+    final launcher = BackendLauncher(settings)
+      ..layout = BackendLayout(root: root.path);
+    installStarter();
+    final sep = Platform.pathSeparator;
+    final next = Directory('${root.path}${sep}next-data')
+      ..createSync(recursive: true);
+
+    await launcher.switchDataDir(next.path);
+
+    expect(killedPids, contains(123456), reason: '旧后端必须先停掉');
+    expect(spawns, hasLength(1), reason: '写指针后必须重新起后端');
+    expect(spawns.single.args, [
+      '--db',
+      '${next.path}$sep.db${sep}comfyhub.db',
+      '--storage',
+      '${next.path}${sep}storage',
+      '--host',
+      '127.0.0.1',
+      '--port',
+      '0',
+      '--watch-stdin',
+    ]);
+    expect(launcher.dataDir, next.path);
+    launcher.dispose();
+  });
+
   test('启动：数据目录本身就是产物目录时 --storage 指它，不再硬拼 storage', () async {
     writeApiJson(await deadPort());
     final settings = await loadSettings();

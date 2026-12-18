@@ -48,12 +48,30 @@ class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key, this.initialSectionId, this.showBack = false});
 
   @override
-  State<SettingsPage> createState() => _SettingsPageState();
+  State<SettingsPage> createState() => SettingsPageState();
 }
 
-class _SettingsPageState extends State<SettingsPage> {
+class SettingsPageState extends State<SettingsPage> {
+  final GlobalKey<SettingsDesktopShellState> _desktopShellKey =
+      GlobalKey<SettingsDesktopShellState>();
+
   void _push(BuildContext context, Widget page) {
     Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
+  }
+
+  /// 直接打开「数据目录」项。
+  ///
+  /// 桌面宽屏切到左侧分类的「数据目录」，窄屏 / 手机则压入数据目录子页；
+  /// 横幅上的「去设置」必须落到这一项，而不是只回到设置首页。
+  void openDataDir() {
+    if (!mounted) return;
+    final shell = _desktopShellKey.currentState;
+    if (shell != null && shell.selectItem('data-dir')) return;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => const DataDirSettingsPage(initialSectionId: 'current'),
+      ),
+    );
   }
 
   /// 打开独立的结果页：从结果点进去的目标页返回时，先回到这一页。
@@ -86,6 +104,7 @@ class _SettingsPageState extends State<SettingsPage> {
     // （`useCollapsingPageTitle`），不是窗口宽度。
     if (wide && !useCollapsingPageTitle) {
       return SettingsDesktopShell(
+        key: _desktopShellKey,
         items: _desktopItems(isWindowsDesktop),
         initialId: 'overview',
         showBack: widget.showBack,

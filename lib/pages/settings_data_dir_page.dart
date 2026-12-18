@@ -242,7 +242,18 @@ class _DataDirSettingsPageState extends State<DataDirSettingsPage> {
     if (!mounted) return;
     launcher.refreshDataDirInfo();
     setState(() => _status = '');
-    _toast(ok ? '已切换到 $target。' : '无法切换到 $target。可能记录没有写入，或者该文件夹当前无法访问。');
+    if (ok) {
+      _toast('已切换到 $target。');
+      return;
+    }
+    final root = launcher.projectRoot;
+    final written = root != null && readDataDirOverride(root) == target;
+    _toast(
+      written
+          ? '已记录新的存放位置 $target，但程序未能从新位置启动。'
+                '请到「设置 → 本地服务」查看运行记录。'
+          : '无法切换到 $target。可能记录没有写入，或者该文件夹当前无法访问。',
+    );
   }
 
   Future<void> _migrateTo(BackendLauncher launcher, String target) async {

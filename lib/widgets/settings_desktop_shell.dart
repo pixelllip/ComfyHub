@@ -73,10 +73,14 @@ class SettingsDesktopShell extends StatefulWidget {
   });
 
   @override
-  State<SettingsDesktopShell> createState() => _SettingsDesktopShellState();
+  State<SettingsDesktopShell> createState() => SettingsDesktopShellState();
 }
 
-class _SettingsDesktopShellState extends State<SettingsDesktopShell> {
+/// 桌面设置分栏的状态。
+///
+/// 公开类型是为了让宿主（例如数据目录横幅的「去设置」）能直接把左侧分类切到
+/// 指定项，而不是只能切到设置首页再让用户自己找。
+class SettingsDesktopShellState extends State<SettingsDesktopShell> {
   late String _selectedId;
 
   /// 已经点开过的分类。没点过的不建，避免一进设置就把八个子页的请求全打一遍。
@@ -128,12 +132,19 @@ class _SettingsDesktopShellState extends State<SettingsDesktopShell> {
     }
   }
 
-  void _select(String id) {
-    if (id == _selectedId) return;
+  /// 选中左侧分类里的某一项。目标不存在时返回 false（调用方可以走兜底路由）。
+  bool selectItem(String id) {
+    if (!widget.items.any((item) => item.id == id)) return false;
+    if (id == _selectedId) return true;
     setState(() {
       _selectedId = id;
       _visited.add(id);
     });
+    return true;
+  }
+
+  void _select(String id) {
+    selectItem(id);
   }
 
   /// 搜索页也落在右侧这一格：左侧分类栏保持可见，搜索结果点进去的页面

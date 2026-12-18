@@ -314,9 +314,11 @@ class BackendLauncher extends ChangeNotifier {
     final root = layout?.root;
     if (root == null) return false;
     if (!writeDataDirOverride(root, dir)) return false;
-    // 换了库就得重起后端（它拿着 --db 参数，不会自己换）
-    await ensureRunning(force: true);
-    return true;
+    // 换了库就得重起后端：`--db` / `--storage` 是启动时传入的，进程内不会自己换。
+    // 明确先停再起（而不是只靠 ensureRunning(force) 的“探到在跑就杀”），确保旧进程
+    // 一定用新数据目录重新拉起；起不来时返回 false，让调用方如实提示。
+    await stopBackend();
+    return ensureRunning(force: true);
   }
 
   /// 解析一次布局并记进 [layout] / [serverExe]。
@@ -776,11 +778,11 @@ class BackendLauncher extends ChangeNotifier {
     if (portFallbackFrom != null) {
       _log(
         '⚠ 端口 $portFallbackFrom 这次没能用上（被别的程序占了，或落在系统保留段），'
-        '后端改听 $port。手机上保存的地址会失效，'
+        '后端改听 $port。设备上保存的地址会失效，'
         '请在「设置 → 远程访问与配对」里重新扫一次二维码。',
       );
     } else if (spawned && wanted != null) {
-      _log('端口沿用上次的 $port（手机存的地址不用改）。');
+      _log('端口沿用上次的 $port（设备存的地址不用改）。');
     }
   }
 

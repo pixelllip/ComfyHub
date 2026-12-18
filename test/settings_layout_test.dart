@@ -101,6 +101,7 @@ Future<BackendLauncher> _pumpSettings(
   WidgetTester tester, {
   int? portFallbackFrom,
   BackendLayout? layout,
+  Key? pageKey,
 }) async {
   SharedPreferences.setMockInitialValues({});
   final settings = SettingsStore();
@@ -133,7 +134,7 @@ Future<BackendLauncher> _pumpSettings(
       // ⚠ `UniqueKey` 不能省：同一个测试里第二次 `_pumpSettings` 时，若沿用同一个
       // `MaterialApp` 元素，Navigator 的**路由栈会保留**（上一轮 push 的子页还在），
       // 新树仍停在那条子页上。换 key 强制重建整棵树。
-      child: MaterialApp(key: UniqueKey(), home: const SettingsPage()),
+      child: MaterialApp(key: UniqueKey(), home: SettingsPage(key: pageKey)),
     ),
   );
   await tester.pumpAndSettle();
@@ -244,6 +245,33 @@ void main() {
     expect(find.text('搬到别处…'), findsOneWidget);
     expect(find.textContaining('原来文件夹中的内容不会被删除'), findsOneWidget);
     expect(find.text(r'D:\demo\viewer'), findsOneWidget);
+  });
+
+  testWidgets('数据目录横幅的「去设置」直接落到数据目录项（宽屏 / 窄屏）', (tester) async {
+    // 宽屏：切到左侧分类的「数据目录」，而不是停在设置首页的概览。
+    tester.view.physicalSize = const Size(1700, 1200);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final wideKey = GlobalKey<SettingsPageState>();
+    await _pumpSettings(tester, pageKey: wideKey);
+    expect(find.text('当前位置'), findsNothing);
+    wideKey.currentState!.openDataDir();
+    await tester.pumpAndSettle();
+    expect(find.text('当前位置'), findsOneWidget);
+    expect(find.text('搬到别处…'), findsOneWidget);
+    final dataTile = find.byKey(const ValueKey('settings-nav-data-dir'));
+    expect(tester.widget<ListTile>(dataTile).selected, isTrue);
+
+    // 窄屏：压入数据目录子页，点一下就能看到当前位置。
+    tester.view.physicalSize = const Size(800, 1600);
+    final narrowKey = GlobalKey<SettingsPageState>();
+    await _pumpSettings(tester, pageKey: narrowKey);
+    expect(find.text('当前位置'), findsNothing);
+    narrowKey.currentState!.openDataDir();
+    await tester.pumpAndSettle();
+    expect(find.text('当前位置'), findsOneWidget);
+    expect(find.text('搬到别处…'), findsOneWidget);
   });
 
   // 主题（浅色 / 深色）的排版：应在一行内完成。
@@ -578,7 +606,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('允许手机 / 局域网设备连接'), findsOneWidget);
+    expect(find.text('允许移动设备连接'), findsOneWidget);
     expect(find.textContaining('① 让后端监听局域网'), findsOneWidget);
     expect(
       find.textContaining('② 配对闸门'),

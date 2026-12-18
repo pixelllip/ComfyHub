@@ -474,7 +474,13 @@ class _HomeShellState extends State<HomeShell> {
   SettingsStore? _settings;
   AppLifecycleListener? _lifecycle;
   bool _bootstrapped = false;
-  bool _refreshed = false;
+  bool _initialRefreshDone = false;
+  bool _wasReady = false;
+  String? _lastDataDir;
+  bool _refreshScheduled = false;
+  bool _refreshInFlight = false;
+  bool _refreshAgain = false;
+  bool _pendingDataDirRefresh = false;
 
   /// **曾经就绪过**（一旦为真就再也不回落）。
   ///
@@ -539,26 +545,72 @@ class _HomeShellState extends State<HomeShell> {
 
   void _onLauncherChanged() {
     final launcher = _launcher;
-    if (launcher == null || !launcher.isReady || _refreshed) return;
-    _refreshed = true;
-    // 后端刚就绪（可能是**重启**后的新端口）：先按 `.run\api.json` 重新发现一次地址，
-    // 再拉数据。
-    //
-    // 为什么必须重新发现（2026-09-22）：后端端口现在是**自动挑的**（默认 0），
-    // 重启会换一个端口。App 冷启动时读到的可能还是上一轮那个（或者默认 8080），
-    // 不重新读取时会持续连接无人监听的端口，界面显示"启动页提示后端已就绪，
-    // 界面却无法获取数据"。手动填写过地址时该步骤不执行（属于远程配置）。
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
-      if (!mounted) return;
-      final settings = context.read<SettingsStore>();
-      await settings.refreshBaseUrlFromPortFile();
-      if (!mounted) return;
-      context.read<LibraryStore>().refreshAll();
-      // 受限状态也**这时候**才探（2026-10-12）：以前它在 `initState` 里直接打，
-      // 而那一刻后端还没起来、地址还是 8080 —— 探测必然失败，被静默吞掉之后
-      // 「后端受限」那条常驻横幅**冷启动永远不出现**（AGENTS §12 的"看得见"就落空了）。
-      await _probeConfinement();
+    if (launcher == null) return;
+    if (!launcher.isReady) {
+      _wasReady = false;
+      return;
+    }
+    final dataDir = launcher.dataDir;
+    final previousDataDir = _lastDataDir;
+    final first = !_initialRefreshDone;
+    final becameReady = !_wasReady;
+    final dataDirChanged =
+        previousDataDir != null && dataDir != null && dataDir != previousDataDir;
+    _wasReady = true;
+    if (dataDir != null) _lastDataDir = dataDir;
+    if (!first && !becameReady && !dataDirChanged) return;
+    if (first) _initialRefreshDone = true;
+    if (dataDirChanged) _pendingDataDirRefresh = true;
+    _scheduleBackendRefresh();
+  }
+
+  void _scheduleBackendRefresh() {
+    if (_refreshScheduled) return;
+    _refreshScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _refreshScheduled = false;
+      unawaited(_refreshFromBackend());
     });
+  }
+
+  /// 后端刚就绪（可能是**重启**后的新端口，或**数据目录**刚换过）：
+  /// 先按 `.run\api.json` 重新发现一次地址，再拉数据。
+  ///
+  /// 为什么必须重新发现（2026-09-22）：后端端口现在是**自动挑的**（默认 0），
+  /// 重启会换一个端口。App 冷启动时读到的可能还是上一轮那个（或者默认 8080），
+  /// 不重新读取时会持续连接无人监听的端口，界面显示"启动页提示后端已就绪，
+  /// 界面却无法获取数据"。手动填写过地址时该步骤不执行（属于远程配置）。
+  Future<void> _refreshFromBackend() async {
+    if (_refreshInFlight) {
+      _refreshAgain = true;
+      return;
+    }
+    _refreshInFlight = true;
+    try {
+      do {
+        _refreshAgain = false;
+        if (!mounted) return;
+        final dataDirChanged = _pendingDataDirRefresh;
+        _pendingDataDirRefresh = false;
+        final settings = context.read<SettingsStore>();
+        await settings.refreshBaseUrlFromPortFile();
+        if (!mounted) return;
+        await context.read<LibraryStore>().refreshAll();
+        if (!mounted) return;
+        // 受限状态也**这时候**才探（2026-10-12）：以前它在 `initState` 里直接打，
+        // 而那一刻后端还没起来、地址还是 8080 —— 探测必然失败，被静默吞掉之后
+        // 「后端受限」那条常驻横幅**冷启动永远不出现**（AGENTS §12 的"看得见"就落空了）。
+        await _probeConfinement();
+        if (!mounted) return;
+        if (dataDirChanged) {
+          await context.read<AiWorkspaceStore>().reloadAfterDataDirChange();
+          if (!mounted) return;
+          await context.read<NsfwStore>().load(silent: true);
+        }
+      } while (_refreshAgain && mounted);
+    } finally {
+      _refreshInFlight = false;
+    }
   }
 
   Future<void> _bootstrap() async {
@@ -582,7 +634,6 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   Future<void> _retry() async {
-    _refreshed = false;
     await _launcher?.ensureRunning(force: true);
   }
 
@@ -609,6 +660,7 @@ class _HomeShellState extends State<HomeShell> {
   final _galleryKey = GlobalKey<GalleryPageState>();
   final _promptsKey = GlobalKey<PromptsPageState>();
   final _tagsKey = GlobalKey<TagsPageState>();
+  final _settingsKey = GlobalKey<SettingsPageState>();
 
   /// 五页**只建一次**，之后一直挂着（见 [build] 里的 `IndexedStack`）。
   ///  /// ⚠ 为什么不能像以前那样"在 `build` 里现拼一个 `pages` 列表"：
@@ -630,7 +682,7 @@ class _HomeShellState extends State<HomeShell> {
       ),
     ),
     _ContentNavigator(child: TagsPage(key: _tagsKey)),
-    const _ContentNavigator(child: SettingsPage()),
+    _ContentNavigator(child: SettingsPage(key: _settingsKey)),
   ];
 
   /// 已经访问过的页（首次访问才真的建，之后常驻）。
@@ -674,6 +726,15 @@ class _HomeShellState extends State<HomeShell> {
         case 3:
           _tagsKey.currentState?.refreshOnEnter();
       }
+    });
+  }
+
+  /// 横幅上的「去设置」：切到设置页后直接打开「数据目录」项。
+  void _openDataDirSettings() {
+    _goToPage(4);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _settingsKey.currentState?.openDataDir();
     });
   }
 
@@ -813,7 +874,7 @@ class _HomeShellState extends State<HomeShell> {
         // 摆在内容之上。正常时它是 `SizedBox.shrink()`，不占高度（2026-11-10）。
         DataDirNoticeBanner(
           notice: context.watch<BackendLauncher>().dataDirNotice,
-          onOpenSettings: () => _goToPage(4),
+          onOpenSettings: _openDataDirSettings,
         ),
         // **页面常驻、仅切换可见性**（"桌面端 UI 应始终保留主界面
         // 侧边栏置顶，更换页面的时候把右边界面换掉即可"）。

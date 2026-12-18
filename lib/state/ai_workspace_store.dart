@@ -62,7 +62,7 @@ class AiApprovalNotice {
     assert(fresh.isNotEmpty, '没有新出现的待批项就不该组装通知');
     final queued = fresh.where((a) => a.isQueuedSubmit).length;
     if (fresh.length > 1) {
-      final extra = queued > 0 ? '，其中 $queued 项是手机排队的提交' : '';
+      final extra = queued > 0 ? '，其中 $queued 项是设备排队的提交' : '';
       return AiApprovalNotice(
         title: defaultTitle,
         body: '有 ${fresh.length} 项操作等你确认$extra。批准后才会执行，没人处理会按拒绝处理。',
@@ -72,7 +72,7 @@ class AiApprovalNotice {
     return AiApprovalNotice(
       title: defaultTitle,
       body: one.isQueuedSubmit
-          ? '手机排队的提交等你确认，批准后才会开始生成。'
+          ? '设备排队的提交等你确认，批准后才会开始生成。'
           : 'AI 想执行「${one.name}」，批准后才会继续。',
     );
   }
@@ -987,6 +987,43 @@ class AiWorkspaceStore extends ChangeNotifier {
       skillsBusy = false;
       notifyListeners();
     }
+  }
+
+  /// 数据目录换过之后，把定位跟着数据目录走的界面数据全部重读一遍。
+  ///
+  /// 后端进程用 `--db` / `--storage` 固定了库与产物目录，所以换目录必须重启后端；
+  /// 但只重启后端还不够 —— 前端手里缓存的 Skills 投放口路径、技能列表、长期记忆、
+  /// 工具清单、Provider 和会话仍是旧目录那一份，要当场作废重拉，否则看起来像
+  /// "换了数据目录却没生效"。
+  Future<void> reloadAfterDataDirChange() async {
+    // 投放口路径跟着数据目录走：它是后端算出来的绝对路径，不能沿用旧目录那份。
+    skillRoots = null;
+    await reloadSkills();
+    await reloadTools();
+    await loadMemory();
+    await loadPermissionMode();
+    await refreshProviders();
+    if (_source.isLocal) {
+      notifyListeners();
+      return;
+    }
+    try {
+      final next = await _source.listConversations();
+      conversations = next;
+      final current = conversation;
+      final stillHere = current != null && next.any((c) => c.id == current.id);
+      if (!stillHere) {
+        // 当前会话属于旧库：在新库里按冷启动的规则落到一条可用会话。
+        await _startFreshConversation();
+      } else {
+        await _reloadMessages(current.id);
+        await loadSessionState(silent: true);
+      }
+      error = null;
+    } catch (e) {
+      error = '读取新位置的对话失败，$e';
+    }
+    notifyListeners();
   }
 
   /// 拉默认 Skill 组合（必载 / 默认 / 可选三档）。
@@ -2032,7 +2069,7 @@ class AiWorkspaceStore extends ChangeNotifier {
   /// 本机库里一条 Provider 都没有时那句**人话**（手机上第一件事就是去建一条）——
   /// 或者走「从电脑同步 Provider」把桌面那份直接搬过来（`docs/pairing-design.md` §14.6）。
   static const _emptyLocalProvidersNotice =
-      '这台手机上还没有配置任何 Provider —— 手机与桌面各有一份清单，不会自动合并。'
+      '这台设备上还没有配置任何 Provider —— 本机与桌面各有一份清单，不会自动合并。'
       '去「AI 模型与凭据」新建一条（填 Base URL 与 API Key），或点那里的'
       '「从电脑同步 Provider」把桌面那份清单和模型目录搬过来（API Key 要单独取回），它就会出现在这里。';
 
@@ -3616,11 +3653,11 @@ class AiWorkspaceStore extends ChangeNotifier {
     await _sendNow(item.message, conversationId: target ?? conversation?.id);
   }
 
-  /// 立刻推送排队里的一条：挪到队首；**那条会话**正在回答时让这一轮在动作边界收尾。
+  /// 立刻推送排队里的一条：挪到队首；**那条会话**正在回答时让这一轮在这步结束后收尾。
   ///
-  /// "动作边界"由后端执行器的软取消实现（`?mode=after_action`）：已经生成的正文
-  /// 说完、当前工具调用跑完才收尾，不会把半句话截断。手机本机 harness 还不认这个
-  /// 语义，那边会立即取消。
+  /// "这一步"由后端执行器的软取消实现（`?mode=after_action`）：模型这一轮说完就收尾；
+  /// 模型刚决定要调工具、还没开始执行时拦在工具之前，已经开始的工具则等它跑完。
+  /// 已经生成的正文不会被截断。手机本机 harness 还不认这个语义，那边会立即取消。
   ///
   /// ⚠ 只等**它自己那条会话**（`item.conversationId`）的那一轮：别的会话还在跑时
   /// 本就不挡它，没必要为此停掉一条无关的回复。
@@ -3631,7 +3668,7 @@ class AiWorkspaceStore extends ChangeNotifier {
     queuedMessages.insert(0, item);
     if (isConversationBusy(item.conversationId)) {
       await _stopConversation(item.conversationId, atActionEnd: true);
-      notice = '当前这一轮结束就回答：${item.shortPreview()}';
+      notice = '当前这一步结束就回答：${item.shortPreview()}';
       notifyListeners();
       return;
     }
@@ -3710,7 +3747,7 @@ class AiWorkspaceStore extends ChangeNotifier {
     // （2026-11-16 真机：一边说"发出去了"，一边电脑端只有一个回形针）。
     notice = attachmentsOnDesktop
         ? null
-        : '有附件没能传到电脑上：这条消息里的图只发给了手机上的模型，电脑端看不到这几个文件。';
+        : '有附件没能传到电脑上：这条消息里的图只发给了本机的模型，电脑端看不到这几个文件。';
 
     // 这一次落库的是**哪条**会话：就是调用方指定的那一条（见参数注释），
     // 只有"还没建出会话"时才现建一条。
@@ -4341,8 +4378,8 @@ class AiWorkspaceStore extends ChangeNotifier {
 
   /// 停止：取消上游请求（AIH-022）。
   ///
-  /// [atActionEnd] = true 时是**软取消**：当前这一轮（含正在执行的动作）跑完再收尾，
-  /// 已经说出去的话一个字都不丢。界面用它实现"立即推送排队的提问"。
+  /// [atActionEnd] = true 时是**软取消**：模型这一轮说完就收尾，还没执行的工具调用
+  /// 不再执行，已经说出去的话一个字都不丢。界面用它实现"立即推送排队的提问"。
   ///
   /// 只停**当前这条会话**那一轮：别的会话正在跑的那一轮与这里无关。
   Future<void> stop({bool atActionEnd = false}) =>
@@ -4364,7 +4401,7 @@ class AiWorkspaceStore extends ChangeNotifier {
       // 请求到不了任何一条 Run —— 如实说，别让用户以为停了而那一轮还在跑。
       notice = runId.isEmpty
           ? '这一轮还在启动，停止请求可能来不及生效；它启动后再点一次停止。'
-          : (atActionEnd ? '当前动作结束后停止这一轮，然后回答排队的问题…' : '已请求停止…');
+          : (atActionEnd ? '当前这一步结束后停止这一轮，然后回答排队的问题…' : '已请求停止…');
     } catch (e) {
       error = '停止失败，$e';
     }
