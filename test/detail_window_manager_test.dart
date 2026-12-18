@@ -11,13 +11,95 @@
 // ⚠ 真正的建窗行为（WindowController 创建、Window widget 渲染）只能在
 //    `flutter run -d windows` 上手验，用例覆盖不到 —— 这一点写在这里，
 //    别以为"测试全绿"就等于"窗口一定弹得出来"。
+// ignore_for_file: invalid_use_of_internal_member
+import 'dart:ui' show Display;
+
+import 'package:flutter/src/widgets/_window.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:viewer/pages/detail_window_manager.dart';
 
 import 'test_helpers.dart';
 
+/// 只记录"被要求怎么回到前台"的假窗口：VM 里建不出原生窗口，但"再次点同一
+/// 入口"的判据只取决于 manager 对 controller 调了哪个方法。
+class _RecordingWindowController extends WindowController {
+  _RecordingWindowController({this.minimized = false, this.maximized = false})
+    : super.empty();
+
+  bool minimized;
+  bool maximized;
+  bool activated = false;
+  bool destroyed = false;
+  int activateCalls = 0;
+  final List<bool> maximizeCalls = [];
+
+  @override
+  Size get contentSize => const Size(800, 600);
+
+  @override
+  String get title => '测试窗口';
+
+  @override
+  bool get isActivated => activated;
+
+  @override
+  bool get isMaximized => maximized;
+
+  @override
+  bool get isMinimized => minimized;
+
+  @override
+  bool get isFullscreen => false;
+
+  @override
+  bool get isDestroyed => destroyed;
+
+  @override
+  void setSize(Size size) {}
+
+  @override
+  void setConstraints(BoxConstraints constraints) {}
+
+  @override
+  void setTitle(String title) {}
+
+  @override
+  void activate() {
+    activateCalls++;
+    activated = true;
+  }
+
+  @override
+  void setMaximized(bool maximized) {
+    maximizeCalls.add(maximized);
+    this.maximized = maximized;
+    activated = true;
+  }
+
+  @override
+  void setMinimized(bool minimized) {
+    this.minimized = minimized;
+  }
+
+  @override
+  void setFullscreen(bool fullscreen, {Display? display}) {}
+
+  @override
+  void destroy() {
+    destroyed = true;
+  }
+}
+
 void main() {
   restoreDetailWindowsAfterTest();
+
+  tearDown(() {
+    DetailWindowManager.unregisterWindowForTest('media:1');
+    DetailWindowManager.unregisterWindowForTest('media:2');
+    DetailWindowManager.unregisterWindowForTest('media:3');
+    DetailWindowManager.unregisterWindowForTest('media:4');
+  });
 
   test('测试环境默认不支持多窗口，调用方走 Navigator 老路', () {
     // ⚠ 用例跑在 Windows 主机上时 Platform.isWindows 为真 —— 所以其它用例
@@ -43,5 +125,40 @@ void main() {
   test('closeAll 之后没有残留窗口，可以重复调用', () {
     DetailWindowManager.closeAll();
     DetailWindowManager.closeAll();
+  });
+
+  test('最小化的详情窗口再次打开时还原并激活，不重复建窗', () {
+    final controller = _RecordingWindowController(minimized: true);
+    DetailWindowManager.registerWindowForTest('media:1', controller);
+
+    expect(DetailWindowManager.focusExistingForTest('media:1'), isTrue);
+    expect(controller.activateCalls, 1);
+    expect(controller.maximizeCalls, isEmpty);
+  });
+
+  test('普通状态的详情窗口再次打开时激活', () {
+    final controller = _RecordingWindowController();
+    DetailWindowManager.registerWindowForTest('media:2', controller);
+
+    expect(DetailWindowManager.focusExistingForTest('media:2'), isTrue);
+    expect(controller.activateCalls, 1);
+  });
+
+  test('已最大化的详情窗口再次打开时保持最大化并激活，不调用会撤销最大化的 activate', () {
+    final controller = _RecordingWindowController(maximized: true);
+    DetailWindowManager.registerWindowForTest('media:3', controller);
+
+    expect(DetailWindowManager.focusExistingForTest('media:3'), isTrue);
+    expect(controller.maximizeCalls, [true]);
+    expect(controller.activateCalls, 0);
+  });
+
+  test('已经在前台的详情窗口再次打开时不重复请求激活', () {
+    final controller = _RecordingWindowController()..activated = true;
+    DetailWindowManager.registerWindowForTest('media:4', controller);
+
+    expect(DetailWindowManager.focusExistingForTest('media:4'), isTrue);
+    expect(controller.activateCalls, 0);
+    expect(controller.maximizeCalls, isEmpty);
   });
 }

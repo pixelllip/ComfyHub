@@ -11,6 +11,7 @@
 
 #include "flutter_window.h"
 #include "utils.h"
+#include "window_geometry.h"
 
 namespace {
 
@@ -59,15 +60,23 @@ bool FileExists(const std::wstring& path) {
 // 而且方向本身错了 —— 临时文件也是 ComfyHub 自己产生的内容，按"自己产生的内容存在自身
 // 文件夹内"这条，它默认就该在 `<根>\.run\tmp`。所以现在**无条件**指过去；
 // 认不出工作区根时保持原样（不猜路径），让上层照旧报错。
-void EnsureWritableTempDir() {
-  // 往上找 `scripts\comfyhub.ps1` 定工作区根（与 Dart 侧
-  // BackendLauncher.detectProjectRoot 同一套判据：源码树与发布包都认）。
+/// 往上找运行根目录，判据与 Dart 侧 `lib/core/backend_paths.dart` 的
+/// `detectRoot` 保持一致：先认源码树（`server-rs\Cargo.toml`，或不是发布包的
+/// `db\schema.sqlite.sql`），整条链都没有源码树时才回退到发布包根（旁边带
+/// `backend\comfyhub-server-rs.exe`）。不能只认旧的 `scripts\comfyhub.ps1`：
+/// 这个脚本在当前仓库里已经不存在，会认不出工作区，窗口位置就无处可存。
+std::wstring WorkspaceRoot() {
   std::wstring dir = ExecutableDir();
-  std::wstring root;
+  std::wstring bundle_root;
   for (int depth = 0; depth < 8 && !dir.empty(); depth++) {
-    if (FileExists(dir + L"\\scripts\\comfyhub.ps1")) {
-      root = dir;
-      break;
+    const bool bundle =
+        FileExists(dir + L"\\backend\\comfyhub-server-rs.exe");
+    if (FileExists(dir + L"\\server-rs\\Cargo.toml") ||
+        (FileExists(dir + L"\\db\\schema.sqlite.sql") && !bundle)) {
+      return dir;
+    }
+    if (bundle && bundle_root.empty()) {
+      bundle_root = dir;
     }
     const size_t slash = dir.find_last_of(L"\\/");
     if (slash == std::wstring::npos) {
@@ -79,6 +88,11 @@ void EnsureWritableTempDir() {
     }
     dir = parent;
   }
+  return bundle_root;
+}
+
+void EnsureWritableTempDir() {
+  const std::wstring root = WorkspaceRoot();
   if (root.empty()) {
     return;  // 认不出工作区：保持原样，让上层照旧报错（不猜路径）
   }
@@ -234,6 +248,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // 必须在 FlutterWindow（= 起引擎 / Dart VM）之前：DevFS 用的是 Dart 的
   // Directory.systemTemp，而它取自本进程的 TMP/TEMP。
   EnsureWritableTempDir();
+  // 窗口位置记忆落在 `<工作区根>\app-support`（不占设置项，也不写用户目录）。
+  // 必须在建主窗口之前加载：下面会用上次记下的外框来还原主窗口。
+  InitializeWindowGeometry(WorkspaceRoot());
 
   // Initialize COM, so that it is available for use in the library and/or
   // plugins.
@@ -255,6 +272,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   if (!window.Create(L"ComfyHub", origin, size)) {
     return EXIT_FAILURE;
   }
+  // 主窗口刚创建时还是隐藏的；在这里还原上次的普通状态外框，用户不会看到
+  // "先出现在默认位置、再跳到上次位置"。
+  ApplySavedWindowBounds(window.GetHandle(), "main");
   window.SetQuitOnClose(true);
 
   ::MSG msg;

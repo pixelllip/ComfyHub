@@ -5,6 +5,7 @@
 #include "clipboard_channel.h"
 #include "file_drop_channel.h"
 #include "window_channel.h"
+#include "window_geometry.h"
 #include "flutter/generated_plugin_registrant.h"
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
@@ -68,6 +69,14 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  // 主窗口的普通状态外框要在拖动 / 缩放结束和关窗时立刻记下来：等消息循环
+  // 退出再读就晚了（WM_DESTROY 之后句柄已经没了）。位置记忆是便利功能，
+  // 读写失败不影响窗口本身。
+  if (message == WM_EXITSIZEMOVE || message == WM_CLOSE ||
+      message == WM_ENDSESSION || message == WM_DESTROY) {
+    RememberWindowBounds(hwnd, "main");
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

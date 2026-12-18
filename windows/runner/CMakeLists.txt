@@ -16,6 +16,8 @@ add_executable(${BINARY_NAME} WIN32
   "utils.cpp"
   "window_channel.cpp"
   "window_channel.h"
+  "window_geometry.cpp"
+  "window_geometry.h"
   "win32_window.cpp"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
   "Runner.rc"

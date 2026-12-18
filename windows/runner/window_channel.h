@@ -4,7 +4,7 @@
 #include <flutter/binary_messenger.h>
 #include <windows.h>
 
-// 注册 `comfyhub/window` 方法通道：把主窗口叫回前台。//
+// 注册 `comfyhub/window` 方法通道：把窗口叫回前台，并操作独立窗口的位置。//
 // # 为什么需要它
 //
 // 系统通知（Windows 上是 toast，见 `lib/core/system_notifications.dart`）被点开时，
@@ -20,6 +20,14 @@
 // 方法：
 //   * `bringToFront` → 还原（最小化时）/ 显示 / 切前台；返回**此刻**是否已在前台。
 //     没成功会挂一个 100ms 的定时器重试约 2 秒（Shell 的通知宿主窗口收起需要一点时间）。
+//   * `restoreWindow`（key / handle / offsetX / offsetY）→ 有记住的外框就还原
+//     到工作区内，没有就居中到主窗口所在显示器；offset 是同类型窗口同时开多扇时
+//     的错位量（逻辑像素）。返回是否用到了记住的位置。
+//   * `saveWindow`（key / handle）→ 记住该窗口当前普通状态的外框。
+//
+// 位置记忆按"窗口类型"记（key 为 media / prompt / blueprint 等），不是按每个
+// 产物记；数据落在 `<工作区根>\app-support\window-geometry.txt`，不占用设置项。
+// 传入的窗口句柄必须属于本进程，否则一律当作无效（返回 false）。
 //
 // 切前台的三步（由轻到重，见 `BringMainWindowToFront`）：
 //   ① 还原 / 显示 + `SetForegroundWindow`（有前台权限时这一步就够）；

@@ -1,5 +1,6 @@
 // ignore_for_file: invalid_use_of_internal_member, implementation_imports
 
+import 'dart:async';
 import 'dart:io' show Directory, File, FileMode, Platform;
 
 import 'package:flutter/src/widgets/_window.dart';
@@ -10,6 +11,7 @@ import 'package:provider/single_child_widget.dart';
 import '../core/settings_store.dart';
 import '../core/system_accent.dart';
 import '../core/theme.dart';
+import '../core/window_geometry.dart';
 import '../models/models.dart';
 import '../state/ai_workspace_store.dart';
 import '../state/library_store.dart';
@@ -47,6 +49,10 @@ class DetailWindowManager {
   /// 已打开的窗口（key → controller）。
   /// key 格式：`"media:{id}"`、`"prompt:{id}"`、`"prompt-edit:{id?}"`、`"blueprint:{hash}"`。
   static final Map<String, WindowController> _windows = {};
+
+  /// 等待写盘的位置保存定时器（按 key）：窗口移动 / 缩放时连发 WM_SIZE，不能每
+  /// 条消息都写一次文件；关窗时再立即补记一次。
+  static final Map<String, Timer> _geometrySaveTimers = {};
 
   /// 当前平台是否支持多窗口。
   static bool get supported => debugSupported ?? Platform.isWindows;
@@ -179,16 +185,8 @@ class DetailWindowManager {
     required AiResourceSection section,
   }) {
     final (key, title, child) = switch (section) {
-      AiResourceSection.skills => (
-        'ai-skills',
-        'Skills',
-        const AiSkillsPage(),
-      ),
-      AiResourceSection.memory => (
-        'ai-memory',
-        '长期记忆',
-        const AiMemoryPage(),
-      ),
+      AiResourceSection.skills => ('ai-skills', 'Skills', const AiSkillsPage()),
+      AiResourceSection.memory => ('ai-memory', '长期记忆', const AiMemoryPage()),
     };
     if (_focusExisting(key)) return;
 
@@ -206,14 +204,46 @@ class DetailWindowManager {
   //  通用窗口管理
   // ---------------------------------------------------------------------------
 
-  /// 如果已有同 key 的窗口，提到前台并返回 true。
+  /// 如果已有同 key 的窗口，把它叫回前台并返回 true。
+  ///
+  /// 用户把详情窗最小化后，应从原入口回到那扇未关闭的窗口；窗口已经在最前面时
+  /// 不重复请求。Windows 上 `activate()` 固定走 `ShowWindow(SW_RESTORE)`，对
+  /// **已最大化**的窗口会把最大化撤掉，所以最大化状态改用 `setMaximized(true)`
+  /// （`SW_MAXIMIZE`，同样会激活窗口）；最小化 / 普通状态才走 `activate()`。
   static bool _focusExisting(String key) {
     final existing = _windows[key];
     if (existing != null && !existing.isDestroyed) {
-      // WindowController 没有 focus API，但窗口已存在就不再重复打开。
+      if (!existing.isActivated) {
+        if (existing.isMinimized) {
+          existing.activate();
+        } else if (existing.isMaximized) {
+          existing.setMaximized(true);
+        } else {
+          existing.activate();
+        }
+      }
       return true;
     }
     return false;
+  }
+
+  /// 用例专用：注册一个窗口 controller，验证同 key 再次打开时的聚焦行为。
+  @visibleForTesting
+  static void registerWindowForTest(String key, WindowController controller) {
+    _windows[key] = controller;
+    _restoreGeometry(key, controller);
+    _watchGeometry(key, controller);
+  }
+
+  /// 用例专用：走一遍真实的"同 key 只开一个窗口"判据。
+  @visibleForTesting
+  static bool focusExistingForTest(String key) => _focusExisting(key);
+
+  /// 用例专用：清掉注册进去的窗口 controller。
+  @visibleForTesting
+  static void unregisterWindowForTest(String key) {
+    _geometrySaveTimers.remove(key)?.cancel();
+    _windows.remove(key);
   }
 
   /// 打开一个新的原生窗口。
@@ -240,13 +270,29 @@ class DetailWindowManager {
 
     final WindowController controller;
     try {
+      WindowController? created;
       controller = WindowController(
         title: title,
         size: size,
         delegate: _DetailWindowDelegate(
-          onDestroyed: () => _windows.remove(key),
+          onDestroyed: () {
+            _windows.remove(key);
+            _geometrySaveTimers.remove(key)?.cancel();
+            // 从宿主里摘掉这个 Window：只删管理表里的 key 的话，窗口内容
+            // 仍然挂载在主树里，里面的播放器 / 计时器等 State 永远不会 dispose。
+            final destroyed = created;
+            if (destroyed != null) {
+              _DetailWindowHost.instance.removeWindow(destroyed);
+            }
+          },
+          onCloseRequested: () {
+            final current = created;
+            if (current != null) return _saveGeometryNow(key, current);
+            return Future<void>.value();
+          },
         ),
       );
+      created = controller;
     } catch (e, st) {
       // 建不出原生窗口：如实说出来，并退回应用内打开。
       // Release 版 `debugPrint` 会被裁掉，所以同步写一份到 `.run\dart.log`，
@@ -309,10 +355,84 @@ class DetailWindowManager {
 
   /// 关闭所有详情窗口。
   static void closeAll() {
-    for (final controller in _windows.values) {
-      if (!controller.isDestroyed) controller.destroy();
+    for (final entry in _windows.entries.toList()) {
+      final controller = entry.value;
+      if (!controller.isDestroyed) {
+        unawaited(() async {
+          try {
+            await _saveGeometryNow(
+              entry.key,
+              controller,
+            ).timeout(const Duration(milliseconds: 800));
+          } catch (_) {
+            // 保存失败 / 超时照样关窗。
+          }
+          if (!controller.isDestroyed) controller.destroy();
+        }());
+      }
     }
+    for (final timer in _geometrySaveTimers.values) {
+      timer.cancel();
+    }
+    _geometrySaveTimers.clear();
     _windows.clear();
+  }
+
+  // ---------------------------------------------------------------------------
+  //  窗口位置记忆：按窗口类型记普通状态外框，不按每条内容各记一套
+  // ---------------------------------------------------------------------------
+
+  /// `"media:42"` → `"media"`；`"ai-skills"` → `"ai-skills"`。
+  static String _geometryType(String key) {
+    final colon = key.indexOf(':');
+    return colon < 0 ? key : key.substring(0, colon);
+  }
+
+  /// 还原上次记住的位置；同类型同时开多扇时依次错开 [WindowGeometryStore.cascadeOffset]。
+  static void _restoreGeometry(String key, WindowController controller) {
+    final type = _geometryType(key);
+    var offsetIndex = 0;
+    for (final entry in _windows.entries) {
+      if (entry.key != key &&
+          !entry.value.isDestroyed &&
+          _geometryType(entry.key) == type) {
+        offsetIndex++;
+      }
+    }
+    unawaited(
+      WindowGeometryStore.restore(
+        key: type,
+        controller: controller,
+        offsetIndex: offsetIndex,
+      ),
+    );
+  }
+
+  /// 窗口尺寸 / 激活状态变化时排队保存；移动本身不触发 Flutter 通知，所以
+  /// 关窗时还会再补记一次最终外框。
+  static void _watchGeometry(String key, WindowController controller) {
+    controller.addListener(() {
+      if (controller.isDestroyed) return;
+      _geometrySaveTimers.remove(key)?.cancel();
+      _geometrySaveTimers[key] = Timer(const Duration(milliseconds: 400), () {
+        _geometrySaveTimers.remove(key);
+        if (!controller.isDestroyed) {
+          unawaited(_saveGeometryNow(key, controller));
+        }
+      });
+    });
+  }
+
+  static Future<void> _saveGeometryNow(
+    String key,
+    WindowController controller,
+  ) async {
+    _geometrySaveTimers.remove(key)?.cancel();
+    if (controller.isDestroyed) return;
+    await WindowGeometryStore.save(
+      key: _geometryType(key),
+      controller: controller,
+    );
   }
 
   /// 用例专用：往窗口宿主的窗口表里塞一条内容（不建原生窗口）。
@@ -337,11 +457,8 @@ class DetailWindowManager {
       final line =
           '${DateTime.now().toIso8601String()} [windowing] 建窗失败 key=$key '
           'error=$error\n';
-      File('${dir.path}\\dart.log').writeAsStringSync(
-        line,
-        mode: FileMode.append,
-        flush: true,
-      );
+      File('${dir.path}\\dart.log')
+          .writeAsStringSync(line, mode: FileMode.append, flush: true);
     } catch (_) {
       // 日志写不进去不能反过来影响主流程
     }
@@ -350,8 +467,29 @@ class DetailWindowManager {
 
 /// 详情窗口的生命周期代理。
 class _DetailWindowDelegate with WindowControllerDelegate {
-  _DetailWindowDelegate({required this.onDestroyed});
+  _DetailWindowDelegate({
+    required this.onDestroyed,
+    required this.onCloseRequested,
+  });
   final VoidCallback onDestroyed;
+  final Future<void> Function() onCloseRequested;
+  bool _closing = false;
+
+  @override
+  void onWindowCloseRequested(WindowController controller) {
+    if (_closing) return;
+    _closing = true;
+    // 关窗前这一刻句柄还有效：等保存请求被原生侧处理完再销毁窗口。
+    // 保存最多等 800ms，超时也照常关闭（记忆位置不能反过来卡住关窗）。
+    unawaited(() async {
+      try {
+        await onCloseRequested().timeout(const Duration(milliseconds: 800));
+      } catch (_) {
+        // 保存失败 / 超时照样销毁窗口，下次用默认位置即可。
+      }
+      if (!controller.isDestroyed) controller.destroy();
+    }());
+  }
 
   @override
   void onWindowDestroyed() {

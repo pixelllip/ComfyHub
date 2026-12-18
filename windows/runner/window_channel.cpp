@@ -3,9 +3,16 @@
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
 
+#include <cerrno>
+#include <cstdint>
+#include <cstdlib>
 #include <cwchar>
 #include <iterator>
+#include <limits>
 #include <memory>
+#include <string>
+
+#include "window_geometry.h"
 
 namespace {
 
@@ -47,6 +54,53 @@ void DismissShellNotificationUi() {
   inputs[1].ki.dwFlags = KEYEVENTF_KEYUP;
   ::SendInput(std::size(inputs), inputs, sizeof(INPUT));
   ::Sleep(150);
+}
+
+/// 只允许操作本进程自己的窗口：句柄由 Dart 侧传回来，不能变成"关掉别的应用"
+/// 的入口。
+bool IsOwnedWindow(HWND hwnd) {
+  if (hwnd == nullptr || ::IsWindow(hwnd) == FALSE) return false;
+  DWORD process_id = 0;
+  ::GetWindowThreadProcessId(hwnd, &process_id);
+  return process_id == ::GetCurrentProcessId();
+}
+
+const flutter::EncodableValue* FindArg(const flutter::EncodableMap& args,
+                                       const char* name) {
+  const auto it = args.find(flutter::EncodableValue(name));
+  return it == args.end() ? nullptr : &it->second;
+}
+
+bool ReadInt(const flutter::EncodableValue& value, int* out) {
+  if (const auto* v = std::get_if<int32_t>(&value)) {
+    *out = *v;
+    return true;
+  }
+  if (const auto* v = std::get_if<int64_t>(&value)) {
+    if (*v < std::numeric_limits<int>::min() ||
+        *v > std::numeric_limits<int>::max()) {
+      return false;
+    }
+    *out = static_cast<int>(*v);
+    return true;
+  }
+  return false;
+}
+
+/// 句柄以十六进制字符串传递：Dart 的 int 与 StandardMethodCodec 的
+/// int32 / int64 分支不必在这里再猜一遍，64 位地址也不会被截断。
+bool ReadWindowHandle(const flutter::EncodableValue& value, HWND* out) {
+  const auto* text = std::get_if<std::string>(&value);
+  if (text == nullptr || text->empty()) return false;
+  errno = 0;
+  char* end = nullptr;
+  const unsigned long long raw =
+      std::strtoull(text->c_str(), &end, 16);
+  if (errno != 0 || end == text->c_str() || *end != '\0' || raw == 0) {
+    return false;
+  }
+  *out = reinterpret_cast<HWND>(static_cast<uintptr_t>(raw));
+  return true;
 }
 
 /// 把窗口显示出来并请求前台。最小化的先还原（还原本身就有机会把窗口带到前面）。
@@ -160,16 +214,62 @@ void RegisterWindowChannel(flutter::BinaryMessenger* messenger, HWND window) {
       [](const flutter::MethodCall<flutter::EncodableValue>& call,
          std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
              result) {
-        if (call.method_name() != "bringToFront") {
+        const std::string& method = call.method_name();
+        if (method == "bringToFront") {
+          if (g_window == nullptr) {
+            result->Success(flutter::EncodableValue(false));
+            return;
+          }
+          BringMainWindowToFront();
+          result->Success(flutter::EncodableValue(IsForeground(g_window)));
+          return;
+        }
+
+        if (method != "restoreWindow" && method != "saveWindow") {
           result->NotImplemented();
           return;
         }
-        if (g_window == nullptr) {
+
+        const auto* args =
+            std::get_if<flutter::EncodableMap>(call.arguments());
+        if (args == nullptr) {
           result->Success(flutter::EncodableValue(false));
           return;
         }
-        BringMainWindowToFront();
-        result->Success(flutter::EncodableValue(IsForeground(g_window)));
+        const auto* key_value = FindArg(*args, "key");
+        const auto* handle_value = FindArg(*args, "handle");
+        const auto* key =
+            key_value == nullptr ? nullptr : std::get_if<std::string>(key_value);
+        HWND target = nullptr;
+        if (key == nullptr || key->empty() || handle_value == nullptr ||
+            !ReadWindowHandle(*handle_value, &target) ||
+            !IsOwnedWindow(target)) {
+          result->Success(flutter::EncodableValue(false));
+          return;
+        }
+
+        if (method == "saveWindow") {
+          result->Success(flutter::EncodableValue(
+              RememberWindowBounds(target, *key)));
+          return;
+        }
+
+        int offset_x = 0;
+        int offset_y = 0;
+        const auto* offset_x_value = FindArg(*args, "offsetX");
+        const auto* offset_y_value = FindArg(*args, "offsetY");
+        if (offset_x_value != nullptr &&
+            !ReadInt(*offset_x_value, &offset_x)) {
+          result->Success(flutter::EncodableValue(false));
+          return;
+        }
+        if (offset_y_value != nullptr &&
+            !ReadInt(*offset_y_value, &offset_y)) {
+          result->Success(flutter::EncodableValue(false));
+          return;
+        }
+        result->Success(flutter::EncodableValue(
+            RestoreOrPlaceWindow(target, g_window, *key, offset_x, offset_y)));
       });
 
   // 通道要活到进程结束（runner 只在启动时注册一次），与官方插件写法一致。
