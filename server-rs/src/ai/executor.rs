@@ -885,6 +885,28 @@ async fn run_once(
                 move |event| {
                     // ⚠ 这个闭包**不能 await**（`stream_chat` 的签名要求同步回调）——
                     // 逐字落库是"攒在内存、收尾一次写"（`Sink`），事件本身走总线（攒批）。
+                    // **思考段完成的检查点**：一旦开始出正文或工具调用分片，上一段思考
+                    // 就已经结束了 —— 立刻封成完整块并写一次检查点，不等整轮收尾。
+                    // 这样崩在正文流式途中，恢复后能保住这段思考，而不是把它当半截丢掉。
+                    if matches!(
+                        &event,
+                        StreamEvent::TextDelta(_) | StreamEvent::ToolCallDelta { .. }
+                    ) {
+                        let changed = {
+                            let mut guard = sink.lock().unwrap_or_else(|e| e.into_inner());
+                            guard.seal_reasoning_prefix()
+                        };
+                        if changed {
+                            let guard = sink.lock().unwrap_or_else(|e| e.into_inner());
+                            if let Err(e) = sink_now(&state_for_cb, &assistant, &guard) {
+                                // 检查点写失败不打断这一轮；正文里的事件仍在，收尾还会再写一次。
+                                eprintln!(
+                                    "[run {run}] 思考段检查点写库失败：{}",
+                                    e.human()
+                                );
+                            }
+                        }
+                    }
                     let mut sink = sink.lock().unwrap_or_else(|e| e.into_inner());
                     let emit = |payload: Value, ty: &str| -> Result<(), ApiError> {
                         state_for_cb.bus.emit(&state_for_cb, &run, ty, &payload)?;
@@ -1001,8 +1023,19 @@ async fn run_once(
                         if !pending.is_empty() {
                             guard.push_text(&pending);
                         }
-                        // 这一段的思考归属刚刚那一轮：取走，别挂到下一轮的助手轮上（重复回传）
-                        (guard.text.clone(), guard.seal_reasoning())
+                        // 这一段的思考归属刚刚那一轮：取走，别挂到下一轮的助手轮上（重复回传）。
+                        // 已经带正文的算"已交付前缀"；一个字都没有的只是半截思考，标 incomplete。
+                        let partial = guard.text.clone();
+                        let partial_reasoning = if partial.trim().is_empty() {
+                            // 还没转入正文，前面不会有过提前检查点：整段都是未完成思考。
+                            let reasoning = guard.seal_reasoning();
+                            guard.push_reasoning_part(reasoning.clone(), false);
+                            reasoning
+                        } else {
+                            // 转入正文时可能已经封过前半截，这里只补没封的部分并取回整轮思考。
+                            guard.seal_reasoning_part()
+                        };
+                        (partial, partial_reasoning)
                     };
                     // 一个字都还没说出去（比如模型还在思考）：没有可续写的前半段，
                     // 直接重发同一次请求就是正确动作 —— 不要凭空塞一条"继续"的用户消息。
@@ -1129,7 +1162,8 @@ async fn run_once(
                 // （续写的下一轮同样会带上这条 assistant 轮）。
                 let (partial, partial_reasoning) = {
                     let mut guard = sink.lock().unwrap_or_else(|e| e.into_inner());
-                    (guard.text.clone(), guard.seal_reasoning())
+                    let reasoning = guard.seal_reasoning_part();
+                    (guard.text.clone(), reasoning)
                 };
                 if !partial.trim().is_empty() {
                     trailing.push(ChatTurn {
@@ -1146,6 +1180,10 @@ async fn run_once(
                 });
                 continue;
             }
+            // 这一轮完整跑完了（没有工具调用）：把本轮思考封为完整块，剩余正文由收尾落库。
+            sink.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .seal_reasoning_part();
             break;
         }
 
@@ -1160,6 +1198,9 @@ async fn run_once(
                 )
             );
             push_note(state, run_id, &assistant_id, &sink, &note)?;
+            sink.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .seal_reasoning_part();
             break;
         }
         // 轮数到顶：同样**不执行**，同样如实说明（与上面那句措辞刻意分开）
@@ -1169,6 +1210,9 @@ async fn run_once(
                  再发一条消息它就能接着做。）"
             );
             push_note(state, run_id, &assistant_id, &sink, &note)?;
+            sink.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .seal_reasoning_part();
             break;
         }
 
@@ -1181,13 +1225,44 @@ async fn run_once(
         let (round_text, round_reasoning) = {
             let mut guard = sink.lock().unwrap_or_else(|e| e.into_inner());
             let text = guard.text.clone();
-            guard.seal_text();
             // 这一轮的**思维链**与正文在**同一个时点**封段：无状态的 responses / DeepSeek
             // 在思考模式下要求把每一轮的思维链原文回传（少了它就是
             // `400 The reasoning_text in the thinking mode must be passed back to the API.`），
             // 而同一段思考只属于一轮 —— 留在 sink 里会被挂到下一轮的助手轮上（重复回传）。
-            (text, guard.seal_reasoning())
+            let reasoning = guard.seal_reasoning_part();
+            guard.seal_text();
+            (text, reasoning)
         };
+
+        // **工具前安全点**：模型这一轮已经说完、工具调用还没开始执行。
+        // 插队/停止在这里生效：这一批工具调用一个都不跑，也不写进 parts ——
+        // 它们还没有以"已提交工具调用"的身份出现过，不需要凭空补失败结果。
+        if state.executor.is_cancelled(run_id) || state.executor.is_cancelled_after_step(run_id) {
+            return finish_cancelled(
+                state,
+                run_id,
+                &assistant_id,
+                &sink,
+                &stripper,
+                &steps,
+                last_provider_response_id.as_deref(),
+                total_usage,
+            );
+        }
+
+        // 这一批工具调用现在成为**已提交的历史**：先把全部 tool_call 块按顺序落进
+        // sink（顺序是 思考 → 正文 → 全部调用 → 全部结果），再开始执行。
+        // 这样后面任何一步被取消，都已经有配对好的调用可补结果，不会留下悬空调用。
+        {
+            let mut guard = sink.lock().unwrap_or_else(|e| e.into_inner());
+            for (call_id, call) in &calls {
+                let mut display = call.clone();
+                display.arguments =
+                    crate::tools::tools::normalize_arguments_text(&display.arguments);
+                let reason = take_reason(&mut display.arguments);
+                guard.push_tool_call(call_id, &call.name, &display.arguments, reason.as_deref());
+            }
+        }
         trailing.push(ChatTurn {
             role: "assistant".into(),
             content: round_text,
@@ -1206,7 +1281,21 @@ async fn run_once(
         // Anthropic 的 tool_result 也要求紧跟着 tool_use）。
         let mut reference_batches: Vec<crate::ai::reference_attach::Batch> = Vec::new();
         let mut ends_turn = false;
-        for (call_id, call) in &calls {
+        for (index, (call_id, call)) in calls.iter().enumerate() {
+            // 插队/停止落在这批调用之间：已经提交的调用补上"未派发"的结果，其余不再执行。
+            if state.executor.is_cancelled(run_id) || state.executor.is_cancelled_after_step(run_id) {
+                push_aborted_tool_results(&sink, &calls, index);
+                return finish_cancelled(
+                    state,
+                    run_id,
+                    &assistant_id,
+                    &sink,
+                    &stripper,
+                    &steps,
+                    last_provider_response_id.as_deref(),
+                    total_usage,
+                );
+            }
             let outcome = handle_call(
                 state,
                 run_id,
@@ -1363,6 +1452,14 @@ async fn run_once(
                 images,
                 ..Default::default()
             });
+        }
+
+        // **轮级提交**：模型这一轮输出 + 全部工具结果已经完整。在发下一次上游请求前
+        // 先把这些有序块落库；进程在这之后崩掉，启动恢复也能从"最后一个完整轮"续上，
+        // 而不是只剩事件流里拼回来的半截文本、工具过程全部丢失。
+        {
+            let guard = sink.lock().unwrap_or_else(|e| e.into_inner());
+            sink_now(state, &assistant_id, &guard)?;
         }
 
         // 结尾提问：问题已经落成卡片，这一轮到此结束 —— 不再向上游要下一轮。
@@ -1906,6 +2003,26 @@ fn may_attach_reference_images(name: &str) -> bool {
     )
 }
 
+/// 工具调用已经作为 `tool_call` 块提交、但取消时还没轮到执行：给每个没执行的调用补一条
+/// `ABORTED_BEFORE_DISPATCH` 结果，保证助手轮里的 `tool_calls` 和后续 `tool` 轮一一配对；
+/// 从未提交过的调用（工具前安全点之前就取消了）不在这里，也不制造记录。
+fn push_aborted_tool_results(
+    sink: &Arc<Mutex<Sink>>,
+    calls: &[(String, crate::provider::protocol::ToolCallRef)],
+    from: usize,
+) {
+    let mut guard = sink.lock().unwrap_or_else(|e| e.into_inner());
+    for (call_id, call) in calls.iter().skip(from) {
+        let outcome = CallOutcome::failure(
+            "ABORTED_BEFORE_DISPATCH",
+            "用户中断了这一轮，这个工具调用没有执行。",
+            "not_required",
+            0,
+        );
+        guard.push_tool_result(call_id, &call.name, &outcome);
+    }
+}
+
 /// 处理一次工具调用：**闸门 → 执行 → 落库 → 发事件**，返回喂回模型的那份结果。
 ///
 /// # 顺序不能倒（R8）
@@ -1970,12 +2087,8 @@ async fn handle_call(
         policy.config.max_auto_submits_per_run,
         session.auto_submits,
     );
-    // 工具卡（界面按它画"正在调用 / 已拒绝"）：先落调用块，再落结果块。
-    // 参数用**原文**（不是解析后的对象）：Dart 侧 `map['arguments']` 读的就是这个字符串。
-    {
-        let mut sink = sink.lock().unwrap_or_else(|e| e.into_inner());
-        sink.push_tool_call(call_id, &call.name, &call.arguments, reason.as_deref());
-    }
+    // 工具卡调用块已经在**整批工具提交时**由执行器落好了（见 `run_once` 的
+    // "全部调用 → 全部结果"）；这里只负责闸门、执行与结果。
 
     // ① 落库（R8：闸门开启的同一刻落库，提前点击也生效）
     if needs_approval {
@@ -2445,6 +2558,9 @@ struct Sink {
     /// 而这里要的是"这一轮工具往返里模型想了什么" —— 无状态协议（responses/DeepSeek）
     /// 要求把**每一轮**的思维链按轮回传，把整条回复的思考重复挂到每一轮上就重复了。
     reasoning_round: String,
+    /// `reasoning_round` 里已经提前封进 `parts` 的长度（思考转入正文 / 工具分片时的检查点）。
+    /// 没有它的话，提前封一次、轮末再封一次就会把同一段思考写两遍。
+    reasoning_persisted_len: usize,
     /// 已经封好的块（`(type, text, tool_call_id, json_payload)`）
     parts: Vec<(String, String, Option<String>, Option<Value>)>,
 }
@@ -2471,7 +2587,44 @@ impl Sink {
     ///
     /// 取走而不是读：同一段思考只归属一轮，留着会被挂到下一轮的助手轮上（重复回传）。
     fn seal_reasoning(&mut self) -> String {
+        self.reasoning_persisted_len = 0;
         std::mem::take(&mut self.reasoning_round)
+    }
+
+    /// 把本轮思考里还没封块的那截先封成完整块（思考结束、刚开始出正文或工具分片时用）。
+    /// 不清空 `reasoning_round`：同一轮后面还要把它交给上游回传。
+    fn seal_reasoning_prefix(&mut self) -> bool {
+        if self.reasoning_round.len() <= self.reasoning_persisted_len {
+            return false;
+        }
+        let tail = self.reasoning_round[self.reasoning_persisted_len..].to_string();
+        self.push_reasoning_part(tail, true);
+        self.reasoning_persisted_len = self.reasoning_round.len();
+        true
+    }
+
+    /// 把本轮思考封成一个**完整**的 reasoning 块（放在当前段正文之前）。
+    ///
+    /// 顺序必须沿用发生顺序：思考 → 本轮正文 → 工具调用 → 工具结果。
+    /// 只有模型这一轮确实结束（正常收尾 / 决定调工具 / 被长度上限截断）才调它；
+    /// 流到一半被停掉的那段思考留在 `reasoning_round` 里，由 [`parts_of`] 标成 `incomplete`。
+    fn seal_reasoning_part(&mut self) -> String {
+        self.seal_reasoning_prefix();
+        self.seal_reasoning()
+    }
+
+    /// 记一段已经显示给用户的思考；`complete = false` 表示它是流到一半被打断的，
+    /// 界面照样展示，但回放历史时必须跳过。
+    fn push_reasoning_part(&mut self, text: String, complete: bool) {
+        if text.is_empty() {
+            return;
+        }
+        let payload = if complete {
+            None
+        } else {
+            Some(json!({ "incomplete": true }))
+        };
+        self.parts.push(("reasoning".into(), text, None, payload));
     }
 
     /// 关键步骤（环节）块：`[步骤]正在查资料[/步骤]` 摘出来的那个名字。
@@ -2667,15 +2820,23 @@ fn drain_strippers(
 /// 于是同一段回复在两处长得不一样）。
 fn parts_of(sink: &Sink) -> Vec<(String, String, Option<String>, Option<String>)> {
     let mut parts: Vec<(String, String, Option<String>, Option<String>)> = Vec::new();
-    if !sink.reasoning.is_empty() {
-        parts.push(("reasoning".into(), sink.reasoning.clone(), None, None));
-    }
     for (kind, text, tool_call_id, payload) in &sink.parts {
         parts.push((
             kind.clone(),
             text.clone(),
             tool_call_id.clone(),
             payload.as_ref().map(|v| v.to_string()),
+        ));
+    }
+    // 还没封成"完整轮"的思考：收尾时留给界面显示，但要带 `incomplete` 标记 ——
+    // 下一次请求（[`turns_of_with`] / [`reasoning_of`]）不能把它当成已经成立的结论回传。
+    if sink.reasoning_round.len() > sink.reasoning_persisted_len {
+        let tail = &sink.reasoning_round[sink.reasoning_persisted_len..];
+        parts.push((
+            "reasoning".into(),
+            tail.to_string(),
+            None,
+            Some(json!({ "incomplete": true }).to_string()),
         ));
     }
     if !sink.text.is_empty() {
@@ -2951,75 +3112,119 @@ fn turns_of_with(
 ) -> Vec<ChatTurn> {
     let mut out = Vec::new();
     if message.role == "assistant" {
-        let body: String = message
-            .parts
-            .iter()
-            .filter(|p| p.r#type == "text")
-            .filter_map(|p| p.text.clone())
-            .collect();
-        // 助手轮的工具调用：只有真的发生过工具的会话才有
-        let calls = tool_calls_of(&message.parts);
-        if !body.is_empty() || !calls.is_empty() {
-            out.push(ChatTurn {
-                role: "assistant".into(),
-                content: body,
-                tool_calls: calls,
-                tool_call_id: None,
-                images: Vec::new(),
-                cache_anchor: false,
-                // ⚠ 思考段**不进正文**（它是展示用的，拼进正文会让模型看到自己的碎片），
-                // 但**要跟着这一轮走**：无状态的 responses / DeepSeek 在思考模式下要求
-                // 把历史轮次的思维链原文回传（`ChatTurn::reasoning`，completions / anthropic
-                // 的适配器一个字节都不发）。少了它，下一轮直接
-                // `400 The reasoning_text in the thinking mode must be passed back to the API.`
-                reasoning: reasoning_of(&message.parts),
-            });
+        // 一条助手消息里可能有**多轮**（工具往返）：按 parts 的原始顺序还原成
+        // `assistant(思考+正文+调用) → tool(结果) → 下一轮 assistant(...)`，
+        // 不再把整条消息的正文/调用/结果压平成一轮 —— 压平后模型看到的先后关系是错的，
+        // 也不知道"最后一条到底是 assistant 还是工具结果"。
+        #[derive(Default)]
+        struct Round {
+            reasoning: String,
+            text: String,
+            calls: Vec<crate::provider::protocol::ToolCallRef>,
+            results: Vec<AiMessagePartDto>,
         }
-        // ⚠ **助手消息里的工具结果也要作为独立的一轮回填**（`role = "tool"`）。
-        // 一次失败/中断的助手消息会把"这一轮的正文 + 工具卡 + 工具结果"落在**同一条**消息里；
-        // 只发助手那一轮、把工具结果丢掉，上游看到的最后一条就是 assistant ——
-        // 而假网关（以及真实模型）靠"最后一条是不是工具结果"判断"工具跑完了、该收口"，
-        // 于是它会**再调一次同一个工具**（实测：重试时多跑了一轮工具）。
-        for part in message.parts.iter().filter(|p| p.r#type == "tool_result") {
-            out.push(ChatTurn {
-                role: "tool".into(),
-                content: replayed_tool_content_of(part),
-                tool_calls: Vec::new(),
-                tool_call_id: part.tool_call_id.clone(),
-                images: Vec::new(),
-                reasoning: None,
-                cache_anchor: false,
-            });
-        }
-        // ★ **重放这一轮看过的参考图**：工具结果里记着路径（`jsonPayload.referenceImages`），
-        // 按同一条准入（模型能看图 / 预算 / 文件还在）重新读一次、缩一次，挂成工具结果
-        // 之后的一条 user 轮 —— 与原来运行时那一轮的位置、措辞完全一致。
-        // 文件不在了也不会静默丢：`plan` 会写"没附上的"那一句。
-        if replay.enabled {
-            let mut entries: Vec<Value> = Vec::new();
-            for part in message.parts.iter().filter(|p| p.r#type == "tool_result") {
-                if let Some(list) = part
-                    .json_payload
-                    .as_ref()
-                    .and_then(|payload| payload.get("referenceImages"))
-                    .and_then(Value::as_array)
-                {
-                    entries.extend(list.iter().cloned());
+        let mut rounds: Vec<Round> = Vec::new();
+        let mut current = Round::default();
+        for part in &message.parts {
+            match part.r#type.as_str() {
+                "reasoning" => {
+                    // 流到一半被打断的思考只是界面残留：不能回传，也不能当成完整的一轮。
+                    if is_incomplete_reasoning(part) {
+                        continue;
+                    }
+                    if !current.results.is_empty() {
+                        rounds.push(std::mem::take(&mut current));
+                    }
+                    if let Some(text) = &part.text {
+                        current.reasoning.push_str(text);
+                    }
                 }
+                "text" => {
+                    if !current.results.is_empty() {
+                        rounds.push(std::mem::take(&mut current));
+                    }
+                    if let Some(text) = &part.text {
+                        current.text.push_str(text);
+                    }
+                }
+                "tool_call" => {
+                    if !current.results.is_empty() {
+                        rounds.push(std::mem::take(&mut current));
+                    }
+                    if let Some(call) = tool_call_of(part) {
+                        current.calls.push(call);
+                    }
+                }
+                "tool_result" => current.results.push(part.clone()),
+                _ => {}
             }
-            if !entries.is_empty() {
-                if let Some(batch) = crate::ai::reference_attach::plan(
-                    &json!({ "referenceImages": entries }),
-                    replay.can_inline,
-                    replay.budget,
-                    replay.already,
-                ) {
-                    out.push(ChatTurn {
-                        role: "user".into(),
-                        content: batch.text,
-                        images: batch.images,
-                        ..Default::default()
-                    });
+        }
+        if !current.results.is_empty()
+            || !current.text.is_empty()
+            || !current.calls.is_empty()
+            || !current.reasoning.is_empty()
+        {
+            rounds.push(current);
+        }
+
+        for round in rounds {
+            // ⚠ 思考段**不进正文**（它是展示用的，拼进正文会让模型看到自己的碎片），
+            // 但**要跟着这一轮走**：无状态的 responses / DeepSeek 在思考模式下要求
+            // 把历史轮次的思维链原文回传（`ChatTurn::reasoning`）。
+            // 只有工具调用 / 正文都没有的"纯思考"轮不成轮：那会变成一条空 assistant。
+            if !round.text.is_empty() || !round.calls.is_empty() {
+                out.push(ChatTurn {
+                    role: "assistant".into(),
+                    content: round.text,
+                    tool_calls: round.calls,
+                    tool_call_id: None,
+                    images: Vec::new(),
+                    cache_anchor: false,
+                    reasoning: Some(round.reasoning).filter(|r| !r.trim().is_empty()),
+                });
+            }
+            // ⚠ 工具结果必须作为独立的一轮回填（`role = "tool"`），
+            // 而且紧跟在发起它的那个助手工具轮之后 —— OpenAI 校验
+            // "每个 tool_call_id 都要有对应结果"，断了就是 400。
+            for part in &round.results {
+                out.push(ChatTurn {
+                    role: "tool".into(),
+                    content: replayed_tool_content_of(part),
+                    tool_calls: Vec::new(),
+                    tool_call_id: part.tool_call_id.clone(),
+                    images: Vec::new(),
+                    reasoning: None,
+                    cache_anchor: false,
+                });
+            }
+            // ★ **重放这一轮看过的参考图**：只跟在这一轮的工具结果之后；
+            // 原来挂整条消息末尾的做法在多轮工具往返时会插到下一轮助手之后。
+            if replay.enabled {
+                let mut entries: Vec<Value> = Vec::new();
+                for part in &round.results {
+                    if let Some(list) = part
+                        .json_payload
+                        .as_ref()
+                        .and_then(|payload| payload.get("referenceImages"))
+                        .and_then(Value::as_array)
+                    {
+                        entries.extend(list.iter().cloned());
+                    }
+                }
+                if !entries.is_empty() {
+                    if let Some(batch) = crate::ai::reference_attach::plan(
+                        &json!({ "referenceImages": entries }),
+                        replay.can_inline,
+                        replay.budget,
+                        replay.already,
+                    ) {
+                        out.push(ChatTurn {
+                            role: "user".into(),
+                            content: batch.text,
+                            images: batch.images,
+                            ..Default::default()
+                        });
+                    }
                 }
             }
         }
@@ -3340,31 +3545,39 @@ fn stale_note(receipt: &str) -> String {
 fn reasoning_of(parts: &[AiMessagePartDto]) -> Option<String> {
     let text: String = parts
         .iter()
-        .filter(|p| p.r#type == "reasoning")
+        .filter(|p| p.r#type == "reasoning" && !is_incomplete_reasoning(p))
         .filter_map(|p| p.text.clone())
         .collect();
     Some(text).filter(|t| !t.trim().is_empty())
 }
 
-/// 助手轮里的工具调用（`json_payload` 里是 `{name, arguments}`）。
-fn tool_calls_of(parts: &[AiMessagePartDto]) -> Vec<crate::provider::protocol::ToolCallRef> {
-    parts
-        .iter()
-        .filter(|p| p.r#type == "tool_call")
-        .filter_map(|p| {
-            let payload = p.json_payload.as_ref()?;
-            let name = payload.get("name")?.as_str()?.to_string();
-            let arguments = payload
-                .get("arguments")
-                .map(|v| v.to_string())
-                .unwrap_or_else(|| "{}".into());
-            Some(crate::provider::protocol::ToolCallRef {
-                id: p.tool_call_id.clone().unwrap_or_default(),
-                name,
-                arguments,
-            })
-        })
-        .collect()
+/// 流到一半被打断的思考（收尾时由 [`parts_of`] 标成 `incomplete`）只给界面看，不回传上游。
+fn is_incomplete_reasoning(part: &AiMessagePartDto) -> bool {
+    part.r#type == "reasoning"
+        && part
+            .json_payload
+            .as_ref()
+            .and_then(|v| v.get("incomplete"))
+            .and_then(Value::as_bool)
+            == Some(true)
+}
+
+/// 单个 `tool_call` 块 → 上游需要的调用引用。
+fn tool_call_of(part: &AiMessagePartDto) -> Option<crate::provider::protocol::ToolCallRef> {
+    if part.r#type != "tool_call" {
+        return None;
+    }
+    let payload = part.json_payload.as_ref()?;
+    let name = payload.get("name")?.as_str()?.to_string();
+    let arguments = payload
+        .get("arguments")
+        .map(|v| v.to_string())
+        .unwrap_or_else(|| "{}".into());
+    Some(crate::provider::protocol::ToolCallRef {
+        id: part.tool_call_id.clone().unwrap_or_default(),
+        name,
+        arguments,
+    })
 }
 
 /// `POST /api/ai/runs/{id}/cancel` 的执行器那一半。

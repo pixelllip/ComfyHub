@@ -461,15 +461,15 @@ pub fn repair_orphan_streaming_messages(state: &AppState) -> Result<usize, ApiEr
 
 /// 把一条收尾了的 Run 的助手消息从它自己的事件流里救回来（启动恢复专用）。
 ///
-/// 流式正文原先只走"收尾一次写"：进程被强杀 / 崩溃时，已经说出去的那一大段只剩内存，
-/// 库里是一条 `streaming` 的空占位。这里做三件事：
-/// ① `text.delta` / `reasoning.delta` 按 `seq` 顺序拼回正文与思考（SSE 连着时这些事件
-///    早就落库了 —— 它们按 `seq` 批量写，比消息正文更细）；
-/// ② 消息里可能还有**流式检查点**写的正文（`executor::CHECKPOINT_INTERVAL`），取更长的那份；
-/// ③ 正文 / 思考落成有序块（界面的空气泡判据是"正文与块都空"），状态按调用方给的终态写。
+/// 进程被强杀 / 崩溃时，已经说出去的那一大段只剩事件流里的 delta。这里做四件事：
+/// ① `text.delta` / `reasoning.delta` 按 `seq` 顺序拼回正文与思考；
+/// ② 消息里可能已经有**轮级提交 / 流式检查点**写的正文与有序块，取更长的那份；
+/// ③ 已经有块（最后一次完整轮）时，只追加事件流里**超出已有块的那截尾巴** ——
+///    不重写已经提交的轮次，也不把同一段正文重复插一遍；
+/// ④ 还没封成完整轮的那段思考标 `incomplete`：界面照常显示，下一次请求不回传。
 ///
-/// 工具卡与工具结果**补不回来**（`tool.completed` 只存了 preview）：这里只保证
-/// "已经生成的回答"不消失。补不回来时也如实写日志，不假装完整。
+/// 工具卡与工具结果只能靠已经落库的轮级提交补回；崩溃时正在执行的那一轮
+/// 补不回来，也不伪造。
 fn restore_interrupted_reply(
     state: &AppState,
     message_id: &str,
@@ -520,7 +520,7 @@ fn restore_interrupted_reply(
     let text = if current.len() > event_text.len() {
         current
     } else {
-        event_text
+        event_text.clone()
     };
 
     state.write(|tx| {
@@ -528,27 +528,59 @@ fn restore_interrupted_reply(
             "UPDATE ai_messages SET text = ?1, status = ?2 WHERE id = ?3",
             rusqlite::params![&text, status, message_id],
         )?;
-        // 已经有块（极少见：崩在收尾那一瞬）就别动它 —— 那可能是比这里更完整的版本。
-        let has_parts: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM ai_message_parts WHERE message_id = ?1",
+        // 已有的块 = 最后一个完整轮（轮级提交）或流式检查点之前的内容。
+        // 按 ordinal 读出来，后面只追加事件流里多出来的尾巴，不重写已提交的轮次。
+        let existing: Vec<(String, Option<String>)> = {
+            let mut stmt = tx.prepare(
+                "SELECT type, text FROM ai_message_parts
+                  WHERE message_id = ?1 ORDER BY ordinal",
+            )?;
+            let rows = stmt.query_map(rusqlite::params![message_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let mut persisted_text = String::new();
+        let mut persisted_reasoning = String::new();
+        for (kind, text) in &existing {
+            let Some(text) = text else { continue };
+            if kind == "reasoning" {
+                persisted_reasoning.push_str(text);
+            } else if kind == "text" {
+                persisted_text.push_str(text);
+            }
+        }
+        let mut next_ordinal: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(ordinal), -1) + 1 FROM ai_message_parts WHERE message_id = ?1",
             rusqlite::params![message_id],
             |row| row.get(0),
         )?;
-        if has_parts == 0 {
-            let mut ordinal = 0i64;
-            if !event_reasoning.is_empty() {
-                tx.execute(
-                    "INSERT INTO ai_message_parts (message_id, ordinal, type, text)
-                     VALUES (?1, ?2, 'reasoning', ?3)",
-                    rusqlite::params![message_id, ordinal, event_reasoning],
-                )?;
-                ordinal += 1;
-            }
-            if !text.is_empty() {
+
+        // 事件流里的思考是在"收尾之前"流出来的，还没成为一个完整轮 —— 标 incomplete。
+        if event_reasoning.starts_with(&persisted_reasoning)
+            && event_reasoning.len() > persisted_reasoning.len()
+        {
+            let tail = &event_reasoning[persisted_reasoning.len()..];
+            tx.execute(
+                "INSERT INTO ai_message_parts (message_id, ordinal, type, text, json_payload)
+                 VALUES (?1, ?2, 'reasoning', ?3, ?4)",
+                rusqlite::params![
+                    message_id,
+                    next_ordinal,
+                    tail,
+                    json!({ "incomplete": true }).to_string()
+                ],
+            )?;
+            next_ordinal += 1;
+        }
+        // 正文是已经显示给用户的内容：补回事件流里还没落块的那一截（普通 text 块）。
+        if event_text.starts_with(&persisted_text) && event_text.len() > persisted_text.len() {
+            let tail = &event_text[persisted_text.len()..];
+            if !tail.is_empty() {
                 tx.execute(
                     "INSERT INTO ai_message_parts (message_id, ordinal, type, text)
                      VALUES (?1, ?2, 'text', ?3)",
-                    rusqlite::params![message_id, ordinal, &text],
+                    rusqlite::params![message_id, next_ordinal, tail],
                 )?;
             }
         }

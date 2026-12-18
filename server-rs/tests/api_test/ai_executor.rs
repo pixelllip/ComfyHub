@@ -686,6 +686,141 @@ async fn cancel_after_action_lets_the_current_round_finish() {
     gateway.abort();
 }
 
+/// 轮级提交：一轮工具往返跑完、下一次上游请求还没回来时，这一轮的调用与结果已经在库里。
+///
+/// 进程在这之后崩掉，启动恢复才能从"最后一个完整轮"续上，而不是只剩事件流拼回的半截正文。
+#[tokio::test]
+async fn completed_tool_round_is_checkpointed_before_the_next_request() {
+    let (base_url, gateway) = fake_stalling_tool_gateway("list_skills", "{}").await;
+    let state = state();
+    seed_provider_and_model(&state);
+    point_at_gateway(&state, &base_url);
+
+    let (_, body) = send_json(
+        router_for(state.clone()),
+        "POST",
+        "/api/ai/conversations/conv-0/runs",
+        serde_json::json!({ "text": "查一下技能", "providerId": "goat", "modelId": "m1" }),
+    )
+    .await;
+    let run_id = body["runId"].as_str().unwrap().to_string();
+    let assistant_id = body["assistantMessageId"].as_str().unwrap().to_string();
+
+    let mut checkpointed = None;
+    for _ in 0..100 {
+        let (_, messages) = get_json(
+            router_for(state.clone()),
+            "/api/ai/conversations/conv-0/messages",
+        )
+        .await;
+        let assistant = messages
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == assistant_id.as_str())
+            .unwrap();
+        let parts = assistant["parts"].as_array().unwrap();
+        if parts.iter().any(|p| p["type"] == "tool_result") {
+            checkpointed = Some(assistant.clone());
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    }
+    let assistant = checkpointed.expect("工具轮结束后、下一次请求挂起时，工具结果应已落库");
+    assert_eq!(assistant["status"], "streaming", "这一轮还没收尾：{assistant}");
+    let parts = assistant["parts"].as_array().unwrap();
+    assert!(parts.iter().any(|p| p["type"] == "tool_call"), "{assistant}");
+    assert!(parts.iter().any(|p| p["type"] == "tool_result"), "{assistant}");
+
+    // 收尾：取消这个正挂起在第二轮上游等待里的 Run。
+    let _ = send_json(
+        router_for(state.clone()),
+        "POST",
+        &format!("/api/ai/runs/{run_id}/cancel"),
+        serde_json::json!({}),
+    )
+    .await;
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        wait_for_run(&state, &run_id),
+    )
+    .await;
+    gateway.abort();
+}
+
+/// 工具前安全点：模型**先吐完正文、随后才决定调工具**，软取消必须在工具执行之前生效。
+///
+/// 2026-12-16 用户反馈：立即推送排队的问题时，软取消只在一整批工具跑完后才检查，
+/// 所以"AI 决定接下来要调工具"这一步拦不住。这里让假网关慢慢吐完正文再给 `tool_calls`，
+/// 中途发出软取消：终态必须是 `cancelled`，一个工具都不执行、不留下悬空工具卡。
+#[tokio::test]
+async fn after_action_interrupts_before_the_tools_start() {
+    let (base_url, gateway) = fake_slow_tool_gateway("list_skills", "{}").await;
+    let state = state();
+    seed_provider_and_model(&state);
+    point_at_gateway(&state, &base_url);
+
+    let (_, body) = send_json(
+        router_for(state.clone()),
+        "POST",
+        "/api/ai/conversations/conv-0/runs",
+        serde_json::json!({ "text": "先说一句再查", "providerId": "goat", "modelId": "m1" }),
+    )
+    .await;
+    let run_id = body["runId"].as_str().unwrap().to_string();
+    let assistant_id = body["assistantMessageId"].as_str().unwrap().to_string();
+
+    // 流还在吐正文的时候点「立即推送」
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let (status, cancel) = send_json(
+        router_for(state.clone()),
+        "POST",
+        &format!("/api/ai/runs/{run_id}/cancel?mode=after_action"),
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cancel}");
+
+    let run = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        wait_for_run(&state, &run_id),
+    )
+    .await
+    .expect("工具前插队必须很快收尾");
+    assert_eq!(run["status"], "cancelled", "{run}");
+    let events = event_types(&state, &run_id);
+    assert!(events.iter().any(|t| t == "run.cancelled"), "{events:?}");
+    assert!(
+        !events.iter().any(|t| t == "tool.requested" || t == "tool.completed"),
+        "模型给出了 tool_calls，但工具前安全点必须拦住执行：{events:?}"
+    );
+
+    let (_, messages) = get_json(
+        router_for(state.clone()),
+        "/api/ai/conversations/conv-0/messages",
+    )
+    .await;
+    let assistant = messages
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == assistant_id.as_str())
+        .unwrap();
+    let parts = assistant["parts"].as_array().unwrap();
+    assert!(
+        parts.iter().any(|p| p["type"] == "text"),
+        "已经说出去的正文要留着：{assistant}"
+    );
+    assert!(
+        parts
+            .iter()
+            .all(|p| p["type"] != "tool_call" && p["type"] != "tool_result"),
+        "工具没有执行，就不能留下已提交的调用块：{assistant}"
+    );
+
+    gateway.abort();
+}
+
 /// 流式检查点：**收尾之前**，已经生成的那部分就该在库里了。
 ///
 /// 2026-11-14 用户报"生成中的回答被打断，切回来只剩空气泡"：正文原先只在收尾时落库，

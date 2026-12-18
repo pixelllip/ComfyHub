@@ -913,6 +913,69 @@ pub(crate) async fn fake_slow_gateway() -> (String, tokio::task::JoinHandle<()>)
     (format!("http://{addr}/v1"), handle)
 }
 
+/// 假网关的第六种形态：**慢慢吐一段正文，然后才要求调工具**。
+///
+/// 专门用来验证"工具前安全点"：软取消在流还没结束时送到，模型随后才给出
+/// `tool_calls` —— 执行器必须在进入工具执行之前看到旗标，一个工具都不跑。
+pub(crate) async fn fake_slow_tool_gateway(
+    tool: &'static str,
+    arguments: &'static str,
+) -> (String, tokio::task::JoinHandle<()>) {
+    use tokio::io::AsyncWriteExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let _ = read_request(&mut socket).await;
+                let _ = socket
+                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n")
+                    .await;
+                for i in 0..6 {
+                    let frame = format!(r#"{{"choices":[{{"delta":{{"content":"段{i}。"}}}}]}}"#);
+                    if socket
+                        .write_all(format!("data: {frame}\n\n").as_bytes())
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                    let _ = socket.flush().await;
+                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                }
+                let frames: Vec<String> = vec![
+                    format!(
+                        r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":0,"id":"call_1","function":{{"name":"{tool}","arguments":""}}}}]}}}}]}}"#
+                    ),
+                    format!(
+                        r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":0,"function":{{"arguments":{}}}}}]}}}}]}}"#,
+                        serde_json::to_string(arguments).unwrap()
+                    ),
+                    r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#.to_string(),
+                    "[DONE]".to_string(),
+                ];
+                for frame in frames {
+                    let payload = if frame == "[DONE]" {
+                        "data: [DONE]\n\n".to_string()
+                    } else {
+                        format!("data: {frame}\n\n")
+                    };
+                    if socket.write_all(payload.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    let _ = socket.flush().await;
+                }
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+    (format!("http://{addr}/v1"), handle)
+}
+
 /// 写工具权限策略（与 Kotlin `ToolPolicyConfig` 同一份 JSON）。
 pub(crate) fn set_policy(
     state: &comfyhub_server_rs::web::routes::AppState,

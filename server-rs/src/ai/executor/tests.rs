@@ -95,20 +95,175 @@ fn history_keeps_reasoning_apart_from_the_text() {
 fn sink_seals_reasoning_per_round() {
     let mut sink = Sink::default();
     sink.push_reasoning("第一轮想");
-    assert_eq!(sink.seal_reasoning(), "第一轮想");
+    sink.seal_reasoning_part();
+    assert_eq!(
+        sink.seal_reasoning(),
+        "",
+        "封成完整块之后本轮必须是空的（不留到下一轮）"
+    );
     assert_eq!(
         sink.seal_reasoning(),
         "",
         "取走之后本轮必须是空的（不许重复归属）"
     );
     sink.push_reasoning("第二轮想");
-    assert_eq!(sink.seal_reasoning(), "第二轮想");
+    sink.seal_reasoning_part();
     assert_eq!(sink.reasoning, "第一轮想第二轮想", "整条回复的思考照样完整");
+    let parts = parts_of(&sink);
+    assert_eq!(
+        parts
+            .iter()
+            .filter(|(kind, _, _, _)| kind == "reasoning")
+            .count(),
+        2,
+        "每轮的思考各成一个块，按轮回放时才能挂回正确的那一轮"
+    );
+    assert!(parts.iter().any(|(kind, text, _, _)| {
+        kind == "reasoning" && text.contains("第二轮想")
+    }));
+}
+
+/// 流到一半打断的思考只给界面看：收尾落块带 `incomplete`，回放时跳过，也不产生空气泡轮。
+#[test]
+fn incomplete_reasoning_is_kept_for_ui_but_not_replayed() {
+    let mut sink = Sink::default();
+    sink.push_reasoning("还没想完的半截");
+    let parts = parts_of(&sink);
+    let reasoning = parts
+        .iter()
+        .find(|(kind, _, _, _)| kind == "reasoning")
+        .expect("半截思考仍要落块给界面");
+    assert!(reasoning.3.as_deref().is_some_and(|p| p.contains("incomplete")));
+
+    let m = message(
+        "assistant",
+        vec![AiMessagePartDto {
+            r#type: "reasoning".into(),
+            text: Some("还没想完的半截".into()),
+            attachment_id: None,
+            tool_call_id: None,
+            json_payload: Some(json!({ "incomplete": true })),
+        }],
+    );
     assert!(
+        turns_of(&m, &AttachmentPlan::empty()).is_empty(),
+        "只有未完成思考的助手消息不能回放成一条空 assistant 轮"
+    );
+}
+
+/// 思考一转入正文/工具分片就先封块检查点；后面轮末再封不能把同一段思考写两遍。
+#[test]
+fn reasoning_prefix_is_checkpointed_once_when_output_starts() {
+    let mut sink = Sink::default();
+    sink.push_reasoning("第一段");
+    assert!(sink.seal_reasoning_prefix());
+    assert!(!sink.seal_reasoning_prefix(), "同一截思考只封一次");
+    sink.push_reasoning("第二段");
+    assert!(sink.seal_reasoning_prefix());
+    let parts = parts_of(&sink);
+    let reasoning: Vec<_> = parts
+        .iter()
+        .filter(|(kind, _, _, _)| kind == "reasoning")
+        .collect();
+    assert_eq!(reasoning.len(), 2, "两段思考各成一个块");
+    assert_eq!(reasoning[0].1, "第一段");
+    assert_eq!(reasoning[1].1, "第二段");
+    assert_eq!(
+        sink.reasoning_round, "第一段第二段",
+        "轮末回传给上游的整轮思考仍然完整"
+    );
+    assert_eq!(sink.seal_reasoning_part(), "第一段第二段");
+    assert_eq!(
         parts_of(&sink)
             .iter()
-            .any(|(kind, text, _, _)| kind == "reasoning" && text.contains("第二轮想")),
-        "落库的 reasoning 块要在（界面靠它显示思考）"
+            .filter(|(kind, _, _, _)| kind == "reasoning")
+            .count(),
+        2,
+        "轮末封尾不能再写一遍"
+    );
+
+    // 封过前半截之后又流出一截思考、随后被打断：只把新流出的那截标成 incomplete。
+    let mut interrupted = Sink::default();
+    interrupted.push_reasoning("已经想完的");
+    interrupted.seal_reasoning_prefix();
+    interrupted.push_reasoning("还没想完的");
+    let parts = parts_of(&interrupted);
+    let reasoning: Vec<_> = parts
+        .iter()
+        .filter(|(kind, _, _, _)| kind == "reasoning")
+        .collect();
+    assert_eq!(reasoning.len(), 2);
+    assert_eq!(reasoning[0].1, "已经想完的");
+    assert!(reasoning[0].3.is_none(), "前缀是完整思考");
+    assert_eq!(reasoning[1].1, "还没想完的");
+    assert!(
+        reasoning[1]
+            .3
+            .as_deref()
+            .is_some_and(|p| p.contains("incomplete"))
+    );
+}
+
+/// 一条助手消息里的多轮工具往返必须按原顺序还原，而不是正文一堆、调用一堆、结果一堆。
+#[test]
+fn history_replays_tool_rounds_in_order_and_skips_incomplete_tail() {
+    let mut m = message(
+        "assistant",
+        vec![
+            AiMessagePartDto {
+                r#type: "reasoning".into(),
+                text: Some("第一轮想".into()),
+                attachment_id: None,
+                tool_call_id: None,
+                json_payload: None,
+            },
+            text_part("第一轮正文"),
+            AiMessagePartDto {
+                r#type: "tool_call".into(),
+                text: None,
+                attachment_id: None,
+                tool_call_id: Some("call_1".into()),
+                json_payload: Some(json!({ "name": "list_skills", "arguments": "{}" })),
+            },
+            AiMessagePartDto {
+                r#type: "tool_result".into(),
+                text: Some("工具结果".into()),
+                attachment_id: None,
+                tool_call_id: Some("call_1".into()),
+                json_payload: None,
+            },
+            AiMessagePartDto {
+                r#type: "reasoning".into(),
+                text: Some("第二轮想".into()),
+                attachment_id: None,
+                tool_call_id: None,
+                json_payload: None,
+            },
+            text_part("第二轮正文"),
+            AiMessagePartDto {
+                r#type: "reasoning".into(),
+                text: Some("第三轮还没想完".into()),
+                attachment_id: None,
+                tool_call_id: None,
+                json_payload: Some(json!({ "incomplete": true })),
+            },
+        ],
+    );
+    m.text = "第一轮正文第二轮正文".into();
+    let turns = turns_of(&m, &AttachmentPlan::empty());
+    assert_eq!(
+        turns.iter().map(|t| t.role.as_str()).collect::<Vec<_>>(),
+        vec!["assistant", "tool", "assistant"],
+        "顺序必须是 助手→工具→下一轮助手"
+    );
+    assert_eq!(turns[0].reasoning.as_deref(), Some("第一轮想"));
+    assert_eq!(turns[0].tool_calls.len(), 1);
+    assert_eq!(turns[1].tool_call_id.as_deref(), Some("call_1"));
+    assert_eq!(turns[2].reasoning.as_deref(), Some("第二轮想"));
+    assert_eq!(turns[2].content, "第二轮正文");
+    assert!(
+        turns.iter().all(|t| t.reasoning.as_deref() != Some("第三轮还没想完")),
+        "未完成的思考不许进下一次请求"
     );
 }
 
