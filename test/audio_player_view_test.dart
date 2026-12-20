@@ -46,6 +46,28 @@ void main() {
     expect(find.byTooltip('静音'), findsOneWidget);
     expect(find.byType(Slider), findsNWidgets(2));
 
+    // 音量控件和播放进度同一行，只占右侧一小块，不再另起一整行。
+    final progressRect = tester.getRect(find.byType(Slider).first);
+    final volumeRect = tester.getRect(find.byType(Slider).last);
+    final muteRect = tester.getRect(find.byTooltip('静音'));
+    expect(
+      (volumeRect.center.dy - progressRect.center.dy).abs(),
+      lessThan(2),
+      reason: '音量滑块要和进度条同一行',
+    );
+    expect(
+      (muteRect.center.dy - progressRect.center.dy).abs(),
+      lessThan(2),
+      reason: '静音按钮也要在同一行',
+    );
+    expect(volumeRect.width, lessThanOrEqualTo(68.5));
+    expect(volumeRect.left, greaterThanOrEqualTo(muteRect.right - 0.5));
+    expect(
+      muteRect.left,
+      greaterThanOrEqualTo(progressRect.right - 0.5),
+      reason: '音量区排在进度条右边',
+    );
+
     final volumeSlider = tester.widget<Slider>(find.byType(Slider).last);
     volumeSlider.onChanged!(0.3);
     await tester.pump();
@@ -63,6 +85,48 @@ void main() {
 
     await tester.pumpWidget(const SizedBox());
     expect(fakePlatform.stopped, isNotEmpty);
+  });
+
+  testWidgets('360 / 320 窄屏：音量与进度条仍在一行，不溢出', (tester) async {
+    addTearDown(tester.view.reset);
+    tester.view.devicePixelRatio = 1.0;
+    for (final width in const [360.0, 320.0]) {
+      tester.view.physicalSize = Size(width, 640);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.build(Brightness.dark),
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: width,
+                child: const AudioPlayerView(
+                  url: 'http://127.0.0.1/a.mp3',
+                  title: 'a.mp3',
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(tester.takeException(), isNull, reason: '$width 宽不许 overflow');
+      expect(find.byType(Slider), findsNWidgets(2));
+      final progress = tester.getRect(find.byType(Slider).first);
+      final volume = tester.getRect(find.byType(Slider).last);
+      final mute = tester.getRect(find.byTooltip('静音'));
+      expect(
+        (volume.center.dy - progress.center.dy).abs(),
+        lessThan(2),
+        reason: '$width 宽下音量仍在进度条同一行',
+      );
+      expect(volume.right, lessThanOrEqualTo(width));
+      expect(progress.width, greaterThan(40), reason: '进度条仍要保留可拖动宽度');
+      expect(mute.right, lessThanOrEqualTo(volume.left + 0.5));
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    }
   });
 }
 

@@ -158,79 +158,97 @@ class _AudioPlayerViewState extends State<AudioPlayerView> {
               textAlign: TextAlign.center,
             )
           else
-            Row(
-              children: [
-                IconButton.filled(
-                  iconSize: 24,
-                  visualDensity: VisualDensity.compact,
-                  tooltip: _playing ? '暂停' : '播放',
-                  onPressed: _toggle,
-                  // 主题的全局 iconTheme 会覆盖 IconButton.filled 的前景色，
-                  // 导致图标颜色与主色底几乎一样、看不清；这里显式指定 onPrimary。
-                  style: IconButton.styleFrom(
-                    backgroundColor: colors.primary,
-                    foregroundColor: colors.onPrimary,
-                  ),
-                  icon: Icon(
-                    _playing ? Icons.pause : Icons.play_arrow,
-                    color: colors.onPrimary,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Text(_fmt(_position), style: theme.textTheme.labelMedium),
-                Expanded(
-                  child: Slider(
-                    value: value,
-                    max: (total == 0 ? 1 : total).toDouble(),
-                    onChanged: total == 0
-                        ? null
-                        : (v) => setState(() {
-                            _dragging = true;
-                            _dragValue = v;
-                          }),
-                    onChangeEnd: total == 0
-                        ? null
-                        : (v) async {
-                            await _player.seek(
-                              Duration(milliseconds: v.toInt()),
-                            );
-                            setState(() {
-                              _dragging = false;
-                              _position = Duration(milliseconds: v.toInt());
-                            });
-                          },
-                  ),
-                ),
-                Text(_fmt(_duration), style: theme.textTheme.labelMedium),
-              ],
+            LayoutBuilder(
+              builder: (context, constraints) {
+                // 音量只占播放进度行右侧一小块；窄屏再收一档，让进度条仍有
+                // 可拖动的宽度，不折到第二行。
+                final compact = constraints.maxWidth < 400;
+                final volumeWidth = compact ? 52.0 : 68.0;
+                final muteWidth = compact ? 26.0 : 32.0;
+                final timeStyle = compact
+                    ? theme.textTheme.labelSmall?.copyWith(fontSize: 10)
+                    : theme.textTheme.labelMedium;
+                return Row(
+                  children: [
+                    IconButton.filled(
+                      iconSize: 24,
+                      visualDensity: VisualDensity.compact,
+                      tooltip: _playing ? '暂停' : '播放',
+                      onPressed: _toggle,
+                      // 主题的全局 iconTheme 会覆盖 IconButton.filled 的前景色，
+                      // 导致图标颜色与主色底几乎一样、看不清；这里显式指定 onPrimary。
+                      style: IconButton.styleFrom(
+                        backgroundColor: colors.primary,
+                        foregroundColor: colors.onPrimary,
+                      ),
+                      icon: Icon(
+                        _playing ? Icons.pause : Icons.play_arrow,
+                        color: colors.onPrimary,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Text(_fmt(_position), style: timeStyle),
+                    Expanded(
+                      child: Slider(
+                        value: value,
+                        max: (total == 0 ? 1 : total).toDouble(),
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        onChanged: total == 0
+                            ? null
+                            : (v) => setState(() {
+                                _dragging = true;
+                                _dragValue = v;
+                              }),
+                        onChangeEnd: total == 0
+                            ? null
+                            : (v) async {
+                                await _player.seek(
+                                  Duration(milliseconds: v.toInt()),
+                                );
+                                setState(() {
+                                  _dragging = false;
+                                  _position = Duration(
+                                    milliseconds: v.toInt(),
+                                  );
+                                });
+                              },
+                      ),
+                    ),
+                    Text(_fmt(_duration), style: timeStyle),
+                    const SizedBox(width: 2),
+                    IconButton(
+                      iconSize: 20,
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints: BoxConstraints.tightFor(
+                        width: muteWidth,
+                        height: 40,
+                      ),
+                      tooltip: _muted ? '取消静音' : '静音',
+                      onPressed: _toggleMute,
+                      icon: Icon(
+                        _muted
+                            ? Icons.volume_off
+                            : (_volume < 0.5
+                                  ? Icons.volume_down
+                                  : Icons.volume_up),
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                    SizedBox(
+                      width: volumeWidth,
+                      child: Slider(
+                        value: _volume,
+                        min: 0,
+                        max: 1,
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        onChanged: _setVolume,
+                      ),
+                    ),
+                  ],
+                );
+              },
             ),
-          if (_error == null) ...[
-            const SizedBox(height: 4),
-            Row(
-              children: [
-                IconButton(
-                  iconSize: 20,
-                  visualDensity: VisualDensity.compact,
-                  tooltip: _muted ? '取消静音' : '静音',
-                  onPressed: _toggleMute,
-                  icon: Icon(
-                    _muted
-                        ? Icons.volume_off
-                        : (_volume < 0.5 ? Icons.volume_down : Icons.volume_up),
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
-                Expanded(
-                  child: Slider(
-                    value: _volume,
-                    min: 0,
-                    max: 1,
-                    onChanged: _setVolume,
-                  ),
-                ),
-              ],
-            ),
-          ],
         ],
       ),
     );
