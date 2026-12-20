@@ -23,6 +23,40 @@ Rect fittedImageRect(Size intrinsic, Size viewport) {
   );
 }
 
+/// 大图预览弹窗的内容区大小。
+///
+/// 旧实现把高度固定成窗口的 86%、宽度也固定成窗口的 86%，于是宽图在竖屏里
+/// 上下留下大片黑边，窄图又会在左右留黑边。现在按图片**自身的宽高比**放进
+/// 同一个可用框里：宽图先吃满宽度并换算出对应高度，高图先吃满高度并收窄宽度，
+/// 这样视口和图片同比例，`BoxFit.contain` 下的画面正好铺满、不会留下黑边。
+///
+/// 尺寸还没解码出来（[intrinsic] 为空）时先沿用旧的最大框，等回调回来再调整。
+@visibleForTesting
+Size imagePreviewViewportSize(Size screen, Size? intrinsic) {
+  // Dialog 自己有 16 的 insetPadding；86% 的框在小窗口里可能比可用宽度还大，
+  // 取两者较小值，避免 SizedBox 被父约束压低后把比例弄歪。
+  final maxWidth = math.min(
+    math.max(0.0, screen.width - 32),
+    (screen.width * 0.86).clamp(320.0, 1400.0).toDouble(),
+  );
+  final maxHeight = math.min(
+    math.max(0.0, screen.height - 32),
+    (screen.height * 0.86).clamp(260.0, 1000.0).toDouble(),
+  );
+  if (maxWidth <= 0 || maxHeight <= 0) return Size.zero;
+  if (intrinsic == null || intrinsic.width <= 0 || intrinsic.height <= 0) {
+    return Size(maxWidth, maxHeight);
+  }
+  final aspect = intrinsic.width / intrinsic.height;
+  var width = maxWidth;
+  var height = width / aspect;
+  if (height > maxHeight) {
+    height = maxHeight;
+    width = height * aspect;
+  }
+  return Size(width, height);
+}
+
 /// 当前视野落在整张图里的比例（0~1），缩略图用它画高亮框。
 @visibleForTesting
 Rect visibleImageFraction(Matrix4 transform, Size viewport, Rect imageRect) {
@@ -78,6 +112,9 @@ class ZoomableImageView extends StatefulWidget {
   final ValueChanged<double>? onPageDragEnd;
   final VoidCallback? onPageDragCancel;
 
+  /// 解码得到的原始像素尺寸。调用方（大图预览弹窗）靠它把弹窗调到对应比例。
+  final ValueChanged<Size>? onImageSize;
+
   const ZoomableImageView({
     super.key,
     required this.url,
@@ -90,6 +127,7 @@ class ZoomableImageView extends StatefulWidget {
     this.onPageDragUpdate,
     this.onPageDragEnd,
     this.onPageDragCancel,
+    this.onImageSize,
   });
 
   @override
@@ -167,12 +205,14 @@ class _ZoomableImageViewState extends State<ZoomableImageView> {
     _detachStream();
     final listener = ImageStreamListener((info, _) {
       if (!mounted) return;
+      final size = Size(
+        info.image.width.toDouble(),
+        info.image.height.toDouble(),
+      );
       setState(() {
-        _intrinsic = Size(
-          info.image.width.toDouble(),
-          info.image.height.toDouble(),
-        );
+        _intrinsic = size;
       });
+      widget.onImageSize?.call(size);
     }, onError: (_, _) {});
     stream.addListener(listener);
     _stream = stream;
@@ -683,6 +723,8 @@ class _ZoomBar extends StatelessWidget {
 /// 会启动整个浏览器。查看器已存在，缺少的只是入口。
 ///
 /// 尺寸按窗口的 86% 给（有上下限），这样窄窗口里不会挤出屏幕、宽屏也不会糊成一片。
+/// 图片尺寸已知（或解码完成）后，弹窗会按图片比例缩到刚好铺满——
+/// 高度固定、宽度跟着窗口走的旧做法会在宽图上下留下大片黑边。
 ///
 /// [onSecondaryTapDown] 非空时，在看图区域右键会回调它（附件详情用它在弹窗里弹
 /// 复制菜单）。弹窗自己挂 `ContextMenuScope` —— 它在根 Navigator 的 overlay 里，
@@ -692,67 +734,152 @@ Future<void> showImagePreview(
   required String url,
   Size? imageSize,
   Map<String, String> headers = const {},
+  ImageProvider? imageProvider,
   void Function(BuildContext context, Offset globalPosition)?
   onSecondaryTapDown,
 }) {
-  final screen = MediaQuery.sizeOf(context);
-  final width = (screen.width * 0.86).clamp(320.0, 1400.0);
-  final height = (screen.height * 0.86).clamp(260.0, 1000.0);
   return showDialog<void>(
     context: context,
     // 看大图时把背后压暗：不然聊天气泡会从四边漏进来抢注意力
     barrierColor: Colors.black.withValues(alpha: 0.82),
     builder: (context) => ContextMenuScope(
       child: Builder(
-        builder: (dialogContext) => Dialog(
-          backgroundColor: Colors.transparent,
-          elevation: 0,
-          insetPadding: const EdgeInsets.all(16),
-          child: SizedBox(
-            width: width,
-            height: height,
-            child: GestureDetector(
-              // 只包住看图的这块面板：遮罩层的点击 / 关闭按钮保持原样。
-              onSecondaryTapDown: onSecondaryTapDown == null
-                  ? null
-                  : (d) => onSecondaryTapDown(dialogContext, d.globalPosition),
-              child: Stack(
-                children: [
-                  Positioned.fill(
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(12),
-                      child: ZoomableImageView(
-                        url: url,
-                        imageSize: imageSize,
-                        // 手机从局域网读桌面附件时没有配对令牌会被 403（缩略图与
-                        // 大图必须带**同一组头**，否则点开就只剩破图）。
-                        imageProvider: NetworkImage(url, headers: headers),
-                      ),
-                    ),
-                  ),
-                  Positioned(
-                    top: 8,
-                    right: 8,
-                    child: Material(
-                      color: Colors.black.withValues(alpha: 0.45),
-                      shape: const CircleBorder(),
-                      child: IconButton(
-                        tooltip: '关闭',
-                        icon: const Icon(
-                          Icons.close,
-                          size: 18,
-                          color: Colors.white,
-                        ),
-                        onPressed: () => Navigator.of(context).maybePop(),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
+        builder: (dialogContext) => _ImagePreviewDialog(
+          url: url,
+          imageSize: imageSize,
+          headers: headers,
+          imageProvider: imageProvider,
+          onSecondaryTapDown: onSecondaryTapDown == null
+              ? null
+              : (position) => onSecondaryTapDown(dialogContext, position),
         ),
       ),
     ),
   );
+}
+
+/// 弹窗本体：图片尺寸未知时先按旧的最大框显示，解码回调带回来尺寸后再收紧。
+class _ImagePreviewDialog extends StatefulWidget {
+  final String url;
+  final Size? imageSize;
+  final Map<String, String> headers;
+  final ImageProvider? imageProvider;
+  final ValueChanged<Offset>? onSecondaryTapDown;
+
+  const _ImagePreviewDialog({
+    required this.url,
+    required this.imageSize,
+    required this.headers,
+    required this.imageProvider,
+    required this.onSecondaryTapDown,
+  });
+
+  @override
+  State<_ImagePreviewDialog> createState() => _ImagePreviewDialogState();
+}
+
+class _ImagePreviewDialogState extends State<_ImagePreviewDialog> {
+  late ImageProvider _provider;
+  Size? _intrinsic;
+
+  @override
+  void initState() {
+    super.initState();
+    _intrinsic = _validSize(widget.imageSize);
+    _provider = _makeProvider();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ImagePreviewDialog oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.url != widget.url ||
+        oldWidget.imageProvider != widget.imageProvider ||
+        oldWidget.headers != widget.headers) {
+      _provider = _makeProvider();
+    }
+    if (oldWidget.imageSize != widget.imageSize) {
+      _intrinsic = _validSize(widget.imageSize);
+    }
+  }
+
+  ImageProvider _makeProvider() =>
+      widget.imageProvider ?? NetworkImage(widget.url, headers: widget.headers);
+
+  static Size? _validSize(Size? size) =>
+      (size != null &&
+          size.width.isFinite &&
+          size.height.isFinite &&
+          size.width > 0 &&
+          size.height > 0)
+      ? size
+      : null;
+
+  void _onImageSize(Size size) {
+    final valid = _validSize(size);
+    if (!mounted || valid == null || valid == _intrinsic) return;
+    // 尺寸回调可能发生在子组件 build / didChangeDependencies 期间（比如测试里的
+    // 同步 ImageProvider），此时直接 setState 会触发「build 期间标脏」断言。
+    // 挪到帧后改尺寸：弹窗先按旧框显示一帧，随后收成图片比例。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || valid == _intrinsic) return;
+      setState(() => _intrinsic = valid);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final viewport = imagePreviewViewportSize(
+      MediaQuery.sizeOf(context),
+      _intrinsic,
+    );
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      insetPadding: const EdgeInsets.all(16),
+      child: SizedBox(
+        width: viewport.width,
+        height: viewport.height,
+        child: GestureDetector(
+          // 只包住看图的这块面板：遮罩层的点击 / 关闭按钮保持原样。
+          onSecondaryTapDown: widget.onSecondaryTapDown == null
+              ? null
+              : (d) => widget.onSecondaryTapDown!(d.globalPosition),
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: ZoomableImageView(
+                    url: widget.url,
+                    imageSize: _intrinsic,
+                    // 手机从局域网读桌面附件时没有配对令牌会被 403（缩略图与
+                    // 大图必须带**同一组头**，否则点开就只剩破图）。
+                    imageProvider: _provider,
+                    onImageSize: _onImageSize,
+                  ),
+                ),
+              ),
+              Positioned(
+                top: 8,
+                right: 8,
+                child: Material(
+                  color: Colors.black.withValues(alpha: 0.45),
+                  shape: const CircleBorder(),
+                  child: IconButton(
+                    tooltip: '关闭',
+                    icon: const Icon(
+                      Icons.close,
+                      size: 18,
+                      color: Colors.white,
+                    ),
+                    onPressed: () => Navigator.of(context).maybePop(),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
