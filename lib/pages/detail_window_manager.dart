@@ -214,6 +214,12 @@ class DetailWindowManager {
     final existing = _windows[key];
     if (existing != null && !existing.isDestroyed) {
       if (!existing.isActivated) {
+        // Windows 的 WindowController.activate() 只会 SW_RESTORE，既可能把
+        // 最大化的窗口还原，也可能让已可见的普通窗口继续留在后面。原生通道
+        // 保留窗口状态并真正切到前台；测试 / 非 Windows 仍走 SDK 的原路。
+        if (WindowGeometryStore.bringToFront(existing)) {
+          return true;
+        }
         if (existing.isMinimized) {
           existing.activate();
         } else if (existing.isMaximized) {

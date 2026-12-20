@@ -15,8 +15,10 @@
 import 'dart:ui' show Display;
 
 import 'package:flutter/src/widgets/_window.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:viewer/core/window_geometry.dart';
 import 'package:viewer/pages/detail_window_manager.dart';
 
 import 'test_helpers.dart';
@@ -24,11 +26,16 @@ import 'test_helpers.dart';
 /// 只记录"被要求怎么回到前台"的假窗口：VM 里建不出原生窗口，但"再次点同一
 /// 入口"的判据只取决于 manager 对 controller 调了哪个方法。
 class _RecordingWindowController extends WindowController {
-  _RecordingWindowController({this.minimized = false, this.maximized = false})
+  _RecordingWindowController({
+    this.minimized = false,
+    this.maximized = false,
+    this.windowHandle,
+  })
     : super.empty();
 
   bool minimized;
   bool maximized;
+  Object? windowHandle;
   bool activated = false;
   bool destroyed = false;
   int activateCalls = 0;
@@ -99,6 +106,8 @@ void main() {
     DetailWindowManager.unregisterWindowForTest('media:2');
     DetailWindowManager.unregisterWindowForTest('media:3');
     DetailWindowManager.unregisterWindowForTest('media:4');
+    DetailWindowManager.unregisterWindowForTest('media:5');
+    DetailWindowManager.unregisterWindowForTest('media:6');
   });
 
   test('测试环境默认不支持多窗口，调用方走 Navigator 老路', () {
@@ -161,4 +170,63 @@ void main() {
     expect(controller.activateCalls, 0);
     expect(controller.maximizeCalls, isEmpty);
   });
+
+  test('已打开但不在前台的详情窗口再次打开走原生切前台，不重复建窗且保留最大化', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final calls = <MethodCall>[];
+    const channel = MethodChannel('comfyhub/window');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    final controller = _RecordingWindowController(
+      maximized: true,
+      windowHandle: _FakeWindowHandle(0x1234),
+    );
+    DetailWindowManager.registerWindowForTest('media:5', controller);
+    // 注册时还会异步恢复该窗口位置；只核对这次重复入口触发的切前台请求。
+    await Future<void>.delayed(Duration.zero);
+    calls.clear();
+
+    expect(DetailWindowManager.focusExistingForTest('media:5'), isTrue);
+    await Future<void>.delayed(Duration.zero);
+
+    expect(calls, hasLength(1), reason: '已有普通 / 最大化窗口都要请求切到前台');
+    expect(calls.single.method, 'bringToFront');
+    expect((calls.single.arguments as Map)['handle'], '1234');
+    expect(
+      controller.maximizeCalls,
+      isEmpty,
+      reason: '原生切前台不改窗口状态，不把最大化窗口还原',
+    );
+    expect(controller.activateCalls, 0);
+    expect(DetailWindowManager.focusExistingForTest('media:5'), isTrue);
+  });
+
+  test('最小化的详情窗口再次打开同样交给原生还原并切前台', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final focused = <WindowController>[];
+    WindowGeometryStore.debugBringToFront = (controller) async {
+      focused.add(controller);
+      return true;
+    };
+    addTearDown(() => WindowGeometryStore.debugBringToFront = null);
+
+    final controller = _RecordingWindowController(minimized: true);
+    DetailWindowManager.registerWindowForTest('media:6', controller);
+
+    expect(DetailWindowManager.focusExistingForTest('media:6'), isTrue);
+    await Future<void>.delayed(Duration.zero);
+    expect(focused, [same(controller)]);
+    expect(controller.activateCalls, 0, reason: '交给原生后不再调会改状态的 SDK 入口');
+  });
+}
+
+class _FakeWindowHandle {
+  const _FakeWindowHandle(this.address);
+  final int address;
 }

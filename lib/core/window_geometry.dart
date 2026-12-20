@@ -1,5 +1,6 @@
 // ignore_for_file: invalid_use_of_internal_member, implementation_imports
 
+import 'dart:async';
 import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
@@ -22,6 +23,11 @@ class WindowGeometryStore {
 
   /// 同一类型同时开多扇时的错位量（逻辑像素）。
   static const int cascadeOffset = 40;
+
+  /// 用例用：替换原生切前台调用（VM 里没有 `comfyhub/window` 通道）。
+  @visibleForTesting
+  static Future<bool> Function(WindowController controller)?
+  debugBringToFront;
 
   /// 取 [WindowController] 背后原生窗口的句柄值。
   ///
@@ -74,6 +80,26 @@ class WindowGeometryStore {
       'key': key,
       'handle': address.toRadixString(16),
     });
+  }
+
+  /// 把已有独立窗口叫回前台；返回 true 表示已交给原生侧（异步执行）。
+  ///
+  /// Flutter SDK 的 `WindowController.activate()` 在 Windows 上只调用
+  /// `ShowWindow(SW_RESTORE)`：窗口已可见且未最小化时不会真正取得前台，
+  /// 最大化窗口还会被还原。这里复用 `comfyhub/window` 通道，由原生侧
+  /// `BringWindowToTop` + `SetForegroundWindow` 完成且不改变最大化状态。
+  static bool bringToFront(WindowController controller) {
+    final debug = debugBringToFront;
+    if (debug != null) {
+      unawaited(debug(controller));
+      return true;
+    }
+    final address = handleOf(controller);
+    if (address == null) return false;
+    unawaited(
+      _invoke('bringToFront', {'handle': address.toRadixString(16)}),
+    );
+    return true;
   }
 
   static Future<bool> _invoke(String method, Map<String, Object> args) async {

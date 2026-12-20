@@ -181,6 +181,26 @@ bool ClickCaptionToActivate(HWND hwnd) {
   return IsForeground(hwnd);
 }
 
+/// 把一个已存在的本进程窗口带回前台；普通 / 最小化 / 最大化状态都保持。
+///
+/// 主窗口的 `BringMainWindowToFront` 还要处理通知中心浮层与重试定时器；
+/// 独立详情窗由主窗内的用户点击触发，先直接请求前台，仍被前台锁拒绝时再
+/// 复用同一条标题栏点击兜底。
+bool BringOwnedWindowToFront(HWND hwnd) {
+  if (!IsOwnedWindow(hwnd)) return false;
+  if (::IsIconic(hwnd)) {
+    ::ShowWindow(hwnd, SW_RESTORE);
+  } else if (::IsWindowVisible(hwnd) == FALSE) {
+    ::ShowWindow(hwnd, SW_SHOW);
+  }
+  ::BringWindowToTop(hwnd);
+  ::SetForegroundWindow(hwnd);
+  if (!IsForeground(hwnd)) {
+    ClickCaptionToActivate(hwnd);
+  }
+  return IsForeground(hwnd);
+}
+
 }  // namespace
 
 void BringMainWindowToFront() {
@@ -216,12 +236,32 @@ void RegisterWindowChannel(flutter::BinaryMessenger* messenger, HWND window) {
              result) {
         const std::string& method = call.method_name();
         if (method == "bringToFront") {
-          if (g_window == nullptr) {
+          HWND target = g_window;
+          bool explicit_handle = false;
+          const auto* args =
+              std::get_if<flutter::EncodableMap>(call.arguments());
+          if (args != nullptr) {
+            const auto* handle_value = FindArg(*args, "handle");
+            if (handle_value != nullptr) {
+              explicit_handle = true;
+              if (!ReadWindowHandle(*handle_value, &target) ||
+                  !IsOwnedWindow(target)) {
+                result->Success(flutter::EncodableValue(false));
+                return;
+              }
+            }
+          }
+          if (target == nullptr) {
             result->Success(flutter::EncodableValue(false));
             return;
           }
+          if (explicit_handle) {
+            result->Success(
+                flutter::EncodableValue(BringOwnedWindowToFront(target)));
+            return;
+          }
           BringMainWindowToFront();
-          result->Success(flutter::EncodableValue(IsForeground(g_window)));
+          result->Success(flutter::EncodableValue(IsForeground(target)));
           return;
         }
 
