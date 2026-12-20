@@ -242,12 +242,12 @@ fn 全权限档只多一段说明而工具标记一个字都不变() {
     );
     // ⚠ 标记**不随审批档变**：系统提示是前缀，切一次档就让整份工具清单连同后面的
     // 历史一起作废（2026-12-13 审计 C3）。免掉的是"问一下"，标记说的是策略档。
-    assert!(ask.contains("web_search（需要用户批准）："));
+    assert!(ask.contains("web_search（需要用户批准）"));
     assert!(
-        full.contains("web_search（需要用户批准）："),
+        full.contains("web_search（需要用户批准）"),
         "切到自动允许之后，标记仍然写『需要用户批准』：\n{full}"
     );
-    assert!(!full.contains("web_search（只读）："));
+    assert!(!full.contains("web_search（只读）"));
     // ⚠ `render` 自己**不过滤**清单（过滤在 `run_kit::kit_parts` —— 与 Kotlin 的
     // `kitParts` 同一处，那条路上被 deny 的工具连描述都不出现，见 `run_kit` 的用例）。
     // 这里只钉住"万一真递进来一个 deny 的工具，标记必须是『已被禁用』"。
@@ -263,28 +263,32 @@ fn 全权限档只多一段说明而工具标记一个字都不变() {
         false,
         "",
     );
-    assert!(overridden.contains("web_search（只读）："));
+    assert!(overridden.contains("web_search（只读）"));
 }
 
 #[test]
 fn 对用户称呼库里的东西用名字不用入库编号() {
     let text = render_with(&policy("{}"), false, "");
     assert!(
-        text.contains("对用户说库里的东西，用名字，不用入库编号"),
+        text.contains("指认库里的东西用文件名、标题或卡名，不拿入库 #id 当称呼"),
         "缺了这条口径，模型会照着工具结果里的 #id 对用户说话：\n{text}"
     );
-    assert!(text.contains("产物文件名"));
-    assert!(text.contains("不要把\"产物 #12\"\"预设 #436\""));
+    assert!(text.contains("文件名、标题或卡名"));
 }
 
 #[test]
-fn 工具清单按名字拼一行且描述截断到三百字() {
+fn 工具清单只列名字和标记_描述交给接口定义() {
     let text = render_with(&policy("{}"), false, "");
     assert!(text.contains("- 可调用的工具（参数结构见接口定义）：ask_user_question、civitai_search、comfy_queue_submit、list_skills、load_skill、recall_memory、remember、save_character_card、web_fetch、web_search\n"));
     // 每个工具的标记都对
-    assert!(text.contains("  · remember（会写数据）："));
-    assert!(text.contains("  · list_skills（只读）："));
-    assert!(text.contains("  · civitai_search（需要用户批准）："));
+    assert!(text.contains("  · remember（会写数据）\n"));
+    assert!(text.contains("  · list_skills（只读）\n"));
+    assert!(text.contains("  · civitai_search（需要用户批准）\n"));
+    // 2026-12-20：描述已经在 tools[] 的接口定义里，系统提示里不再重复一份。
+    assert!(
+        !text.contains("把一条**长期有效**的信息写进长期记忆"),
+        "工具描述不该在系统提示里再重复一遍"
+    );
 }
 
 #[test]
@@ -440,17 +444,11 @@ fn session_state_tool() -> ToolView<'static> {
 fn 提问口径是该问就问而不是阈值制() {
     let text = render_with(&policy("{}"), false, "");
     assert!(
-        text.contains("**该问就问**"),
-        "提示词里要有「该问就问」这条口径"
+        text.contains("缺会改变结果的关键取舍，先 `ask_user_question` 一次问全"),
+        "精简后仍要给出动手前一次问全的口径"
     );
-    assert!(
-        text.contains("先开一张提问卡一次问全"),
-        "要给出具体做法（动手前一次问全），否则只是换了个说法"
-    );
-    assert!(
-        text.contains("不问的只有两种"),
-        "要写清什么时候才不问，否则模型会重新退回「一律不问」"
-    );
+    assert!(text.contains("能自己只读查到的先查"));
+    assert!(text.contains("用户说清的不再问"));
     assert!(!text.contains("不问是常态"), "阈值制那句必须删掉");
     assert!(!text.contains("三项都过才许问"), "阈值制那句必须删掉");
 }
@@ -571,4 +569,53 @@ fn 技能描述被截断时补省略号() {
     let text = render_with_skills(&[skill("long-skill", &long)]);
     assert!(text.contains(&format!("{}…", "描".repeat(239))));
     assert!(!text.contains(&"描".repeat(300)));
+}
+
+#[test]
+fn 桌面工具按组显示_描述只留在接口定义里() {
+    let load = crate::tools::tool_groups::load_tool_group_view();
+    let comfy = ToolView {
+        name: "comfy_submit",
+        description: "提交工作流",
+        input_schema: r#"{"type":"object"}"#,
+        access: "allow",
+        mutating: true,
+    };
+    let write = ToolView {
+        name: "write_file",
+        description: "写文件",
+        input_schema: r#"{"type":"object"}"#,
+        access: "allow",
+        mutating: true,
+    };
+    let mcp = ToolView {
+        name: "nodes",
+        description: "节点列表",
+        input_schema: r#"{"type":"object"}"#,
+        access: "allow",
+        mutating: false,
+    };
+    let text = render_with_tools(
+        TODAY,
+        &policy("{}"),
+        false,
+        &memory_of(""),
+        &[load, comfy, write, mcp],
+    );
+    assert!(text.contains("- 工具按组按需展开"));
+    assert!(text.contains("核心组（core；默认加载）："));
+    assert!(text.contains("生图与工作流组（image；"));
+    assert!(text.contains("联网组（web；"));
+    assert!(text.contains("本机文件组（files；"));
+    assert!(text.contains("ComfyUI MCP组（mcp；"));
+    assert!(text.contains("load_tool_group"));
+    assert!(text.contains("web_search（需要用户批准）"));
+    assert!(
+        !text.contains("按需查长期记忆的全文"),
+        "工具描述不该在系统提示里重复，应该只留在 tools[] 的接口定义里"
+    );
+    assert!(
+        !text.contains("把一条**长期有效**的信息写进长期记忆"),
+        "工具描述不该在系统提示里重复，应该只留在 tools[] 的接口定义里"
+    );
 }

@@ -195,7 +195,7 @@ void main() {
 
     expect(find.text('来自 本机网关'), findsOneWidget);
     expect(find.text('Qwen3'), findsOneWidget);
-    // 圈在对话框里找：右侧栏「模型能力」那张卡也写着当前模型的名字
+    // 圈在对话框里找：页面别处也可能写着当前模型的名字
     expect(
       find.descendant(
         of: find.byType(Dialog),

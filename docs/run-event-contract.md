@@ -34,7 +34,7 @@ data: <payload 的 JSON 单行>
 
 ---
 
-## 2. 事件类型清单（18 个，唯一真源 = `server-rs/src/ai/events.rs` 的 `event_type`）
+## 2. 事件类型清单（19 个，唯一真源 = `server-rs/src/ai/events.rs` 的 `event_type`）
 
 > 2026-09-28 起桌面后端是 Rust（`server-rs/src/ai/events.rs` 的 `event_type::ALL` 与
 > `event_types_match_the_contract` 这条用例逐字钉住本表）。手机侧（Kotlin harness）也有一份
@@ -55,6 +55,7 @@ data: <payload 的 JSON 单行>
 | `user.question` | `USER_QUESTION` | `runId`, **`question`**（嵌套对象：`questionId` / `options?` / `multiSelect?` / `imageUrl?` / `optionImages?`） | **AI 问用户**（不是审批，见 §3）。`imageUrl` 是后端从设定图裁出来的局部图，`optionImages` 与 `options` 一一对应（空串 = 该项无图）——**都是可选键**，旧客户端忽略即可 |
 | `user.question.answered` | `USER_QUESTION_ANSWERED` | `questionId`, `answer` | 用户答完了 |
 | `usage.updated` | `USAGE_UPDATED` | `inputTokens`, `outputTokens`, `cachedTokens`, `reasoningTokens` | token 用量。⚠ 载荷**平铺**这四个键（**不是** `{"usage": {...}}` 包一层）；`message.completed.usage` 里装的是**同一组键**。`inputTokens` **含**缓存命中的那部分（各家的口径由后端 `provider/upstream.rs` 的 `TokenUsage` 统一），所以 `cachedTokens / inputTokens` 就是命中率 |
+| `stats.updated` | `STATS_UPDATED` | `messageId`, `steps`, `llmMs`, `toolMs`, `ttftMs`, `ttftSteps`, `decodeMs`, `decodeTokens`, `contextTokens`, `contextWindow`, `elapsedMs` | 本 Run **已完成节点**的累计统计（每个模型节点结束与每个工具节点结束都发）。`steps` 是已完成的模型节点数（多个工具调用不重复算步）；`contextTokens` 是最近一步的输入 token（不是多轮之和），配 `contextWindow` 算上下文占用。`llmMs` / `toolMs` 不含审批等待，`decodeTokens / decodeMs` 是输出速度口径。历史消息的 `stats` 字段由读消息接口从最新一条 `stats.updated` 回填 |
 | `message.completed` | `MESSAGE_COMPLETED` | `messageId`, `text`, `reasoning`, `finishReason`, `elapsedMs`, `reasoningEffort`, `steps`, **`parts`**, `usage` | 一条助手消息收口（**落块时机**）。⚠ `parts` 是**权威**：界面在 parts 非空时只渲染 parts |
 | `conversation.updated` | `CONVERSATION_UPDATED` | `runId`, `conversationId`, `title` | 标题被总结出来了，前端刷新列表 |
 | `run.completed` | `RUN_COMPLETED` | `runId`, `elapsedMs` | Run 正常结束 |

@@ -15,6 +15,7 @@ fn message(seq: i64, role: &str, text: &str) -> AiMessageDto {
         model_id: None,
         provider_response_id: None,
         usage: None,
+        stats: None,
         failure: None,
         parts: vec![AiMessagePartDto {
             r#type: "text".into(),
@@ -109,12 +110,12 @@ fn 估算对中文与英文都是保守上界() {
 #[test]
 fn 没有上下文窗口就按默认下限算() {
     let system = "系统提示";
-    let fallback = budget_tokens(None, system, None).expect("默认下限下必须给出预算");
-    assert_eq!(budget_tokens(Some(0), system, None), Some(fallback));
-    assert_eq!(budget_tokens(Some(-1), system, None), Some(fallback));
+    let fallback = budget_tokens(None, system, &[], None).expect("默认下限下必须给出预算");
+    assert_eq!(budget_tokens(Some(0), system, &[], None), Some(fallback));
+    assert_eq!(budget_tokens(Some(-1), system, &[], None), Some(fallback));
     assert_eq!(
         fallback,
-        budget_tokens(Some(DEFAULT_CONTEXT_WINDOW), system, None).unwrap(),
+        budget_tokens(Some(DEFAULT_CONTEXT_WINDOW), system, &[], None).unwrap(),
         "默认下限算出来的就是『窗口 = 128000』那一份"
     );
     assert!(
@@ -127,16 +128,39 @@ fn 没有上下文窗口就按默认下限算() {
 #[test]
 fn 预算扣掉系统提示与输出预留() {
     let system = "系统提示".repeat(100); // 400 个非 ASCII 字符
-    let budget = budget_tokens(Some(10_000), &system, Some(2_000)).unwrap();
+    let budget = budget_tokens(Some(10_000), &system, &[], Some(2_000)).unwrap();
     let expected = (10_000 - 400 - 2_000) * SAFETY_PERCENT / 100;
     assert_eq!(budget, expected);
 
     // 没声明输出上限时用默认预留，而不是 0。
-    let with_default = budget_tokens(Some(10_000), "", None).unwrap();
+    let with_default = budget_tokens(Some(10_000), "", &[], None).unwrap();
     assert_eq!(
         with_default,
         (10_000 - DEFAULT_OUTPUT_RESERVE) * SAFETY_PERCENT / 100
     );
+}
+
+/// `tools[]` 的 JSON Schema 也占窗口：不能只扣系统提示文本。
+#[test]
+fn 预算也扣工具定义的_schema() {
+    let tool = crate::provider::protocol::ToolSpec {
+        name: "load_tool_group".into(),
+        description: "按需展开一组工具".into(),
+        parameters: serde_json::json!({
+            "type": "object",
+            "properties": {
+                "group": { "type": "string", "enum": ["image", "web", "files", "mcp"] }
+            }
+        }),
+    };
+    let tools = vec![tool];
+    let with_tools = budget_tokens(Some(10_000), "系统提示", &tools, Some(1_000)).unwrap();
+    let without = budget_tokens(Some(10_000), "系统提示", &[], Some(1_000)).unwrap();
+    let cost = estimate_tools_tokens(&tools);
+    assert!(cost > 0);
+    assert!(with_tools < without, "带工具 schema 的预算必须更小");
+    let expected = (10_000 - estimate_tokens("系统提示") - cost - 1_000) * SAFETY_PERCENT / 100;
+    assert_eq!(with_tools, expected);
 }
 
 /// 预算够用时一条都不丢。

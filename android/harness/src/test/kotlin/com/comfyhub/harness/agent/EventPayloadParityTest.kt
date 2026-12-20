@@ -142,6 +142,47 @@ class EventPayloadParityTest {
     }
 
     @Test
+    fun `usage 按节点累计而不是覆盖上一轮`() {
+        val first = EventPayloads.usage(inputTokens = 100, outputTokens = 10, cachedTokens = 60, reasoningTokens = 2)
+        val second = EventPayloads.usage(inputTokens = 150, outputTokens = 20, cachedTokens = 100)
+        val merged = EventPayloads.mergeUsage(first, second)
+        assertEquals(250L, EventPayloads.usageValue(merged, "inputTokens"))
+        assertEquals(30L, EventPayloads.usageValue(merged, "outputTokens"))
+        assertEquals(160L, EventPayloads.usageValue(merged, "cachedTokens"))
+        assertEquals(2L, EventPayloads.usageValue(merged, "reasoningTokens"))
+    }
+
+    @Test
+    fun `stats_updated 键集合与桌面一致`() {
+        val payload = EventPayloads.statsUpdated(
+            messageId = "a1",
+            steps = 2,
+            llmMs = 1200,
+            toolMs = 300,
+            ttftMs = 450,
+            ttftSteps = 2,
+            decodeMs = 800,
+            decodeTokens = 30,
+            contextTokens = 150,
+            contextWindow = 128000,
+            elapsedMs = 1600,
+        )
+        assertEquals(
+            setOf(
+                "messageId", "steps", "llmMs", "toolMs", "ttftMs", "ttftSteps",
+                "decodeMs", "decodeTokens", "contextTokens", "contextWindow", "elapsedMs",
+            ),
+            keys(payload),
+        )
+        val noContext = EventPayloads.statsUpdated(
+            messageId = "a1", steps = 1, llmMs = 1, toolMs = 0, ttftMs = 0,
+            ttftSteps = 0, decodeMs = 0, decodeTokens = 0, contextTokens = null,
+            contextWindow = 128000, elapsedMs = 1,
+        )
+        assertEquals("null", noContext["contextTokens"].toString())
+    }
+
+    @Test
     fun `工具预览压成一行并截断（与桌面 preview 同口径）`() {
         assertEquals("a b c", EventPayloads.previewOf("a\n  b\tc"))
         val long = EventPayloads.previewOf("字".repeat(300), max = 200)

@@ -22,6 +22,7 @@ pub mod run_lifecycle;
 pub mod runs;
 pub mod session_state;
 pub mod skill_bundles;
+pub mod skill_catalog;
 pub mod skills;
 pub mod step_mark;
 pub mod system_prompt;

@@ -45,7 +45,7 @@ pub const QUESTION_POLL_MS: u64 = 150;
 /// `ai_questions` 的列清单 —— **只此一份**（`SELECT` 与行 → JSON 都从它派生，
 /// 少一列就是界面上少一块内容，而那种错不报错）。
 pub const COLS: &str = "question_id, run_id, conversation_id, group_id, card_index, total,
-                        question, options_json, option_images_json, image_url,
+                        question, options_json, option_images_json, option_cards_json, image_url,
                         allow_free_text, multi_select, header,
                         status, answer, option_index, option_indexes, asked_at";
 
@@ -70,6 +70,11 @@ pub struct StoredQuestion {
     /// 存的是**相对后端根**的地址（`/api/ai/attachments/{id}/file`）——
     /// 前端只补 baseUrl，不自己拼第二套路径。
     pub image_url: Option<String>,
+    /// 与 `options` 一一对应的库记录只读快照（``None`` = 这一项没有卡片）。
+    ///
+    /// 快照在**提问那一刻**由后端从库里解析并落库：之后记录被改 / 删，提问卡与
+    /// 历史里仍是当时那一版。它与 `options_json` 同下标，前端 `optionCards[i]` 读它。
+    pub option_cards: Vec<Option<Value>>,
     pub allow_free_text: bool,
     pub multi_select: bool,
     pub header: Option<String>,
@@ -113,6 +118,9 @@ impl StoredQuestion {
         }
         if let Some(image_url) = self.image_url.as_ref().filter(|url| !url.trim().is_empty()) {
             out.insert("imageUrl".into(), Value::String(image_url.clone()));
+        }
+        if let Some(cards) = option_cards_value(&self.option_cards) {
+            out.insert("optionCards".into(), Value::Array(cards));
         }
         out.insert("askedAt".into(), Value::from(self.asked_at_ms));
         out.insert("index".into(), Value::from(self.index));
@@ -182,6 +190,8 @@ pub struct NewQuestion {
     pub question: String,
     pub options: Vec<String>,
     pub option_images: Vec<String>,
+    /// 与 `options` 一一对应的库记录只读快照（``None`` = 这一项没有卡片）。
+    pub option_cards: Vec<Option<Value>>,
     pub image_url: Option<String>,
     pub multi_select: bool,
     pub header: Option<String>,
@@ -241,6 +251,13 @@ pub fn row_to_json(row: &Row<'_>) -> rusqlite::Result<Value> {
         .filter(|url| !url.trim().is_empty())
     {
         out.insert("imageUrl".into(), Value::String(image_url));
+    }
+    let option_cards = parse_option_cards(
+        row.get::<_, Option<String>>("option_cards_json")?
+            .as_deref(),
+    );
+    if let Some(cards) = option_cards_value(&option_cards) {
+        out.insert("optionCards".into(), Value::Array(cards));
     }
     out.insert(
         "askedAt".into(),
@@ -307,6 +324,10 @@ fn row_to_stored(row: &Row<'_>) -> rusqlite::Result<StoredQuestion> {
         image_url: row
             .get::<_, Option<String>>("image_url")?
             .filter(|url| !url.trim().is_empty()),
+        option_cards: parse_option_cards(
+            row.get::<_, Option<String>>("option_cards_json")?
+                .as_deref(),
+        ),
         allow_free_text: row.get::<_, Option<i64>>("allow_free_text")?.unwrap_or(1) != 0,
         multi_select: row.get::<_, Option<i64>>("multi_select")?.unwrap_or(0) != 0,
         header: row.get::<_, Option<String>>("header")?,
@@ -329,6 +350,8 @@ pub fn insert(state: &AppState, q: &NewQuestion) -> Result<(), ApiError> {
     } else {
         None
     };
+    let option_cards = option_cards_value(&q.option_cards)
+        .map(|cards| serde_json::to_string(&Value::Array(cards)).unwrap_or_else(|_| "[]".into()));
     let q = NewQuestionRow {
         question_id: q.question_id.clone(),
         run_id: q.run_id.clone(),
@@ -339,6 +362,7 @@ pub fn insert(state: &AppState, q: &NewQuestion) -> Result<(), ApiError> {
         question: q.question.clone(),
         options,
         option_images,
+        option_cards,
         image_url: q.image_url.clone(),
         multi_select: q.multi_select,
         header: q.header.clone(),
@@ -348,9 +372,10 @@ pub fn insert(state: &AppState, q: &NewQuestion) -> Result<(), ApiError> {
         tx.execute(
             "INSERT INTO ai_questions
                (question_id, run_id, conversation_id, group_id, card_index, total, question,
-                options_json, option_images_json, image_url, allow_free_text, multi_select,
+                options_json, option_images_json, option_cards_json, image_url,
+                allow_free_text, multi_select,
                 header, blocking, status, asked_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12, ?13, 'pending',
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1, ?12, ?13, ?14, 'pending',
                      strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
             rusqlite::params![
                 q.question_id,
@@ -362,6 +387,7 @@ pub fn insert(state: &AppState, q: &NewQuestion) -> Result<(), ApiError> {
                 q.question,
                 q.options,
                 q.option_images,
+                q.option_cards,
                 q.image_url,
                 if q.multi_select { 1 } else { 0 },
                 q.header,
@@ -383,6 +409,7 @@ struct NewQuestionRow {
     question: String,
     options: String,
     option_images: Option<String>,
+    option_cards: Option<String>,
     image_url: Option<String>,
     multi_select: bool,
     header: Option<String>,
@@ -755,6 +782,33 @@ fn parse_int_array(raw: Option<&str>) -> Vec<Value> {
             _ => None,
         })
         .collect()
+}
+
+/// `option_cards_json` → 与选项同下标的快照数组（非对象 / 空项一律 `None`，保持下标）。
+fn parse_option_cards(raw: Option<&str>) -> Vec<Option<Value>> {
+    let Some(text) = raw.map(str::trim).filter(|t| !t.is_empty()) else {
+        return Vec::new();
+    };
+    match serde_json::from_str::<Value>(text) {
+        Ok(Value::Array(items)) => items
+            .into_iter()
+            .map(|item| match item {
+                Value::Object(_) => Some(item),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// 只有真有卡片时才输出 `optionCards`；没有卡片的选项用 `null` 占住下标。
+fn option_cards_value(cards: &[Option<Value>]) -> Option<Vec<Value>> {
+    cards.iter().any(Option::is_some).then(|| {
+        cards
+            .iter()
+            .map(|c| c.clone().unwrap_or(Value::Null))
+            .collect()
+    })
 }
 
 #[cfg(test)]

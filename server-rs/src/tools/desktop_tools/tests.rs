@@ -52,6 +52,9 @@ fn 只列真搬过来了的那些() {
         vec![
             // 结尾提问（2026-11-13）：与 `ask_user_question` 不同，它不阻塞，问题抛在回复末尾
             "ask_follow_up",
+            // 实时提问的**桌面版参数**覆盖（2026-12-20）：选项可带 `card:{kind,id}` 指向本机库记录；
+            // 手机端 `MOBILE_TOOLS` 里仍是同一工具的公共说明（手机没有本机库可查）。
+            "ask_user_question",
             "comfy_audit_workflow",
             // 配方三件（P4 第 67 步）：学 → 列 → 绑。绑的那件按 name 升序排在体检之前
             "comfy_bind_recipe",
@@ -218,4 +221,30 @@ fn 图像编辑三件默认都要审批() {
         assert_eq!(tool.access, "ASK", "{name} 的出厂档必须是 ASK");
         assert!(tool.mutating, "{name} 会写文件，mutating 必须为 true");
     }
+}
+
+/// 2026-12-20：两条提问工具的桌面参数都要带 `card:{kind,id}`（指向本机库记录的只读快照），
+/// 并且桌面 `implemented()` 真的取到这份桌面说明（不能被公共手机清单先占位）。
+#[test]
+fn 提问工具参数带库记录快照引用() {
+    for name in ["ask_user_question", "ask_follow_up"] {
+        let tool = DESKTOP_TOOLS.iter().find(|t| t.name == name).expect(name);
+        let schema: serde_json::Value = serde_json::from_str(tool.input_schema).unwrap();
+        assert!(
+            schema.to_string().contains("\"card\""),
+            "{name} 的桌面参数缺少 card 引用：{schema}"
+        );
+        assert!(
+            tool.description.contains("card") && tool.description.contains("只读"),
+            "{name} 的桌面描述要写明 card 指向与只读快照"
+        );
+    }
+    let ask = crate::tools::tools::implemented()
+        .into_iter()
+        .find(|t| t.name == "ask_user_question")
+        .expect("ask_user_question");
+    assert!(
+        ask.input_schema.contains("\"card\""),
+        "桌面 catalog 必须用带 card 的覆盖说明，而不是手机公共清单那份"
+    );
 }

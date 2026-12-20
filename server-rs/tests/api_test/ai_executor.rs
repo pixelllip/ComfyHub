@@ -54,8 +54,8 @@ async fn big_tool_results_collapse_after_the_next_round_but_not_before() {
         "最新一轮的结果不许被收"
     );
 
-    // 第二跑：它的 assistant 轮已经是历史里的**最后一个**，所以这一次仍然完整 ——
-    // 这一条同时钉住"跨跑前缀逐字节一致"：上一跑最后一次请求发的是完整的那一份。
+    // 第二跑：上一跑已经用正文收口，这份工具结果后面压着一个 assistant 轮 → 已收起。
+    // 阈值 4,000 / HEAD 800（2026-12-20 收紧）：开头仍保留可读的正文片段。
     let (status, body) = send_json(
         router_for(state.clone()),
         "POST",
@@ -69,8 +69,12 @@ async fn big_tool_results_collapse_after_the_next_round_but_not_before() {
     let after_second = seen.lock().unwrap().clone();
     let second_replay = after_second.last().expect("第二跑至少发过一次");
     assert!(
-        second_replay.contains(&"写提示词的规则。".repeat(100)),
-        "刚刚读到的那份仍然是『最新一轮』，必须完整（与上一跑最后一次请求逐字节相同）"
+        second_replay.contains("工具结果已收回"),
+        "上一跑收口后它不再是『最新一轮』，应已收起"
+    );
+    assert!(
+        second_replay.contains(&"写提示词的规则。".repeat(60)),
+        "收起后的开头仍要保留可读的正文片段"
     );
 
     // 第三跑：第二跑的 assistant 轮压在它后面了 → 这一次收起来
@@ -452,6 +456,13 @@ async fn executor_runs_a_tool_round_trip_and_orders_the_parts() {
     // 读的就是它；存成对象会变成 `{query: x}` 这种既不是 JSON、也没法回填的东西。
     assert_eq!(assistant["parts"][0]["jsonPayload"]["arguments"], "{}");
     assert_eq!(assistant["parts"][1]["toolCallId"], "call_1");
+    // 节点累计统计从最新 stats.updated 回填到历史消息（不新增数据库列）。
+    assert_eq!(
+        assistant["stats"]["steps"], 2,
+        "两次上游请求（调工具 + 收口）= 两个模型节点：{assistant}"
+    );
+    assert_eq!(assistant["stats"]["contextTokens"], 11);
+    assert_eq!(assistant["stats"]["contextWindow"], 128_000);
     // `list_skills` 的结果是 JSON 文本（含 count / skills）
     assert!(
         assistant["parts"][1]["text"]
@@ -493,6 +504,7 @@ async fn executor_runs_a_tool_round_trip_and_orders_the_parts() {
     let types = event_types(&state, &run_id);
     assert!(types.contains(&"tool.started".to_string()), "{types:?}");
     assert!(types.contains(&"tool.completed".to_string()), "{types:?}");
+    assert!(types.contains(&"stats.updated".to_string()), "{types:?}");
     let requested = types
         .iter()
         .position(|t| t == "tool.requested")
@@ -519,12 +531,138 @@ async fn executor_runs_a_tool_round_trip_and_orders_the_parts() {
         vec!["callId", "elapsedMs", "name", "preview", "result"]
     );
 
+    // 终场 stats.updated 是两步的累计值；工具耗时只包含真正执行的时间。
+    let stats_text: String = state
+        .with(|conn| {
+            conn.query_row(
+                "SELECT payload_json FROM ai_run_events
+                  WHERE run_id = ?1 AND event_type = 'stats.updated'
+                  ORDER BY seq DESC LIMIT 1",
+                rusqlite::params![run_id],
+                |row| row.get(0),
+            )
+        })
+        .unwrap();
+    let stats: serde_json::Value = serde_json::from_str(&stats_text).unwrap();
+    assert_eq!(stats["messageId"], assistant_id);
+    assert_eq!(stats["steps"], 2);
+    assert_eq!(stats["contextTokens"], 11);
+    assert_eq!(stats["contextWindow"], 128_000);
+    assert!(stats["llmMs"].as_i64().unwrap() >= 0);
+    assert!(stats["toolMs"].as_i64().unwrap() >= 0);
+
     // 审计表里留了痕
     let calls = comfyhub_server_rs::ai::runs::list_tool_calls(&state, &run_id).unwrap();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0]["name"], "list_skills");
     assert_eq!(calls[0]["status"], "ok");
     assert_eq!(calls[0]["approval"], "not_required");
+
+    gateway.abort();
+}
+
+/// 每个模型节点结束时都要更新 `usage.updated` / `stats.updated`，而不是等整轮终场补一条。
+///
+/// 假网关跑一次工具往返且两轮都带 usage：事件流里应有两次累计 usage（第一轮 100/10，
+/// 第二轮 250/30）和至少两次步数推进的 stats，历史消息还挂着同一份累计统计。
+#[tokio::test]
+async fn each_model_node_emits_usage_and_stats_before_the_run_finishes() {
+    let (base_url, gateway) = fake_usage_tool_gateway("list_skills", "{}").await;
+    let state = state();
+    seed_provider_and_model(&state);
+    point_at_gateway(&state, &base_url);
+
+    let (status, body) = send_json(
+        router_for(state.clone()),
+        "POST",
+        "/api/ai/conversations/conv-0/runs",
+        serde_json::json!({ "text": "看看有哪些技能", "providerId": "goat", "modelId": "m1" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let run_id = body["runId"].as_str().unwrap().to_string();
+    let assistant_id = body["assistantMessageId"].as_str().unwrap().to_string();
+
+    let run = wait_for_run(&state, &run_id).await;
+    assert_eq!(run["status"], "completed", "{run}");
+
+    let (_, messages) = get_json(
+        router_for(state.clone()),
+        "/api/ai/conversations/conv-0/messages",
+    )
+    .await;
+    let assistant = messages
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == assistant_id.as_str())
+        .unwrap();
+    assert_eq!(
+        assistant["usage"],
+        serde_json::json!({
+            "inputTokens": 250,
+            "outputTokens": 30,
+            "cachedTokens": 160,
+            "reasoningTokens": 2,
+        }),
+        "两轮 usage 必须累计：{assistant}"
+    );
+    assert_eq!(assistant["stats"]["steps"], 2, "{assistant}");
+    assert_eq!(assistant["stats"]["contextTokens"], 150, "{assistant}");
+    assert_eq!(assistant["stats"]["contextWindow"], 128_000, "{assistant}");
+
+    let rows: Vec<(String, String)> = state
+        .with(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT event_type, payload_json FROM ai_run_events
+                  WHERE run_id = ?1 ORDER BY seq",
+            )?;
+            let rows = stmt
+                .query_map(rusqlite::params![run_id], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+        .unwrap();
+    let payloads = |kind: &str| -> Vec<serde_json::Value> {
+        rows.iter()
+            .filter(|(t, _)| t == kind)
+            .map(|(_, p)| serde_json::from_str(p).unwrap())
+            .collect()
+    };
+    let usage = payloads("usage.updated");
+    assert_eq!(usage.len(), 2, "每个模型节点结束各发一条累计 usage");
+    assert_eq!(
+        usage[0],
+        serde_json::json!({
+            "inputTokens": 100,
+            "outputTokens": 10,
+            "cachedTokens": 60,
+            "reasoningTokens": 2,
+        })
+    );
+    assert_eq!(
+        usage[1],
+        serde_json::json!({
+            "inputTokens": 250,
+            "outputTokens": 30,
+            "cachedTokens": 160,
+            "reasoningTokens": 2,
+        })
+    );
+    let stats = payloads("stats.updated");
+    let steps: Vec<i64> = stats.iter().map(|s| s["steps"].as_i64().unwrap()).collect();
+    assert_eq!(steps.first(), Some(&1), "第一轮模型结束就出现 1 步");
+    assert_eq!(steps.last(), Some(&2), "工具往返后第二轮收口到 2 步");
+    assert_eq!(stats.last().unwrap()["contextTokens"], 150);
+    assert_eq!(stats.last().unwrap()["contextWindow"], 128_000);
+    assert!(
+        stats
+            .iter()
+            .all(|s| s["decodeTokens"].as_i64().unwrap() <= 30),
+        "decodeTokens 是已完成节点的累计，不能超过最终输出 token"
+    );
 
     gateway.abort();
 }
@@ -2238,6 +2376,266 @@ async fn tool_call_then_reply_gateway(
     (format!("http://{addr}/v1"), handle, seen)
 }
 
+/// 脚本化 + 记录请求体的假网关（每个脚本元素是一轮要发起的工具调用）。
+///
+/// 2026-12-20 工具组按需展开之后，image 组的工具要先 `load_tool_group(image)`，
+/// 再在下一轮调用 —— 需要多轮脚本，同时断言每一轮实际发出去的内容。
+async fn scripted_recording_gateway(
+    script: Vec<Vec<(&'static str, String)>>,
+) -> (
+    String,
+    tokio::task::JoinHandle<()>,
+    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+) {
+    use tokio::io::AsyncWriteExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+    let recorder = seen.clone();
+    let counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let handle = tokio::spawn(async move {
+        let mut round = 0usize;
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let calls = script.get(round).cloned();
+            round += 1;
+            let recorder = recorder.clone();
+            let counter = counter.clone();
+            tokio::spawn(async move {
+                let request = String::from_utf8_lossy(&read_request(&mut socket).await).to_string();
+                recorder.lock().unwrap().push(request);
+                let _ = socket
+                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n")
+                    .await;
+                let frames: Vec<String> = match calls {
+                    Some(calls) if !calls.is_empty() => {
+                        let mut out = Vec::new();
+                        for (index, (tool, arguments)) in calls.iter().enumerate() {
+                            let call_id =
+                                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                            out.push(format!(
+                                r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":{index},"id":"call_{call_id}","function":{{"name":"{tool}","arguments":""}}}}]}}}}]}}"#
+                            ));
+                            out.push(format!(
+                                r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":{index},"function":{{"arguments":{}}}}}]}}}}]}}"#,
+                                serde_json::to_string(arguments).unwrap()
+                            ));
+                        }
+                        out.push(r#"{"choices":[{"finish_reason":"tool_calls"}]}"#.to_string());
+                        out.push("[DONE]".to_string());
+                        out
+                    }
+                    _ => vec![
+                        r#"{"choices":[{"delta":{"content":"收口了"}}]}"#.to_string(),
+                        r#"{"choices":[{"finish_reason":"stop"}]}"#.to_string(),
+                        "[DONE]".to_string(),
+                    ],
+                };
+                for frame in frames {
+                    let payload = if frame == "[DONE]" {
+                        "data: [DONE]\n\n".to_string()
+                    } else {
+                        format!("data: {frame}\n\n")
+                    };
+                    if socket.write_all(payload.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    let _ = socket.flush().await;
+                }
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+    (format!("http://{addr}/v1"), handle, seen)
+}
+
+/// Skills 目录从系统提示搬到**追加式 user 消息**（2026-12-20）：
+/// 目录变化只追加替换项，旧目录与更早的历史保持原字节，前缀缓存可以继续命中。
+#[tokio::test]
+async fn skill_catalog_is_append_only_and_updates_before_the_next_run() {
+    let (base_url, gateway, seen) = fake_gateway_recording().await;
+    let state = state();
+    seed_provider_and_model(&state);
+    point_at_gateway(&state, &base_url);
+    let (_, user_root) = skill_dirs(&state);
+    std::fs::create_dir_all(user_root.join("alpha-skill")).unwrap();
+    std::fs::write(
+        user_root.join("alpha-skill").join("SKILL.md"),
+        "---\nname: alpha-skill\ndescription: 第一版目录描述\n---\n第一版正文。\n",
+    )
+    .unwrap();
+
+    let (status, body) = send_json(
+        router_for(state.clone()),
+        "POST",
+        "/api/ai/conversations/conv-0/runs",
+        serde_json::json!({ "text": "先打个招呼", "providerId": "goat", "modelId": "m1" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let first_run = body["runId"].as_str().unwrap().to_string();
+    wait_for_run(&state, &first_run).await;
+
+    // 第一跑之后加一份新 skill：下一次 Run 才该看到目录变化，旧目录一行都不能被改写。
+    std::fs::create_dir_all(user_root.join("beta-skill")).unwrap();
+    std::fs::write(
+        user_root.join("beta-skill").join("SKILL.md"),
+        "---\nname: beta-skill\ndescription: 第二份技能目录描述\n---\n第二份正文。\n",
+    )
+    .unwrap();
+    let (status, body) = send_json(
+        router_for(state.clone()),
+        "POST",
+        "/api/ai/conversations/conv-0/runs",
+        serde_json::json!({ "text": "再打个招呼", "providerId": "goat", "modelId": "m1" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let second_run = body["runId"].as_str().unwrap().to_string();
+    wait_for_run(&state, &second_run).await;
+
+    let raw = seen.lock().unwrap().clone();
+    assert_eq!(raw.len(), 2, "两次 Run 各一次上游请求");
+    let request = |raw: &str| -> serde_json::Value {
+        let body = raw
+            .split_once("\r\n\r\n")
+            .map(|(_, body)| body)
+            .unwrap_or(raw);
+        serde_json::from_str(body.trim()).expect("请求体是 JSON")
+    };
+    let first = request(&raw[0]);
+    let second = request(&raw[1]);
+    let first_messages = first["messages"].as_array().unwrap();
+    let second_messages = second["messages"].as_array().unwrap();
+    let system = first_messages[0]["content"].as_str().unwrap();
+    assert!(
+        !system.contains("alpha-skill") && !system.contains("第一版目录描述"),
+        "Skills 目录不许再进稳定系统提示：{system}"
+    );
+    let find_catalog = |messages: &[Value], needle: &str| -> String {
+        messages
+            .iter()
+            .find_map(|message| {
+                let content = message["content"].as_str()?;
+                (message["role"] == "user" && content.contains(needle) && content.contains("<system-reminder>"))
+                    .then(|| content.to_string())
+            })
+            .unwrap_or_else(|| panic!("请求里找不到含「{needle}」的目录消息：{messages:?}"))
+    };
+    let old_catalog = find_catalog(first_messages, "alpha-skill");
+    assert!(old_catalog.contains("第一版目录描述"));
+    assert!(!old_catalog.contains("beta-skill"));
+
+    // 第二跑的前缀：system、旧 user、旧目录、旧 assistant 一个字节不改；后面才追加新 user 与新目录。
+    let old_assistant_index = second_messages
+        .iter()
+        .position(|message| message["role"] == "assistant")
+        .expect("第二跑要回放上一跑的 assistant 消息");
+    assert_eq!(
+        second_messages[..old_assistant_index],
+        first_messages[..old_assistant_index.min(first_messages.len())],
+        "旧目录与它前面的历史必须逐字节保持一致"
+    );
+    assert!(
+        second_messages[..old_assistant_index]
+            .iter()
+            .any(|message| message["content"].as_str() == Some(old_catalog.as_str())),
+        "旧目录仍留在原位，不能被新目录替换掉"
+    );
+    let new_catalog = find_catalog(second_messages, "beta-skill");
+    assert!(new_catalog.contains("第二份技能目录描述"));
+    assert!(
+        second_messages
+            .iter()
+            .position(|message| message["content"].as_str() == Some(old_catalog.as_str()))
+            .unwrap()
+            < second_messages
+                .iter()
+                .position(|message| message["content"].as_str() == Some(new_catalog.as_str()))
+                .unwrap(),
+        "替换目录必须追加在旧目录之后"
+    );
+    gateway.abort();
+}
+
+/// 默认 Skill 组合接入运行时（2026-12-20）：用户原话命中组后，启用的 Skill 被钉进本轮指令；
+/// 模型想跳过 `load_skill` 直接收口时，执行器用一次补加载回合拦住，不丢已经说出的正文。
+#[tokio::test]
+async fn matched_skill_bundle_requires_loading_enabled_skills_before_finishing() {
+    let state = state();
+    seed_provider_and_model(&state);
+    let (_, user_root) = skill_dirs(&state);
+    for (name, description, body) in [
+        ("prompt-engine", "写成品提示词的流程", "PROMPT_ENGINE_BODY 规则正文"),
+        ("three-view-prompt", "三视图提示词骨架", "THREE_VIEW_BODY 规则正文"),
+    ] {
+        std::fs::create_dir_all(user_root.join(name)).unwrap();
+        std::fs::write(
+            user_root.join(name).join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: {description}\n---\n{body}\n"),
+        )
+        .unwrap();
+    }
+    let (base_url, gateway, seen) = scripted_recording_gateway(vec![
+        // 第一轮故意不调工具，直接给最终回答：执行器应拦住并补一轮。
+        vec![],
+        vec![
+            ("load_skill", r#"{"name":"prompt-engine"}"#.to_string()),
+            (
+                "load_skill",
+                r#"{"name":"three-view-prompt"}"#.to_string(),
+            ),
+        ],
+        vec![],
+    ])
+    .await;
+    point_at_gateway(&state, &base_url);
+
+    let (status, body) = send_json(
+        router_for(state.clone()),
+        "POST",
+        "/api/ai/conversations/conv-0/runs",
+        serde_json::json!({
+            "text": "帮我用角色卡写一段提示词",
+            "providerId": "goat",
+            "modelId": "m1"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let run_id = body["runId"].as_str().unwrap().to_string();
+    let run = wait_for_run(&state, &run_id).await;
+    assert_eq!(run["status"], "completed", "{run}");
+
+    let raw = seen.lock().unwrap().clone();
+    assert_eq!(
+        raw.len(),
+        3,
+        "被拦截的收口 → 加载两份正文 → 最终收口，应当正好三次上游请求"
+    );
+    assert!(
+        raw[0].contains("本轮命中的 Skill 组合")
+            && raw[0].contains("character-prompt")
+            && raw[0].contains("prompt-engine")
+            && raw[0].contains("three-view-prompt"),
+        "第一轮就要把宿主命中的组合与启用名单发给模型"
+    );
+    assert!(
+        raw[1].contains("本轮命中的 Skill 组合已经启用")
+            && raw[1].contains("prompt-engine")
+            && raw[1].contains("three-view-prompt"),
+        "模型跳过 load_skill 收口时，执行器要明确指出还缺哪几份正文"
+    );
+    assert!(
+        raw[2].contains("PROMPT_ENGINE_BODY") && raw[2].contains("THREE_VIEW_BODY"),
+        "补加载的正文必须真的回到下一轮上下文"
+    );
+    gateway.abort();
+}
+
 /// **载入工作流时自动带图**（2026-10-25）：`comfy_load_workflow` 的结果里带 `referenceImages`，
 /// 执行器把 `LoadImage` 指向的那张图缩到 ≤1024 长边、编码成 JPEG，**挂到下一轮的 user 轮**上。
 ///
@@ -2297,10 +2695,13 @@ async fn load_workflow_auto_attaches_the_reference_image_to_the_next_round() {
         })
         .unwrap();
 
-    let (base_url, gateway, seen) = tool_call_then_reply_gateway(
-        "comfy_load_workflow",
-        serde_json::json!({ "path": workflow.to_string_lossy() }).to_string(),
-    )
+    let (base_url, gateway, seen) = scripted_recording_gateway(vec![
+        vec![("load_tool_group", r#"{"group":"image"}"#.to_string())],
+        vec![(
+            "comfy_load_workflow",
+            serde_json::json!({ "path": workflow.to_string_lossy() }).to_string(),
+        )],
+    ])
     .await;
     point_at_gateway(&state, &base_url);
 
@@ -2308,13 +2709,18 @@ async fn load_workflow_auto_attaches_the_reference_image_to_the_next_round() {
     assert_eq!(run["status"], "completed", "{run}");
 
     let bodies = seen.lock().unwrap().clone();
-    assert_eq!(bodies.len(), 2, "两轮：load → 回填 → 收口");
+    assert_eq!(bodies.len(), 3, "三轮：展开 image → load → 回填 → 收口");
     assert!(
         !bodies[0].contains("image_url"),
         "载入之前不该有图：{}",
         bodies[0]
     );
-    let second = &bodies[1];
+    assert!(
+        !bodies[1].contains("image_url"),
+        "展开工具组那一轮还没有载入工作流，不该有图：{}",
+        bodies[1]
+    );
+    let second = &bodies[2];
     assert!(
         second.contains(r#""type":"image_url""#),
         "第二轮必须把参考图挂上：{second}"
@@ -2388,10 +2794,13 @@ async fn view_outputs_auto_attaches_the_gallery_image_to_the_next_round() {
         })
         .unwrap();
 
-    let (base_url, gateway, seen) = tool_call_then_reply_gateway(
-        "comfy_view_outputs",
-        serde_json::json!({ "mediaId": 201 }).to_string(),
-    )
+    let (base_url, gateway, seen) = scripted_recording_gateway(vec![
+        vec![("load_tool_group", r#"{"group":"image"}"#.to_string())],
+        vec![(
+            "comfy_view_outputs",
+            serde_json::json!({ "mediaId": 201 }).to_string(),
+        )],
+    ])
     .await;
     point_at_gateway(&state, &base_url);
 
@@ -2399,13 +2808,13 @@ async fn view_outputs_auto_attaches_the_gallery_image_to_the_next_round() {
     assert_eq!(run["status"], "completed", "{run}");
 
     let bodies = seen.lock().unwrap().clone();
-    assert_eq!(bodies.len(), 2, "两轮：看产物 → 附图 → 收口");
+    assert_eq!(bodies.len(), 3, "三轮：展开 image → 看产物 → 附图 → 收口");
     assert!(
         !bodies[0].contains("image_url"),
         "调用之前不该有图：{}",
         bodies[0]
     );
-    let second = &bodies[1];
+    let second = &bodies[2];
     assert!(
         second.contains(r#""type":"image_url""#),
         "第二轮必须把产物图挂上：{second}"
@@ -2473,10 +2882,13 @@ async fn view_outputs_region_attaches_a_cropped_image() {
         })
         .unwrap();
 
-    let (base_url, gateway, seen) = tool_call_then_reply_gateway(
-        "comfy_view_outputs",
-        serde_json::json!({ "mediaId": 202, "region": "0.0,0.0,0.25,0.5" }).to_string(),
-    )
+    let (base_url, gateway, seen) = scripted_recording_gateway(vec![
+        vec![("load_tool_group", r#"{"group":"image"}"#.to_string())],
+        vec![(
+            "comfy_view_outputs",
+            serde_json::json!({ "mediaId": 202, "region": "0.0,0.0,0.25,0.5" }).to_string(),
+        )],
+    ])
     .await;
     point_at_gateway(&state, &base_url);
 
@@ -2484,8 +2896,8 @@ async fn view_outputs_region_attaches_a_cropped_image() {
     assert_eq!(run["status"], "completed", "{run}");
 
     let bodies = seen.lock().unwrap().clone();
-    assert_eq!(bodies.len(), 2, "两轮：看局部 → 附图 → 收口");
-    let second = &bodies[1];
+    assert_eq!(bodies.len(), 3, "三轮：展开 image → 看局部 → 附图 → 收口");
+    let second = &bodies[2];
     assert!(
         second.contains(r#""type":"image_url""#),
         "第二轮必须把裁出来的局部挂上：{second}"
@@ -2912,22 +3324,23 @@ async fn session_state_round_trips_and_is_injected_into_the_next_prompt() {
     let policy = ToolPolicy::load(&state).unwrap();
     let mut session = ToolSession::default();
 
+    let update_args = serde_json::json!({
+        "action": "update",
+        "task": "把发色调成冷银",
+        "plan": [
+            {"step": "确认角色卡", "status": "done"},
+            {"step": "出图", "status": "doing"}
+        ],
+        "facts": {"底模": "krea2"},
+        "openQuestions": ["要不要 NSFW"]
+    });
     let update = execute(
         &state,
         &policy,
         "run-0",
         "conv-0",
         "session_state",
-        &serde_json::json!({
-            "action": "update",
-            "task": "把发色调成冷银",
-            "plan": [
-                {"step": "确认角色卡", "status": "done"},
-                {"step": "出图", "status": "doing"}
-            ],
-            "facts": {"底模": "krea2"},
-            "openQuestions": ["要不要 NSFW"]
-        }),
+        &update_args,
         &mut session,
     )
     .await
@@ -2938,6 +3351,26 @@ async fn session_state_round_trips_and_is_injected_into_the_next_prompt() {
         update.content
     );
     assert_eq!(session.state_writes, 1, "写成功才计数");
+    assert!(
+        !update.content.contains("当前任务："),
+        "update 只回本次变化摘要，不再回显整份状态：{}",
+        update.content
+    );
+
+    // 同一份状态再写一次：语义上没有变化 → 拒绝，不落盘也不计成功次数。
+    let same = execute(
+        &state,
+        &policy,
+        "run-0",
+        "conv-0",
+        "session_state",
+        &update_args,
+        &mut session,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(same.code, "STATE_UNCHANGED", "{}", same.message);
+    assert_eq!(session.state_writes, 1, "无变化的写入不算成功");
 
     let read = execute(
         &state,
@@ -3064,6 +3497,240 @@ async fn related_memory_is_attached_to_the_question_not_the_system_prompt() {
     gateway.abort();
 }
 
+/// 2026-12-20：工具组展开只在**本 Run** 有效，执行层必须真的拦未展开组的工具。
+///
+/// 现场：v102 后 9 个没重新展开 `image` 的后续 Run 里，`comfy_*` 照样成功了 27 次
+/// （执行层只检查名字有没有实现，不检查组有没有展开）。这里用脚本化假网关走一遍
+/// 未展开 → 被拒 → `load_tool_group(image)` → 再调同一个工具 → 不再因组未展开被拒。
+#[tokio::test]
+async fn unexpanded_tool_group_is_rejected_then_allowed_after_load_tool_group() {
+    let state = state();
+    seed_provider_and_model(&state);
+    let (base_url, gateway) = scripted_tool_gateway(vec![
+        vec![("comfy_list_workflows", r#"{"limit":1}"#)],
+        vec![("load_tool_group", r#"{"group":"image"}"#)],
+        vec![("comfy_list_workflows", r#"{"limit":1}"#)],
+    ])
+    .await;
+    point_at_gateway(&state, &base_url);
+
+    let (status, body) = send_json(
+        router_for(state.clone()),
+        "POST",
+        "/api/ai/conversations/conv-0/runs",
+        serde_json::json!({ "text": "看看工作流", "providerId": "goat", "modelId": "m1" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let run_id = body["runId"].as_str().unwrap().to_string();
+    let run = wait_for_run(&state, &run_id).await;
+    assert_eq!(run["status"], "completed", "{run}");
+
+    let calls = state
+        .with(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT name, status, COALESCE(error, ''), COALESCE(content, '') FROM ai_tool_calls \
+                 WHERE run_id = ?1 ORDER BY rowid",
+            )?;
+            let rows = stmt
+                .query_map(rusqlite::params![run_id], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+        .unwrap();
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    assert_eq!(calls[0].0, "comfy_list_workflows");
+    assert_eq!(calls[0].1, "failed", "未展开 image 组时不能执行");
+    assert!(
+        calls[0].3.contains("TOOL_GROUP_NOT_LOADED"),
+        "被拒原因要能让模型知道先 load_tool_group：{}",
+        calls[0].3
+    );
+    assert!(
+        calls[0].2.contains("load_tool_group"),
+        "错误里要点名下一步：{}",
+        calls[0].2
+    );
+    assert_eq!(calls[1].0, "load_tool_group");
+    assert_eq!(calls[1].1, "ok");
+    assert_eq!(calls[2].0, "comfy_list_workflows");
+    assert!(
+        !calls[2].3.contains("TOOL_GROUP_NOT_LOADED"),
+        "load_tool_group 之后同一工具不该再因组未展开被拒：{}",
+        calls[2].3
+    );
+
+    gateway.abort();
+}
+
+/// 2026-12-20：当前 Run 已展开的工具组要写进实时数据段，tools[] 也要跟着变。
+#[tokio::test]
+async fn loaded_tool_group_is_reported_in_realtime_data_and_tools() {
+    let (base_url, gateway, seen) =
+        tool_call_then_reply_gateway("load_tool_group", r#"{"group":"image"}"#.to_string()).await;
+    let state = state();
+    seed_provider_and_model(&state);
+    point_at_gateway(&state, &base_url);
+
+    let (status, body) = send_json(
+        router_for(state.clone()),
+        "POST",
+        "/api/ai/conversations/conv-0/runs",
+        serde_json::json!({ "text": "要出图", "providerId": "goat", "modelId": "m1" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let run_id = body["runId"].as_str().unwrap().to_string();
+    let run = wait_for_run(&state, &run_id).await;
+    assert_eq!(run["status"], "completed", "{run}");
+
+    let bodies = seen.lock().unwrap().clone();
+    assert_eq!(bodies.len(), 2, "第一轮展开、第二轮带工具收口");
+    let parse = |raw: &str| -> serde_json::Value {
+        let payload = raw
+            .split_once("\r\n\r\n")
+            .map(|(_, body)| body)
+            .unwrap_or(raw);
+        serde_json::from_str(payload.trim()).expect("请求体是 JSON")
+    };
+    let request_of = |raw: &str, needle: &str| -> String {
+        let request = parse(raw);
+        request["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .filter_map(|message| message["content"].as_str())
+            .find(|content| content.contains(needle))
+            .unwrap_or_default()
+            .to_string()
+    };
+    let first_tail = request_of(&bodies[0], "当前已展开的工具组");
+    assert!(
+        first_tail.contains("当前已展开的工具组：core；未展开：image、web、files、mcp"),
+        "第一轮实时数据要写清只有 core：{first_tail}"
+    );
+    let first = parse(&bodies[0]);
+    assert!(
+        !first["tools"].to_string().contains("\"comfy_submit\""),
+        "未展开 image 组时 tools[] 不该有 comfy_submit"
+    );
+
+    let second_tail = request_of(&bodies[1], "当前已展开的工具组");
+    assert!(
+        second_tail.contains("当前已展开的工具组：core、image"),
+        "展开后第二轮实时数据要写明 image 已可用：{second_tail}"
+    );
+    assert!(
+        second_tail.contains("未展开：web、files、mcp"),
+        "{second_tail}"
+    );
+    let second = parse(&bodies[1]);
+    assert!(
+        second["tools"].to_string().contains("\"comfy_submit\""),
+        "展开 image 组后下一轮 tools[] 必须带 comfy_submit"
+    );
+    gateway.abort();
+}
+
+/// 2026-12-20：连续写 `session_state` 要在执行层被拦，不能一直空转到轮数上限。
+#[tokio::test]
+async fn consecutive_session_state_writes_are_blocked_after_the_limit() {
+    let state = state();
+    seed_provider_and_model(&state);
+    let (base_url, gateway) = scripted_tool_gateway(vec![
+        vec![(
+            "session_state",
+            r#"{"action":"update","facts":{"k1":"v1"}}"#,
+        )],
+        vec![(
+            "session_state",
+            r#"{"action":"update","facts":{"k2":"v2"}}"#,
+        )],
+        vec![(
+            "session_state",
+            r#"{"action":"update","facts":{"k3":"v3"}}"#,
+        )],
+        vec![(
+            "session_state",
+            r#"{"action":"update","facts":{"k4":"v4"}}"#,
+        )],
+    ])
+    .await;
+    point_at_gateway(&state, &base_url);
+
+    let (status, body) = send_json(
+        router_for(state.clone()),
+        "POST",
+        "/api/ai/conversations/conv-0/runs",
+        serde_json::json!({ "text": "记一下", "providerId": "goat", "modelId": "m1" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let run_id = body["runId"].as_str().unwrap().to_string();
+    let run = wait_for_run(&state, &run_id).await;
+    assert_eq!(run["status"], "completed", "{run}");
+
+    let calls = state
+        .with(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT status, COALESCE(error, ''), COALESCE(content, '') \
+                 FROM ai_tool_calls WHERE run_id = ?1 ORDER BY rowid",
+            )?;
+            let rows = stmt
+                .query_map(rusqlite::params![run_id], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+        .unwrap();
+    assert_eq!(calls.len(), 4, "连续 4 次尝试都应有记录：{calls:?}");
+    for call in &calls[..3] {
+        assert_eq!(call.0, "ok", "前三次状态写入应成功：{call:?}");
+        assert!(
+            !call.2.contains("当前任务：") && !call.2.contains("已确认的事实："),
+            "update 回执只回增量，不再抄整份状态：{}",
+            call.2
+        );
+    }
+    assert_eq!(calls[3].0, "failed");
+    assert!(
+        calls[3].2.contains("TOOL_LOOP_BLOCKED"),
+        "第四次连续写状态必须被执行层拦住：{}",
+        calls[3].2
+    );
+    assert!(
+        calls[3].1.contains("下一步直接调用"),
+        "拦下后要明确告诉模型下一步做什么：{}",
+        calls[3].1
+    );
+
+    let (code, state_json) = get_json(
+        router_for(state.clone()),
+        "/api/ai/conversations/conv-0/state",
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{state_json}");
+    assert_eq!(
+        state_json["facts"].as_array().map(Vec::len),
+        Some(3),
+        "被拦下的第四次写入不该落盘：{state_json}"
+    );
+
+    gateway.abort();
+}
+
 /// 假网关：全程**一个工具都不调**（第 1 轮就直接正文收口），记录每一轮请求体。
 async fn plain_reply_gateway() -> (
     String,
@@ -3152,7 +3819,7 @@ async fn progress_line_reaches_the_next_upstream_round_after_a_tool() {
     // 这是**用例之间**的串扰，不是执行器的问题 —— 先清一次缓存再起 Run。
     comfyhub_server_rs::tools::tool_cache::invalidate_all();
     let (base_url, gateway, seen) =
-        tool_call_then_reply_gateway("list_dir", serde_json::json!({}).to_string()).await;
+        tool_call_then_reply_gateway("list_skills", serde_json::json!({}).to_string()).await;
     point_at_gateway(&state, &base_url);
 
     let (_run_id, _assistant_id, run) = start_run_and_wait(&state, "先看看目录").await;
@@ -3195,7 +3862,7 @@ async fn an_empty_session_is_nudged_to_write_a_plan_after_the_first_tool() {
     std::fs::create_dir_all(state.project_root().join("comfyui").join("probe")).unwrap();
     comfyhub_server_rs::tools::tool_cache::invalidate_all();
     let (base_url, gateway, seen) =
-        tool_call_then_reply_gateway("list_dir", serde_json::json!({}).to_string()).await;
+        tool_call_then_reply_gateway("list_skills", serde_json::json!({}).to_string()).await;
     point_at_gateway(&state, &base_url);
 
     let (_run_id, assistant_id, run) = start_run_and_wait(&state, "先看看目录").await;
@@ -3272,7 +3939,7 @@ async fn a_stale_plan_is_nudged_after_the_first_tool() {
         .unwrap();
 
     let (base_url, gateway, seen) =
-        tool_call_then_reply_gateway("list_dir", serde_json::json!({}).to_string()).await;
+        tool_call_then_reply_gateway("list_skills", serde_json::json!({}).to_string()).await;
     point_at_gateway(&state, &base_url);
     let (_run_id, assistant_id, run) = start_run_and_wait(&state, "接着改画风").await;
     assert_eq!(run["status"], "completed", "{run}");
@@ -3353,7 +4020,7 @@ async fn a_plan_already_reported_without_doing_is_not_repeated_at_the_end() {
     std::fs::create_dir_all(state.project_root().join("comfyui").join("probe")).unwrap();
     comfyhub_server_rs::tools::tool_cache::invalidate_all();
     let (base_url, gateway, _seen) =
-        tool_call_then_reply_gateway("list_dir", serde_json::json!({}).to_string()).await;
+        tool_call_then_reply_gateway("list_skills", serde_json::json!({}).to_string()).await;
     point_at_gateway(&state, &base_url);
 
     let (_run_id, assistant_id, run) = start_run_and_wait(&state, "先看看目录").await;
@@ -3429,6 +4096,76 @@ async fn executor_trims_the_oldest_history_and_says_so() {
     assert!(
         first.contains("上下文窗口") && first.contains("没有发送"),
         "省略了内容就必须在系统提示里说清楚（不许静默）"
+    );
+    gateway.abort();
+}
+
+/// 2026-12-20：`tools[]` 的 JSON Schema 占窗口，工具组展开后预算要按新的 tools[] 重算。
+///
+/// 第一轮只有 core，旧历史在预算内；`load_tool_group(image)` 后 image 组接口定义
+/// 重新进入 tools[]（真库实测 +15.5k token），旧的整条消息必须被再裁掉并如实说明。
+#[tokio::test]
+async fn tool_group_expansion_recomputes_budget_and_trims_old_history() {
+    let (base_url, gateway, seen) =
+        tool_call_then_reply_gateway("load_tool_group", r#"{"group":"image"}"#.to_string()).await;
+    let state = state();
+    seed_provider_and_model(&state);
+    point_at_gateway(&state, &base_url);
+    state
+        .write(|tx| {
+            tx.execute(
+                "UPDATE ai_models SET context_window = 40000 WHERE model_id = 'm1'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let marker = "OLD_GROUP_BUDGET_MARKER_9f2a";
+    let old_user = format!("{marker} {}", "旧上下文。".repeat(800));
+    state
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO ai_messages (id, conversation_id, seq, role, status, text, created_at, updated_at)
+                 VALUES ('msg-group-old-user', 'conv-0', 2, 'user', 'complete', ?1,
+                         '2026-09-23T03:02:00.000Z', '2026-09-23T03:02:00.000Z')",
+                rusqlite::params![old_user],
+            )?;
+            tx.execute(
+                "INSERT INTO ai_messages (id, conversation_id, seq, role, status, text, created_at, updated_at)
+                 VALUES ('msg-group-old-assistant', 'conv-0', 3, 'assistant', 'complete', '旧回答',
+                         '2026-09-23T03:02:01.000Z', '2026-09-23T03:02:01.000Z')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let (status, body) = send_json(
+        router_for(state.clone()),
+        "POST",
+        "/api/ai/conversations/conv-0/runs",
+        serde_json::json!({ "text": "要出图", "providerId": "goat", "modelId": "m1" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let run_id = body["runId"].as_str().unwrap().to_string();
+    let run = wait_for_run(&state, &run_id).await;
+    assert_eq!(run["status"], "completed", "{run}");
+
+    let bodies = seen.lock().unwrap().clone();
+    assert_eq!(bodies.len(), 2, "第一轮展开、第二轮带工具收口");
+    assert!(
+        bodies[0].contains(marker),
+        "初始 core 工具预算下，旧历史应该在预算内并随请求发送"
+    );
+    assert!(
+        !bodies[1].contains(marker),
+        "展开 image 组后 tools[] 变长，预算重算必须把旧历史再裁掉"
+    );
+    assert!(
+        bodies[1].contains("上下文窗口") && bodies[1].contains("没有发送"),
+        "工具组展开导致的额外裁剪也必须如实说明"
     );
     gateway.abort();
 }

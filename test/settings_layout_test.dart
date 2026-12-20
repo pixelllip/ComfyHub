@@ -549,11 +549,12 @@ void main() {
 
   // 窄窗口下控件显示不全。
   //
-  // 本地服务那张卡片里有**按钮组**（原来是裸 `Row`）：[自动探测][保存]、
-  // [保存并测试连接][恢复默认]。320px 窗口下卡片内容宽 288，最宽的那组
+  // 本地服务那张卡片里有**按钮组**（原来是裸 `Row`）：[保存并测试连接][恢复默认]。
+  // 320px 窗口下卡片内容宽 288，最宽的那组
   // 自然宽度就有 ~295 → `Row` 直接 `RenderFlex overflowed`（实测溢出 7.1px），
   // 右边那枚按钮被裁掉一半。现在换 `Wrap`：放不下就折行，按钮一个都不少。
-  // （原第三组 [保存][迁移老库到该目录…] 已随 2026-09-29 MySQL 退役删除。）
+  // （原来的 [保存][迁移老库到该目录…] 已随 2026-09-29 MySQL 退役删除；
+  // 原先失效的「运行根目录」[自动探测][保存] 已随整张卡片删除。）
   testWidgets('设置页：窗口很窄时按钮组折行，不溢出（用户 bug：控件显示不全）', (tester) async {
     // 高度给足：各组按钮一次全在树上（这一页本身是可滚的，这里要盯的是**横向**溢出）
     tester.view.physicalSize = const Size(320, 2600);
@@ -569,7 +570,7 @@ void main() {
       isNull,
       reason: '窄窗口下设置页不许 RenderFlex overflow',
     );
-    for (final label in const ['自动探测', '保存并测试连接', '恢复默认']) {
+    for (final label in const ['保存并测试连接', '恢复默认']) {
       expect(find.text(label), findsOneWidget, reason: '$label 不能被裁掉');
     }
 
@@ -583,6 +584,31 @@ void main() {
     for (final label in const ['深色', '浅色', '跟随系统']) {
       expect(find.text(label), findsOneWidget, reason: '主题的「$label」不能被挤掉');
     }
+  });
+
+  // 2026-12-20：用户截图「运行根目录」显示「未定位到项目目录」、点「自动探测」没反应。
+  // 该卡片是在 2026-09-30 删掉输入框后留下的空壳：按钮只改一个不在界面上的控制器。
+  // 运行根目录本来每次启动都会自动探测；搬家走「数据目录」，这里整张卡片都不再保留。
+  testWidgets('设置：本地服务不再显示失效的「运行根目录」卡片和死按钮', (tester) async {
+    tester.view.physicalSize = const Size(1700, 1200);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await _pumpSettings(
+      tester,
+      layout: const BackendLayout(root: r'D:\demo\viewer', exe: null),
+    );
+    await tester.tap(
+      find.descendant(
+        of: find.byKey(const Key('settings-nav')),
+        matching: find.text('本地服务'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('运行根目录'), findsNothing);
+    expect(find.text('未定位到项目目录'), findsNothing);
+    expect(find.text('自动探测'), findsNothing);
   });
 
   // 「允许手机 / 局域网设备连接」与「允许移动端连接」不是同一个值，

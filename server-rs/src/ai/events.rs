@@ -256,6 +256,9 @@ pub mod event_type {
     pub const USER_QUESTION: &str = "user.question";
     pub const USER_QUESTION_ANSWERED: &str = "user.question.answered";
     pub const USAGE_UPDATED: &str = "usage.updated";
+    /// 每个模型节点完成后的本 Run 累计统计（步数 / 耗时 / 上下文占用），
+    /// 供工作台底部的统计条实时刷新与历史会话恢复。
+    pub const STATS_UPDATED: &str = "stats.updated";
     pub const MESSAGE_COMPLETED: &str = "message.completed";
     pub const CONVERSATION_UPDATED: &str = "conversation.updated";
     pub const RUN_COMPLETED: &str = "run.completed";
@@ -263,8 +266,8 @@ pub mod event_type {
     pub const RUN_CANCELLED: &str = "run.cancelled";
     pub const HEARTBEAT: &str = "heartbeat";
 
-    /// 18 个类型（**顺序即契约文档的顺序**，两边逐字比对靠它）。
-    pub const ALL: [&str; 18] = [
+    /// 19 个类型（**顺序即契约文档的顺序**，两边逐字比对靠它）。
+    pub const ALL: [&str; 19] = [
         RUN_STARTED,
         MESSAGE_STARTED,
         REASONING_DELTA,
@@ -277,6 +280,7 @@ pub mod event_type {
         USER_QUESTION,
         USER_QUESTION_ANSWERED,
         USAGE_UPDATED,
+        STATS_UPDATED,
         MESSAGE_COMPLETED,
         CONVERSATION_UPDATED,
         RUN_COMPLETED,

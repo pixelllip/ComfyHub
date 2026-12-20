@@ -29,6 +29,7 @@
 //! 有声明时仍以声明为准。
 
 use crate::ai::conversations::AiMessageDto;
+use crate::provider::protocol::ToolSpec;
 
 /// 模型没声明 `context_window` 时用的保守窗口。
 ///
@@ -56,6 +57,22 @@ pub fn estimate_tokens(text: &str) -> usize {
         }
     }
     wide + ascii.div_ceil(4)
+}
+
+/// `tools[]` 的 JSON Schema 也占上下文窗口（2026-12-20 补）。
+///
+/// 以前预算只扣系统提示文本：`load_tool_group("image")` 后下一请求实测从 88,638
+/// 跳到 104,167 token（+15,529），这部分完全没算进去，历史裁剪看起来"还有余量"，
+/// 实际已经逼近 / 超出窗口。按与消息同一个保守口径估算每条工具定义。
+pub fn estimate_tools_tokens(tools: &[ToolSpec]) -> usize {
+    tools
+        .iter()
+        .map(|tool| {
+            8 + estimate_tokens(&tool.name)
+                + estimate_tokens(&tool.description)
+                + estimate_tokens(&tool.parameters.to_string())
+        })
+        .sum()
 }
 
 /// 一条消息在请求里大约占多少 token。
@@ -122,6 +139,7 @@ pub fn estimate_message(message: &AiMessageDto) -> usize {
 pub fn budget_tokens(
     context_window: Option<i64>,
     system_prompt: &str,
+    tools: &[ToolSpec],
     max_output_tokens: Option<i64>,
 ) -> Option<usize> {
     let window = context_window
@@ -133,6 +151,7 @@ pub fn budget_tokens(
         .unwrap_or(DEFAULT_OUTPUT_RESERVE);
     let available = window
         .saturating_sub(estimate_tokens(system_prompt))
+        .saturating_sub(estimate_tools_tokens(tools))
         .saturating_sub(output);
     Some(available.saturating_mul(SAFETY_PERCENT) / 100)
 }

@@ -2308,3 +2308,377 @@ fn 按_id_取提示词给全文_列表仍然截断() {
         "列表一次多条，仍按 MAX_PROMPT_CHARS 截断"
     );
 }
+
+#[test]
+fn 列表与搜索类结果上限比普通结果小_普通工具不受影响() {
+    for name in [
+        "search_character_cards",
+        "search_style_cards",
+        "search_prompts",
+        "comfy_find_workflow",
+        "comfy_recent_successes",
+        "list_dir",
+        "nodes",
+    ] {
+        assert_eq!(result_limit_for(name), LIST_RESULT_CHARS, "{name}");
+    }
+    assert_eq!(result_limit_for("read_file"), MAX_RESULT_CHARS);
+    assert_eq!(result_limit_for("comfy_submit"), MAX_RESULT_CHARS);
+    let huge = "字".repeat(40_000);
+    let (short, cut) = truncate_for_tool_named("search_character_cards", &huge, false);
+    assert!(cut);
+    assert!(short.chars().count() <= LIST_RESULT_CHARS + 50);
+    let (full, cut) = truncate_for_tool_named("read_file", &huge, false);
+    assert!(cut);
+    assert!(full.chars().count() > LIST_RESULT_CHARS);
+    // 整份 Skill 的 keep_whole 仍然不受列表上限影响。
+    let (whole, cut) = truncate_for_tool_named("load_skill", &huge, true);
+    assert!(!cut);
+    assert_eq!(whole.chars().count(), huge.chars().count());
+}
+
+#[test]
+fn 工具分组默认只下发核心工具_展开后多出对应组() {
+    let policy = crate::tools::policy::ToolPolicy::new(
+        std::path::PathBuf::from(r"D:\proj"),
+        crate::tools::policy::ToolPolicyConfig::default(),
+    );
+    let loaded = std::collections::HashSet::new();
+    let core = specs_for_session(&policy, &[], &loaded);
+    let has = |specs: &[crate::provider::protocol::ToolSpec], name: &str| {
+        specs.iter().any(|spec| spec.name == name)
+    };
+    assert!(has(&core, "load_tool_group"));
+    assert!(has(&core, "session_state"));
+    assert!(has(&core, "search_style_cards"));
+    assert!(!has(&core, "comfy_submit"));
+    assert!(!has(&core, "web_search"));
+    assert!(!has(&core, "write_file"));
+
+    let mut loaded = std::collections::HashSet::new();
+    crate::tools::tool_groups::load_tool_group(&json!({ "group": "image" }), &mut loaded).unwrap();
+    let image = specs_for_session(&policy, &[], &loaded);
+    assert!(has(&image, "comfy_submit"));
+    assert!(has(&image, "comfy_load_workflow"));
+    assert!(!has(&image, "web_search"));
+    assert!(!has(&image, "write_file"));
+}
+
+/// 2026-12-20：提问选项指向库里已录入的记录 —— 后端按 `{kind,id}` 现查库生成只读快照
+/// （不采信模型给的正文）；不存在的 id / 不认识的 kind 一律 `INVALID_ARGUMENT`，不静默降级。
+#[test]
+fn 提问选项指向库记录时后端现查快照并校验真实id() {
+    use crate::web::routes::AppState;
+
+    let dir = crate::infra::testpaths::scratch("ask-option-cards");
+    std::fs::create_dir_all(dir.join("media")).unwrap();
+    let conn = crate::infra::db::open_memory().unwrap();
+    let schema = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("db")
+            .join("schema.sqlite.sql"),
+    )
+    .unwrap();
+    conn.execute_batch(&schema).unwrap();
+    let state = AppState::new(conn, ":memory:", dir.join("media"));
+    let long_prompt = format!("{}完整结尾标记", "甲".repeat(6500));
+
+    state
+        .write(|tx| {
+            tx.execute("INSERT INTO ai_conversations (id) VALUES ('c1')", [])?;
+            tx.execute(
+                "INSERT INTO ai_runs (id, conversation_id, status) VALUES ('r1','c1','running')",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO character_cards (id, name, normalized, prompt, negative) \
+                 VALUES (10, '鲸鱼娘', '鲸鱼娘', '深蓝长发蓝眼的鲸鱼娘，身高偏高挑。', '')",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO style_cards (id, name, normalized, prompt, negative) \
+                 VALUES (5, '灰蓝·哑光细线', '灰蓝·哑光细线', '灰蓝色调、哑光细线与柔和逆光。', '不要过曝')",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO character_cards (id, name, normalized, prompt, negative) \
+                 VALUES (11, '长卡', '长卡', ?1, '')",
+                rusqlite::params![long_prompt],
+            )?;
+            tx.execute(
+                "INSERT INTO prompts (id, title, kind, positive_prompt, negative_prompt, locked) \
+                 VALUES (7, '暖光浴室', 'IMAGE', '暖光浴室里的半裸鲸鱼娘，雾气与瓷砖。', '模糊、变形', 1)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO workflow_recipes \
+                   (id, name, task, skeleton_hash, source_ref, node_count, class_count, \
+                    slots_json, knobs_json, warnings_json, gaps_json, notes) \
+                 VALUES (3, 'anima-cafe', 't2i', 'abc123def456', 'prompt:7', 12, 11, \
+                    ?1, ?2, ?3, '[]', '常用底稿：先看说明再改旋钮')",
+                rusqlite::params![
+                    json!([{"role":"checkpoints","fileName":"anima_v1.safetensors","overrideKey":"28.ckpt_name"}]).to_string(),
+                    json!([
+                        {"nodeId":"34","classType":"CLIPTextEncode","inputName":"text","kind":"prompt","value":"一位银发蓝眼少女"},
+                        {"nodeId":"128","classType":"KSampler","inputName":"seed","kind":"seed","value":"123456"}
+                    ])
+                    .to_string(),
+                    json!(["节点 42 的控件值被忽略"]).to_string(),
+                ],
+            )?;
+            tx.execute(
+                "INSERT INTO media_assets \
+                   (id, kind, title, original_name, stored_name, source, nsfw, width, height) \
+                 VALUES (42, 'IMAGE', '浴缸特写', 'bath.png', 'bath.png', 'ComfyUI', 1, 1024, 1536)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO media_assets \
+                   (id, kind, title, original_name, stored_name, source, nsfw, width, height, prompt_id) \
+                 VALUES (43, 'IMAGE', '横图示例', 'wide.png', 'wide.png', 'ComfyUI', 0, 1536, 1024, 7)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO style_card_examples (card_id, media_id) VALUES (5, 42)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO character_card_examples (card_id, media_id) VALUES (11, 42), (11, 43)",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    // ① 选项快照：字符串项没有卡片；卡片项的标题 / 摘要 / 详情 / 缩略图都来自库
+    let args = json!({
+        "question": "按哪套配置来做？",
+        "options": [
+            "不套卡片，纯文字",
+            {"text": "灰蓝路线", "card": {"kind": "style_card", "id": 5}},
+            {"card": {"kind": "regular_preset", "id": 7}},
+            {"card": {"kind": "workflow", "id": 3}},
+            {"card": {"kind": "gallery_media", "id": 42}}
+        ]
+    });
+    let specs = question_specs(&state, &args).unwrap();
+    let spec = &specs[0];
+    assert_eq!(
+        spec.options,
+        vec!["不套卡片，纯文字", "灰蓝路线", "暖光浴室", "anima-cafe", "浴缸特写"],
+        "给了 card 的项：有 text 用 text，没给就用记录名"
+    );
+    assert_eq!(spec.option_cards.len(), 5);
+    assert!(spec.option_cards[0].is_none(), "字符串项的卡片位是 None（不占快照）");
+
+    let style = spec.option_cards[1].as_ref().unwrap();
+    assert_eq!(style["kind"], "style_card");
+    assert_eq!(style["id"], 5);
+    assert_eq!(style["title"], "灰蓝·哑光细线", "快照标题必须取库里的名字，不取选项文字");
+    assert_eq!(style["preview"], "灰蓝色调、哑光细线与柔和逆光。");
+    assert_eq!(style["thumbUrl"], "/api/media/42/thumb", "示例缩略图取第一张挂着的产物");
+    assert_eq!(style["nsfw"], true);
+    let style_examples = style["examples"].as_array().unwrap();
+    assert_eq!(style_examples.len(), 1);
+    assert_eq!(style_examples[0]["id"], 42);
+    assert_eq!(style_examples[0]["kind"], "IMAGE");
+    assert_eq!(style_examples[0]["width"], 1024);
+    assert_eq!(style_examples[0]["height"], 1536);
+    assert_eq!(style_examples[0]["thumbUrl"], "/api/media/42/thumb");
+    assert_eq!(style_examples[0]["fileUrl"], "/api/media/42/file");
+    assert_eq!(style_examples[0]["nsfw"], true);
+    let sections = style["sections"].as_array().unwrap();
+    assert!(sections.iter().any(|s| s["label"] == "正面提示词"
+        && s["value"].as_str().unwrap().contains("灰蓝色调")));
+    assert!(sections.iter().any(|s| s["label"] == "负面提示词" && s["value"] == "不要过曝"));
+
+    let preset = spec.option_cards[2].as_ref().unwrap();
+    assert_eq!(preset["kind"], "regular_preset");
+    let sections = preset["sections"].as_array().unwrap();
+    let section = |label: &str| {
+        sections
+            .iter()
+            .find(|s| s["label"] == label)
+            .and_then(|s| s["value"].as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    assert!(section("正面提示词").contains("暖光浴室"));
+    assert!(section("负面提示词").contains("模糊"));
+    assert!(section("绑定工作流").contains("未绑定"));
+    assert!(section("AI 编辑权限").contains("锁定"));
+    let preset_examples = preset["examples"].as_array().unwrap();
+    assert_eq!(preset_examples.len(), 1, "预设的关联产物作示例图");
+    assert_eq!(preset_examples[0]["id"], 43);
+    assert_eq!(preset_examples[0]["width"], 1536);
+    assert_eq!(preset_examples[0]["height"], 1024);
+
+    let workflow = spec.option_cards[3].as_ref().unwrap();
+    assert_eq!(workflow["kind"], "workflow");
+    let preview = workflow["preview"].as_str().unwrap();
+    assert!(preview.contains("文生图") && preview.contains("12 个节点") && preview.contains("2 个旋钮"));
+    let sections = workflow["sections"].as_array().unwrap();
+    let section = |label: &str| {
+        sections
+            .iter()
+            .find(|s| s["label"] == label)
+            .and_then(|s| s["value"].as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    assert!(section("模型槽位").contains("checkpoints：anima_v1.safetensors"));
+    assert!(section("可调旋钮").contains("34.text") && section("可调旋钮").contains("128.seed"));
+    assert!(section("警告").contains("节点 42"));
+    assert!(section("说明").contains("常用底稿"));
+
+    let media = spec.option_cards[4].as_ref().unwrap();
+    assert_eq!(media["kind"], "gallery_media");
+    assert_eq!(media["thumbUrl"], "/api/media/42/thumb");
+    assert_eq!(media["nsfw"], true);
+    assert!(media["preview"].as_str().unwrap().contains("1024×1536"));
+    let media_examples = media["examples"].as_array().unwrap();
+    assert_eq!(media_examples.len(), 1);
+    assert_eq!(media_examples[0]["id"], 42);
+    assert_eq!(media_examples[0]["width"], 1024);
+    assert_eq!(media_examples[0]["height"], 1536);
+    assert_eq!(media_examples[0]["thumbUrl"], "/api/media/42/thumb");
+    assert_eq!(media["width"], 1024);
+    assert_eq!(media["height"], 1536);
+
+    // ② 角色卡：kind 的别名也认（character）
+    let character = question_specs(
+        &state,
+        &json!({
+            "question": "用哪个角色？",
+            "options": [{"card": {"kind": "character", "id": 10}}]
+        }),
+    )
+    .unwrap();
+    assert_eq!(character[0].options, vec!["鲸鱼娘"]);
+    let snap = character[0].option_cards[0].as_ref().unwrap();
+    assert_eq!(snap["kind"], "character_card");
+    assert!(snap["preview"].as_str().unwrap().contains("深蓝长发蓝眼"));
+
+    // ②b 长正文不截断：6500 字以上的卡全文给出，示例图全部保留并带真实宽高
+    let long_card = question_specs(
+        &state,
+        &json!({
+            "question": "用哪个版本？",
+            "options": [{"card": {"kind": "character_card", "id": 11}}]
+        }),
+    )
+    .unwrap();
+    let long_snap = long_card[0].option_cards[0].as_ref().unwrap();
+    let preview = long_snap["preview"].as_str().unwrap();
+    assert_eq!(preview, long_prompt, "摘要就是完整正文，不能截成省略号");
+    let long_sections = long_snap["sections"].as_array().unwrap();
+    let positive = long_sections
+        .iter()
+        .find(|s| s["label"] == "正面提示词")
+        .and_then(|s| s["value"].as_str())
+        .unwrap();
+    assert_eq!(positive, long_prompt, "长卡的正面提示词必须全文返回");
+    assert!(positive.ends_with("完整结尾标记"));
+    assert!(!positive.ends_with('…'));
+    let long_examples = long_snap["examples"].as_array().unwrap();
+    assert_eq!(long_examples.len(), 2, "卡片挂了几张示例就返回几张");
+    assert_eq!(long_examples[0]["id"], 42);
+    assert_eq!(long_examples[0]["width"], 1024);
+    assert_eq!(long_examples[0]["height"], 1536);
+    assert_eq!(long_examples[1]["id"], 43);
+    assert_eq!(long_examples[1]["width"], 1536);
+    assert_eq!(long_examples[1]["height"], 1024);
+    assert_eq!(long_examples[1]["thumbUrl"], "/api/media/43/thumb");
+    assert_eq!(long_examples[1]["nsfw"], false);
+
+    // ③ 不存在的 id / 不认识的 kind / 非法 id 都当场报参数错（不静默退成纯文字）
+    let missing = question_specs(
+        &state,
+        &json!({"question":"选哪个？","options":[{"card":{"kind":"style_card","id":9999}}]}),
+    )
+    .unwrap_err();
+    assert_eq!(missing.code, "INVALID_ARGUMENT");
+    assert!(missing.message.contains("不存在") && missing.message.contains("9999"));
+    let unknown = question_specs(
+        &state,
+        &json!({"question":"选哪个？","options":[{"card":{"kind":"nope","id":1}}]}),
+    )
+    .unwrap_err();
+    assert_eq!(unknown.code, "INVALID_ARGUMENT");
+    assert!(unknown.message.contains("可选"));
+    let bad_id = question_specs(
+        &state,
+        &json!({"question":"选哪个？","options":[{"card":{"kind":"style_card","id":0}}]}),
+    )
+    .unwrap_err();
+    assert_eq!(bad_id.code, "INVALID_ARGUMENT");
+    assert!(bad_id.message.contains("正整数"));
+
+    // ④ 落库 + 回读：快照与选项同下标（null 占位）并保留到工具结果形状里
+    let (_, records) = create_question_card(&state, "r1", "c1", &specs, true).unwrap();
+    let json = records[0].to_json();
+    assert!(json["optionCards"][0].is_null(), "纯文字项要占住下标");
+    assert_eq!(json["optionCards"][1]["kind"], "style_card");
+    assert_eq!(json["optionCards"][4]["kind"], "gallery_media");
+    let fetched = crate::ai::questions::find(&state, &records[0].question_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        fetched["optionCards"][1]["title"], "灰蓝·哑光细线",
+        "重开 / 断线重连后快照还在"
+    );
+    assert_eq!(fetched["optionCards"][0], serde_json::Value::Null);
+
+    // ⑤ 作答回写消息块（sync_part_answer）时快照不能丢：重开会话仍看到当时的卡
+    let qid = records[0].question_id.clone();
+    let part_payload = json!({
+        "name": "ask_user_question",
+        "ok": true,
+        "askedAll": [records[0].to_json()],
+    });
+    state
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO ai_messages (id, conversation_id, role) VALUES ('m1','c1','assistant')",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO ai_message_parts (message_id, ordinal, type, text, tool_call_id, json_payload) \
+                 VALUES ('m1', 0, 'tool_result', '', 'call-1', ?1)",
+                rusqlite::params![part_payload.to_string()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(crate::ai::questions::record_answer(
+        &state,
+        &qid,
+        &crate::ai::questions::Answer {
+            answer: "灰蓝路线".into(),
+            option_index: Some(1),
+            option_indexes: Vec::new(),
+        },
+    )
+    .unwrap());
+    let payload_text: String = state
+        .with(|conn| {
+            Ok(conn.query_row(
+                "SELECT json_payload FROM ai_message_parts WHERE message_id = 'm1'",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .unwrap();
+    let saved: serde_json::Value = serde_json::from_str(&payload_text).unwrap();
+    assert_eq!(saved["askedAll"][0]["answer"], "灰蓝路线");
+    assert_eq!(saved["askedAll"][0]["optionCards"][1]["kind"], "style_card");
+    assert!(
+        saved["askedAll"][0]["optionCards"][1]["sections"]
+            .as_array()
+            .is_some_and(|s| !s.is_empty()),
+        "回写答案只改答案字段，选项快照要原样保留"
+    );
+
+    std::fs::remove_dir_all(dir).ok();
+}

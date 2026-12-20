@@ -2,7 +2,9 @@ package com.comfyhub.harness.agent
 
 import com.comfyhub.harness.store.MessagePartRecord
 import com.comfyhub.harness.tools.ToolOutcome
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -194,6 +196,49 @@ object EventPayloads {
         put("outputTokens", outputTokens)
         put("cachedTokens", cachedTokens)
         put("reasoningTokens", reasoningTokens)
+    }
+
+    /** 把一轮上游返回的 usage 累加进本 Run 的累计值（与桌面 `TokenUsage::merge` 同义）。 */
+    fun mergeUsage(previous: JsonObject, current: JsonObject): JsonObject {
+        return usage(
+            inputTokens = usageValue(previous, "inputTokens") + usageValue(current, "inputTokens"),
+            outputTokens = usageValue(previous, "outputTokens") + usageValue(current, "outputTokens"),
+            cachedTokens = usageValue(previous, "cachedTokens") + usageValue(current, "cachedTokens"),
+            reasoningTokens = usageValue(previous, "reasoningTokens") + usageValue(current, "reasoningTokens"),
+        )
+    }
+
+    fun usageValue(usage: JsonObject, key: String): Long =
+        (usage[key] as? JsonPrimitive)?.content?.toLongOrNull() ?: 0L
+
+    /**
+     * `stats.updated`：本 Run 已完成节点的累计统计，与桌面 executor 的 `RunMetrics`
+     * 字段同名。`contextTokens` 是最近一步的输入 token，不是多轮之和。
+     */
+    fun statsUpdated(
+        messageId: String,
+        steps: Int,
+        llmMs: Long,
+        toolMs: Long,
+        ttftMs: Long,
+        ttftSteps: Int,
+        decodeMs: Long,
+        decodeTokens: Long,
+        contextTokens: Long?,
+        contextWindow: Long,
+        elapsedMs: Long,
+    ): JsonObject = buildJsonObject {
+        put("messageId", messageId)
+        put("steps", steps)
+        put("llmMs", llmMs)
+        put("toolMs", toolMs)
+        put("ttftMs", ttftMs)
+        put("ttftSteps", ttftSteps)
+        put("decodeMs", decodeMs)
+        put("decodeTokens", decodeTokens)
+        put("contextTokens", contextTokens?.let { JsonPrimitive(it) } ?: JsonNull)
+        put("contextWindow", contextWindow)
+        put("elapsedMs", elapsedMs)
     }
 
     /** 从上游给的 usage JSON 里读 token 数（认 OpenAI / Anthropic 两家的字段名）。 */

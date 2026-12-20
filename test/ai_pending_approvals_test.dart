@@ -316,7 +316,7 @@ void main() {
     expect(find.textContaining('待审批列表取不到'), findsOneWidget);
     expect(find.textContaining('待审批接口挂了'), findsOneWidget);
     // 不把整页搞得像坏了：右侧栏别的块照旧
-    expect(find.text('模型能力'), findsOneWidget);
+    expect(find.text('ComfyUI'), findsOneWidget);
     // Skills / 长期记忆各一张卡片（2026-12-08 起列表搬进独立窗口）
     expect(find.text('Skills'), findsOneWidget);
     expect(find.text('长期记忆'), findsOneWidget);
@@ -330,7 +330,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // 右侧栏确实挂着（宽屏）—— 不是"面板没渲染"造成的假阴性
-    expect(find.text('模型能力'), findsOneWidget);
+    expect(find.text('ComfyUI'), findsOneWidget);
     // 审批归桌面：手机上不给一个点了没用的按钮
     expect(find.text('待审批'), findsNothing);
     expect(find.textContaining('设备排队的提交 ·'), findsNothing);

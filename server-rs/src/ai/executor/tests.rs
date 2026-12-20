@@ -16,6 +16,7 @@ fn message(role: &str, parts: Vec<AiMessagePartDto>) -> AiMessageDto {
         model_id: None,
         provider_response_id: None,
         usage: None,
+        stats: None,
         failure: None,
         parts,
         parts_total: None,
@@ -204,6 +205,28 @@ fn reasoning_prefix_is_checkpointed_once_when_output_starts() {
         .3
         .as_deref()
         .is_some_and(|p| p.contains("incomplete")));
+}
+
+/// 取消 / 失败时，当前轮已经提前封成块的思考也要标 incomplete（下次回放跳过）。
+#[test]
+fn cancelled_round_marks_checkpointed_reasoning_incomplete() {
+    let mut sink = Sink::default();
+    sink.push_reasoning("这一轮想到一半、已经被提前封块的思考");
+    assert!(sink.seal_reasoning_prefix());
+    sink.mark_current_reasoning_incomplete();
+    let parts = parts_of(&sink);
+    let reasoning = parts
+        .iter()
+        .find(|(kind, _, _, _)| kind == "reasoning")
+        .expect("思考仍要给界面看");
+    assert!(
+        reasoning
+            .3
+            .as_deref()
+            .is_some_and(|payload| payload.contains("incomplete")),
+        "取消 / 失败后当前轮的思考必须是 incomplete：{:?}",
+        reasoning.3
+    );
 }
 
 /// 一条助手消息里的多轮工具往返必须按原顺序还原，而不是正文一堆、调用一堆、结果一堆。

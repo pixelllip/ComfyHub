@@ -31,6 +31,7 @@
 //! 漏了 ②，最后那条 `run.completed` 就补不回来 —— 那正是 R6 的反面。
 
 use std::convert::Infallible;
+use std::collections::HashMap;
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
@@ -78,6 +79,12 @@ pub struct RunStartRequest {
     /// `@` 卡片与 `/技能` 的结构化快照；界面用它画小卡片，模型用 `modelText` / 技能正文。
     #[serde(default)]
     pub mentions: Vec<RunMention>,
+    /// 界面对默认 Skill 组合的**本轮勾选**（组合名 → 已勾上的名字）。
+    ///
+    /// 只存这一次 Run 的有效期，不落库成全局偏好：没带某组时用出厂默认；
+    /// 必载项仍由宿主按出厂定义无条件补入，客户端改不掉。
+    #[serde(default)]
+    pub skill_bundles: HashMap<String, Vec<String>>,
 }
 
 /// 一条 `@` 卡片 / `/技能` 引用。
@@ -806,6 +813,7 @@ pub fn start(
         &model,
         effort_wire,
         req.text.clone(),
+        req.skill_bundles.clone(),
     );
 
     Ok(RunStartResponse {

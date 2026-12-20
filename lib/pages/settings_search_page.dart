@@ -359,14 +359,6 @@ List<SettingsSearchEntry> buildSettingsSearchIndex({
           const LocalServicesSettingsPage(initialSectionId: 'storage'),
     );
     add(
-      title: '运行根目录',
-      location: _where(['设置', '本地服务']),
-      keywords: const ['项目目录', '根目录', '路径'],
-      icon: Icons.folder_open_outlined,
-      destination: (_) =>
-          const LocalServicesSettingsPage(initialSectionId: 'root'),
-    );
-    add(
       title: '后端地址',
       location: _where(['设置', '本地服务']),
       keywords: const ['地址', '端口', '连接', 'Base URL'],

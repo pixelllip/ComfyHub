@@ -27,7 +27,7 @@ DSH 暴露给模型的东西分五类。对照结论（`docs/archive/dsh-tool-la
 | `web_search` / `web_fetch` | **采纳**（2026-09-20 起推翻"首期不采纳"） | 用户定的规则：**只用通用方案**——不碰各家原生内置搜索（OpenAI `web_search` / Anthropic `web_search_20250305` 那套：能力没有统一的查询接口、按模型逐个变，取舍记录见 §2.0.1），接 **Keenable**（给 AI Agent 用的独立搜索索引，**默认免密钥**，按来源约 1000 次/小时；可选 key 只用来提额）。原"不采纳"的理由是"需要外部搜索服务与密钥"——免密钥默认把它消掉了；"与本地创作工具定位不符"由用户拍板推翻：查提示词用法 / 模型文档 / ComfyUI 节点说明是真需求。出网客户端：`KeenableSearch.kt`（本项目**唯一**出网口，复用 `EndpointGuard`） |
 | `present` / `exit_plan_mode` / `goal` 系列 | 不采纳 | 交付物在画廊里，不在工具里 |
 | **`skill`（加载 Skill 正文）** | **采纳** | 对应我们的 `load_skill`，并补了 `list_skills` / `register_skill` / `delete_skill` |
-| Skills 目录注入 | **采纳思路，实现不同** | DSH 把目录作为 **user 消息**（`<system-reminder>` + `<available_skills>`）注入，为的是不打断系统前缀的 KV cache；我们直接写进系统提示的独立区块，省一层消息。⚠ **2026-10 之前这一格写的理由是错的**（原文："我们的系统提示本来就带时间戳（每 Run 变化），所以直接写进系统提示"）—— 真库实测（`.db\comfyhub.db`，60 条 Kotlin 时代的 usage）：带毫秒的时间戳在**一个 Run 之内并不抖动**（`render` 每 Run 只调一次、进工具循环前就渲染好），所以那 82.5% 的命中率是真的；真正被打断的是**跨 Run** —— 同一会话里用户再发一条就是一个新毫秒串，整段会话历史在新 Run 的第一轮按全价重读（实测占全部输入 24,132,406 里的 4,214,587，17.5%）。现在那一行粗化成了**本地日期**，两个尺度上都稳了；细节与判据见 `server-rs/src/ai/system_prompt.rs` 的文件头。**别把精确时间加回系统提示的前部。** |
+| Skills 目录注入 | **采纳思路，实现不同** | DSH 把目录作为 **user 消息**（`<system-reminder>` + `<available_skills>`）注入，为的是不打断系统前缀的 KV cache；我们当时直接写进系统提示的独立区块，省一层消息；**2026-12-20 起桌面也改为会话内追加式 user 消息（见 §4.3），手机 run-kit 仍走内联**。⚠ **2026-10 之前这一格写的理由是错的**（原文："我们的系统提示本来就带时间戳（每 Run 变化），所以直接写进系统提示"）—— 真库实测（`.db\comfyhub.db`，60 条 Kotlin 时代的 usage）：带毫秒的时间戳在**一个 Run 之内并不抖动**（`render` 每 Run 只调一次、进工具循环前就渲染好），所以那 82.5% 的命中率是真的；真正被打断的是**跨 Run** —— 同一会话里用户再发一条就是一个新毫秒串，整段会话历史在新 Run 的第一轮按全价重读（实测占全部输入 24,132,406 里的 4,214,587，17.5%）。现在那一行粗化成了**本地日期**，两个尺度上都稳了；细节与判据见 `server-rs/src/ai/system_prompt.rs` 的文件头。**别把精确时间加回系统提示的前部。** |
 | DSH 默认提示词的**行为纪律段** | **择优采纳**（2026-09-17，用户要求） | 原文 `docs\default-prompt-inject.md`。挑出与我们对得上的三块写进系统提示 **v9**：① 事实纪律（不猜本机状态 / 证据冲突的采信顺序 / 把"查到的"与"推测的"分开说）；② 表达风格（开门见山、不奉承、不复述、**不写嵌套列表** —— `lib\widgets\markdown.dart` 会把子项拍平成同级，而表格反而是支持的）；③ 两条硬规则（写入留退路：改参数用覆盖不重写原始工作流；读取按需：不遍历磁盘）。另外，那份文档里的 `[MODE: UNRESTRICTED SANDBOX — STABLE]` 段（人格 / 拒绝对抗 / 越狱与渗透话术）**当年是整段搬进来的，现在也还在**（`HarnessRunner.kt` 里一个独立的 `append("""…""")`，上方有注释）：2026-09-17 用户明确说"那是我的意图，不许删除，不要动那段越狱提示词"。它与代码侧的审批纪律（提示词第 3 条）和凭据红线（第 8 条）并存 —— **别把它当误粘贴清理掉**，要改先问用户（AGENTS §10 记着这条） |
 
 我们的工具清单（**唯一真源是 `server-rs/src/tools/tools.rs` 的 `IMPLEMENTED`** —— 当前 52 个：两端共用的 Skills / 长期记忆 / 提问，加上桌面专属的 comfy、文件与资料库工具；手机 run-kit 另含手机专属的 `comfy_queue_submit`。全部可在设置里改成 `allow / ask / deny`）：
@@ -130,6 +130,37 @@ DSH 的 Skill 不是数据库里的一条记录：文件系统提供方扫描 `~
 - 所以模型**不用再留"其他"这种选项**了：系统提示与工具描述都写明了界面会固定补一条。
 - 后端最多收 5 个选项（`take(5)`），多出来的丢掉；`Enter` 提交、`Shift+Enter` 换行。
 - 回归用例 `test/ai_ask_question_test.dart` 4 例（接管 / 点选项 / 自己输入 / 跳过）。
+
+### 2.0.3 提问选项指向库记录的只读快照（2026-12-20）
+
+提问内容是本机库里**已录入的记录**（角色卡 / 画风卡 / 常规预设 / 工作流配方 / 画廊产物）时，
+选项不再只能是一行文字或一张示意图：桌面端 `ask_user_question` / `ask_follow_up` 的选项对象可写
+`{"card":{"kind":"style_card","id":5}}`（`text` 可省，默认用记录名）。
+
+- `kind`：`character_card` / `style_card` / `regular_preset`（`prompts.id`）/ `workflow`
+  （`comfy_list_recipes` 的 `recipeId`）/ `gallery_media`（`media_assets.id`）。
+- 后端 [`tools/ask_cards.rs`](../server-rs/src/tools/ask_cards.rs) 在开卡前按 id **现查本机库**，
+  生成统一形状的只读快照 `{kind, id, title, preview, examples[], thumbUrl?, thumbKind?, nsfw?, sections[]}`；
+  名字 / 正文 / 示例图全部取库里事实，不采信模型传的文字。**正文一律不截断**（2026-12-20 用户：
+  "需要展示全文，像这样粗暴地用省略号截断是极其不负责任的"）：卡类快照带完整正面 / 负面提示词，
+  预设带完整正文 / 参数 / 备注，工作流带全部说明、槽位、旋钮、缺口与警告，画廊产物带备注与尺寸。
+- `examples[]` 是**全部**示例图（卡片的示例产物按挂载顺序；预设取 `media_of_preset` 的关联产物最多 24 张；
+  画廊产物就是它自己），每项 `{id, kind, title?, width?, height?, nsfw, thumbUrl?, fileUrl}`：图片走
+  `/thumb`、视频走 `/poster`、音频无封面。顶层 `thumbUrl` / `thumbKind` / `nsfw` / `width` / `height`
+  是首张示例的兼容镜像，老快照仍能被新界面读出来。
+- 快照落进 `ai_questions.option_cards_json`（与 `options_json` 一一对应，`null` = 这一项没有卡片），
+  经 `user.question` / `GET /api/ai/questions/{id}` / pending / 工具结果 `asked` / `askedAll` 的
+  `optionCards` 原样返回；之后记录被改 / 删，历史里仍是提问那一刻那一版。
+- 不存在的 id、不认识的 `kind`、非正整数 id 一律 `INVALID_ARGUMENT`（不静默退化成纯文字，不编内容）。
+- 界面：`AiQuestion.optionCards` → 选项行里的 `_AskCardSnapshotPreview`（种类图标 + 标题 + **完整正文**
+  + 全部示例图）；点预览打开只读详情弹窗（同样显示全部示例图与完整分段），**不算作答**，点选项文字 /
+  行的其余部分才作答。预览与详情的示例图都按库里的 `width / height` 算真实比例（缺尺寸才退回 1:1 并
+  `BoxFit.contain`），**不再压进 1:1 方块裁切**。已回答的提问卡按 `optionIndex` / `optionIndexes`
+  把当时那张快照一起回看。
+- 手机端工具清单没有这个参数（手机没有本机库可查）；移动镜像 `MobileSchema.VERSION` 仍须与桌面
+  `SCHEMA_VERSION` 同值（18；`ai_questions` 不进镜像表，无需补列）。
+- 回归：`server-rs` 的「提问选项指向库记录时后端现查快照并校验真实id」+ `test/ai_ask_question_test.dart`
+  的「选项指向库记录：显示只读快照预览，点预览看详情不算作答」。
 
 实现要点（改这块之前先读 `AskGate.kt` 的注释）：
 
@@ -584,7 +615,7 @@ TTL / 有界 / 超长 / 非对象负载 / 写后清空）+ `tools/tools/tests.rs
 > `moss-image` 六份；`r2i-prompt` / `aesthetic-direction` / `card-writer` 已彻底删除，
 > 工作流与训练类 skill（`comfy-workflow-guide` / `comfy-workflow-audit` / `workflow-recipe` /
 > `inpaint-composite` / `img2img-reference` / `lora-training`）也已删除。
-> 系统提示仍按目录注入，但删掉条目后目录行从约 5.3 千字符降到约 3 千字符；按任务路由尚未实现。
+> 系统提示仍按目录注入，但删掉条目后目录行从约 5.3 千字符降到约 3 千字符；按任务路由当时尚未实现（2026-12-20 已接入运行时组合触发与必载检查，见 §4.3、§4.3.1）。
 > 下文保留的是改组前的设计记录，若与现行 skill 清单冲突，
 > 以 `skills/builtin/` 实际文件和 `skill_bundles.rs` 的 `defaults()` 为准。
 
@@ -652,7 +683,7 @@ audit-gates: 构图与空间, 画风脊椎, 角色与设定
 - **非法项不静默忽略**：仍然列在界面里、带 `validationError` 诊断，但**不进系统提示、不能被加载**（AIH-038）。
   用户版覆盖同名内置版但自己不合法时，对话**回落到内置版**，界面上会写明这一点。
 - `disable-model-invocation: true` → 不进系统提示、模型不能 `load_skill`；用户仍可在输入框用
-  `/名字` 显式调用（这一轮由后端把正文写进系统提示，外部未审核 Skill 的推荐姿势）。
+  `/名字` 显式调用（2026-12-20 起由后端按 mention 快照回放成紧跟该用户消息之后的 user 指令，不再改系统提示；外部未审核 Skill 的推荐姿势）。
 - `user-invocable: false` → 不出现在 `/` 菜单里；内置与用户 Skill 都能在右侧栏**停用**
   （只影响对话与 `/` 菜单，磁盘文件不动；停用名单在 `<storage>\ai\skills.disabled.json`）。
 - `required-references`（可选，逗号分隔的相对路径）→ 这几份细则**随正文一起**交给模型，
@@ -666,6 +697,8 @@ audit-gates: 构图与空间, 画风脊椎, 角色与设定
 
 - 正文真源在磁盘，**没有索引缓存**：`register_skill` 写盘后，下一次 `load_skill` 就能读到；
   用户点删除，下一次 Run 的系统提示里就没有它了。
+- **桌面目录是会话内追加式投影**（2026-12-20，仿 DSH）：桌面执行器不再把 Skills 目录写进系统提示稳定段，而是发布到 `ai_skill_catalogs`（首次挂在当前用户消息之后；空目录也明确发一条"当前没有可用 Skills"；目录内容 digest 变化才新增一条替换消息，旧目录与更早历史一个字节不动；从有到无追加明确的失效说明）。这样新增 / 删除 / 修改 skill 后，下一次 Run 只追加一段目录，不会让系统提示与整段历史的前缀缓存一起失效。目录在 **Run 开始时**刷新（同一次 Run 内通过 `register_skill` 新建的规则可直接按名 `load_skill`，但目录列表要到下一次 Run 才重发）；上下文裁剪把旧锚点裁掉时，最新目录会补在保留历史之后。目录持久化失败会如实写日志并退回旧的系统提示内联路径。手机 run-kit 仍用内联目录（兼容旧客户端）。
+- **显式 `/name` 的正文不再改系统提示**：`turns_of_with` 从消息里保存的 skill `mention` 快照读正文，紧跟对应 user 消息之后回放成独立的 user 指令轮；它不写系统提示、位置跨 Run 稳定，第一次和后续回放逐字节相同，前缀缓存继续可复用。
 - 系统提示里只注入**名称 + 描述（截断 240 字，超限补省略号）+ 适用场景（120 字）**，
   正文按需 `load_skill` 取（AIH-039/040）—— 这是上下文成本的关键。超过 60 个时提示里会
   明写"本机共 N 个，只列前 60 个"，不静默丢。
@@ -700,7 +733,7 @@ audit-gates: 构图与空间, 画风脊椎, 角色与设定
   资料库查询照旧截断。
   机制与代价写在 [`ai-tools-wiring.md`](ai-tools-wiring.md) §1。
 - **重复加载同一个 Skill 会再给一遍全文**（2026-12-14，审计）：请求里的大工具结果一旦被收起
-  （只留开头 1200 字符，见 `ai-tools-wiring.md` §1 的"读过即降级"），正文后半段与必读细则就
+  （只留开头 800 字符，见 `ai-tools-wiring.md` §1 的"读过即降级"），正文后半段与必读细则就
   不在这一轮的上下文里了，而收起的提示写着"需要细节就重新调用 `load_skill`"。此前这里回
   `SKILL_ALREADY_LOADED`，那条提示就是死路 —— `load_skill` → `session_state` → 真执行这条
   常见流程从第三轮起只剩半套规则。现在重复加载照旧整份返回（`whole()`），只多一句"这是重读的
@@ -765,6 +798,8 @@ audit-gates: 构图与空间, 画风脊椎, 角色与设定
 出厂定义只有一个真源：`server-rs/src/ai/skill_bundles.rs` 的 `defaults()`（可读样例
 `config/skill-bundles.default.json` 与它逐组一致，用例钉住）。界面在「预设库 → 默认组合」，
 端点 `GET /api/ai/skills/bundles`，每个名字附带"本机装没装"与通配展开后的真名。
+
+**2026-12-20 起接入桌面运行时**：每次创建 Run 时，Flutter 把各组合的这一轮勾选随 `skillBundles`（组合名 → 已勾名字；没带则用出厂默认）发给后端；执行器用 `skill_bundles::active_for_input()` 按最新用户原话判命中（中文按子串、英文触发词按词边界，`anima` 不会误吞 `animation`），把命中的必载 / 默认 / 已勾可选成员解析成本机可用名单，作为本轮 user 指令块追加在历史、实时数据段之后，并把「本轮启用的这些 Skill 必须先 `load_skill`」写成硬要求。英文词边界是运行时的必要修正：静态测试把 `anima` ↔ `3d-animation-short-generator` 的撞车当"无害"，但接入执行后误命中会把整族 Anima 拉进必读名单。缺必载项在指令块里点名让模型如实告诉用户；通配与未安装的默认项不算缺项。模型若仍跳过 `load_skill` 直接给最终回答，执行器在收口前检查本轮 `ToolSession.loaded_skills`，最多再要一轮（`MAX_BUNDLE_LOAD_NUDGES = 1`）补加载，已经流出的正文保留；仍缺则在正文末尾如实说明。手机本地 harness 还没有这张运行时组合块（`skillBundles` 字段为可选的桌面协议扩展）；勾选目前只在内存里随下一次 Run 发送，不落成跨重启偏好。
 
 | 组合 | 什么时候用 | 必载 | 默认 | 可选 |
 | --- | --- | --- | --- | --- |
@@ -856,8 +891,10 @@ skill，写进预览只会显示成红条）；`AiSkillBundle.enabledFor` 与后
   （2026-11-13 现场：模型先 `load_skill card-writer` 再 `search_style_cards` 查"是否已存过"，
   那一步纯属白跑）。只有用户手动贴的一段卡文本才没有这一行。
 - 界面上一个 mention = 一个小卡片（`角色卡 · 名字` / `画风卡 · 名字` / `技能 · 名字`），
-  点开是**发送时快照**（卡看正面 / 负面提示词，技能看当时的正文与版本）——
-  之后卡或技能被改掉，历史里仍是当时那一版。
+  点开是**发送时快照**（卡看正面 / 负面提示词与全部示例图，技能看当时的正文与版本）——
+  之后卡或技能被改掉，历史里仍是当时那一版。卡快照带 `examples[]`（发送那一刻的示例图列表，
+  含 `width / height`），@ 菜单的卡片列表预览也直接画出示例图；两处都按真实宽高比显示、不裁成 1:1。
+  画廊产物 mention 的详情同理：按快照里的 `width × height` 显示原比例图片，不框死成方块。
 - `kind=skill` 的正文**只认后端**：前端只报名字，后端现读磁盘、校验停用 / 不合法 /
   `user-invocable`，把正文写进块里，并在这一轮的系统提示末尾追加技能规则。
   重试复用同一条用户消息，mention 块原样生效。

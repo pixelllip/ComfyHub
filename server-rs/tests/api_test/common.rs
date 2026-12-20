@@ -807,6 +807,67 @@ pub(crate) async fn fake_tool_gateway(
     (format!("http://{addr}/v1"), handle)
 }
 
+/// 假网关：工具往返两轮，而且**两轮都带 usage**。
+///
+/// 专门验证 `usage.updated` / `stats.updated` 是在每个模型节点结束时逐条发出的：
+/// 第 1 轮（调工具）与第 2 轮（收口）各自结束时都应看到累计值，而不是只在终场补一条。
+pub(crate) async fn fake_usage_tool_gateway(
+    tool: &'static str,
+    arguments: &'static str,
+) -> (String, tokio::task::JoinHandle<()>) {
+    use tokio::io::AsyncWriteExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let mut round = 0;
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            round += 1;
+            tokio::spawn(async move {
+                let _ = read_request(&mut socket).await;
+                let _ = socket
+                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n")
+                    .await;
+                let frames: Vec<String> = if round == 1 {
+                    vec![
+                        format!(
+                            r#"{{"id":"chatcmpl-tool","choices":[{{"delta":{{"tool_calls":[{{"index":0,"id":"call_1","function":{{"name":"{tool}","arguments":""}}}}]}}}}]}}"#
+                        ),
+                        format!(
+                            r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":0,"function":{{"arguments":{}}}}}]}}}}]}}"#,
+                            serde_json::to_string(arguments).unwrap()
+                        ),
+                        r#"{"choices":[{"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":100,"completion_tokens":10,"prompt_tokens_details":{"cached_tokens":60},"completion_tokens_details":{"reasoning_tokens":2}}}"#.to_string(),
+                        "[DONE]".to_string(),
+                    ]
+                } else {
+                    vec![
+                        r#"{"choices":[{"delta":{"content":"工具用完了"}}]}"#.to_string(),
+                        r#"{"choices":[{"finish_reason":"stop"}],"usage":{"prompt_tokens":150,"completion_tokens":20,"prompt_tokens_details":{"cached_tokens":100}}}"#.to_string(),
+                        "[DONE]".to_string(),
+                    ]
+                };
+                for frame in frames {
+                    let payload = if frame == "[DONE]" {
+                        "data: [DONE]\n\n".to_string()
+                    } else {
+                        format!("data: {frame}\n\n")
+                    };
+                    if socket.write_all(payload.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    let _ = socket.flush().await;
+                }
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+    (format!("http://{addr}/v1"), handle)
+}
+
 /// 假网关的第四种形态：第一轮要求调工具，第二轮**收下请求却一个字都不回**
 /// （连响应头都不发）—— 复现 2026-11-13 的现场：点了「停止」，后端正卡在
 /// "等上游开口"里，取消旗标没人读，直到进程重启才结束。

@@ -875,10 +875,10 @@ fn 工具_搜索只列一部分时写明本机一共几张() {
     );
 
     let out = tool_search(&state, CardKind::Style, &serde_json::json!({})).unwrap();
-    // ① 默认 5 条，但正文要说清"一共 12 张、还有 7 张没列"
-    assert_eq!(out.payload["count"], 5, "默认仍只回 5 条");
+    // ① 默认 3 条（2026-12-20 从 5 收紧），但正文要说清"一共 12 张、还有 9 张没列"
+    assert_eq!(out.payload["count"], 3, "默认只回 3 条");
     assert_eq!(out.payload["total"], 12, "{}", out.payload);
-    assert_eq!(out.payload["returned"], 5, "{}", out.payload);
+    assert_eq!(out.payload["returned"], 3, "{}", out.payload);
     assert_eq!(out.payload["hasMore"], true, "{}", out.payload);
     assert!(
         out.content.contains("本机一共有 12 张"),
@@ -886,7 +886,7 @@ fn 工具_搜索只列一部分时写明本机一共几张() {
         out.content
     );
     assert!(
-        out.content.contains("还有 7 张这次没列出来"),
+        out.content.contains("还有 9 张这次没列出来"),
         "少了这句，模型会把这一页当全集：{}",
         out.content
     );

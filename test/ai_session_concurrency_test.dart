@@ -240,7 +240,8 @@ void main() {
     expect(
       store.messages.every((m) => m.conversationId == 'c2'),
       isTrue,
-      reason: 'A 收尾只重读 A，不能把 A 的气泡塞进 B（实际：${store.messages.map((m) => '${m.id}/${m.conversationId}/${m.status}').join(', ')}）',
+      reason:
+          'A 收尾只重读 A，不能把 A 的气泡塞进 B（实际：${store.messages.map((m) => '${m.id}/${m.conversationId}/${m.status}').join(', ')}）',
     );
     expect(store.sending, isTrue, reason: 'B 的这一轮还在跑');
 
@@ -301,6 +302,94 @@ void main() {
 
     source.emit('r1', const AiRunEvent('message.completed', {'text': '按甲方案做'}));
     await source.finish('r1', text: '按甲方案做');
+    await a;
+  });
+
+  // 2026-12-20 用户截图：一次问 4 题，第 2/3/4 题显示成第 1 题的选项。
+  // 根因：本地乐观更新用 `call.question.options[optionIndex]`（卡片的**第一题**）
+  // 解析答案文字。每一题必须按自己的 `optionIndex` 取自己的选项。
+  test('多题提问：每题的回答文字按自己的选项解析，不串到第一题', () async {
+    final source = _SessionSource();
+    final store = _store(source);
+    final a = store.send('问几件事');
+    await _waitFor(() => store.sending);
+
+    source.emit(
+      'r1',
+      const AiRunEvent('tool.requested', {
+        'callId': 'call_1',
+        'name': 'ask_user_question',
+        'approval': 'pending',
+      }),
+    );
+    const questions = [
+      ('q1', '用哪个角色？', ['成熟鲸鱼娘', '赤发吉他手 Akane Rin', '原创金发少女']),
+      ('q2', '把场景设在哪里？', ['夜晚大平层', '暖光浴室', '午后花田']),
+      ('q3', '露骨程度要到哪一档？', ['全裸单人', '全裸双人', '半裸 / 内衣']),
+    ];
+    for (var i = 0; i < questions.length; i++) {
+      final (id, text, options) = questions[i];
+      source.emit(
+        'r1',
+        AiRunEvent('user.question', {
+          'runId': 'r1',
+          'question': {
+            'questionId': id,
+            'runId': 'r1',
+            'conversationId': 'c1',
+            'question': text,
+            'options': options,
+            'groupId': 'g1',
+            'index': i,
+            'total': questions.length,
+            'answered': false,
+            'allowFreeText': true,
+          },
+        }),
+      );
+    }
+    await _waitFor(() => store.pendingQuestions.length == 3);
+
+    expect((await store.answerQuestion('q1', optionIndex: 1)).ok, isTrue);
+    expect((await store.answerQuestion('q2', optionIndex: 1)).ok, isTrue);
+    expect((await store.answerQuestion('q3', optionIndex: 2)).ok, isTrue);
+
+    final call = store.toolCallsFor(store.messages.last).single;
+    expect(call.allQuestions.map((q) => q.answer).toList(), [
+      '赤发吉他手 Akane Rin',
+      '暖光浴室',
+      '半裸 / 内衣',
+    ], reason: '第 2、3 题不能取第 1 题的选项文字');
+    expect(call.allQuestions.map((q) => q.optionIndex).toList(), [
+      1,
+      1,
+      2,
+    ], reason: '各题的选项下标照旧保留');
+
+    // 后端确认回来的答案（SSE）即使来得晚、卡已经标成"已回答"，也要能改到这张卡：
+    // 以前这时 `_liveAskCallId` 找不到 pending 的调用会退回 questionId，patch 落空。
+    source.emit(
+      'r1',
+      const AiRunEvent('user.question.answered', {
+        'questionId': 'q3',
+        'answer': '半裸 / 内衣（已确认）',
+        'optionIndex': 2,
+      }),
+    );
+    await _waitFor(
+      () =>
+          store
+              .toolCallsFor(store.messages.last)
+              .single
+              .allQuestions
+              .last
+              .answer ==
+          '半裸 / 内衣（已确认）',
+      reason: '最后一题的 SSE 确认要能按 questionId 找回那条调用',
+    );
+
+    source.emit('r1', const AiRunEvent('message.completed', {'text': '按选择继续'}));
+    await source.finish('r1', text: '按选择继续');
     await a;
   });
 

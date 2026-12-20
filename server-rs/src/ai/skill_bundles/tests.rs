@@ -463,3 +463,96 @@ fn 可读配置样例与出厂常量逐组一致() {
         serde_json::from_value(json.get("bundles").unwrap().clone()).unwrap();
     assert_eq!(bundles, defaults(), "样例与出厂常量不一致");
 }
+
+#[test]
+fn 用户原话命中组合后启用必载和默认_可选不自动启用() {
+    let installed = installed(&[
+        "prompt-engine",
+        "three-view-prompt",
+        "style-reverse",
+        "part-asset-sheet",
+    ]);
+    let active = active_for_input("帮我用角色卡写一段提示词", &installed, &HashMap::new());
+    let character = active
+        .iter()
+        .find(|bundle| bundle.name == "character-prompt")
+        .expect("角色卡 / 提示词应命中 character-prompt");
+    assert!(character.matched_triggers.contains(&"角色卡".to_string()));
+    assert_eq!(
+        character.enabled,
+        vec![
+            "prompt-engine".to_string(),
+            "three-view-prompt".to_string()
+        ],
+        "必载必在；默认项出厂默认启用；可选 style-reverse 不应自动启用"
+    );
+    assert!(character.missing_required.is_empty());
+
+    // 用户把默认项取消、改勾可选：宿主按本轮勾选落地；必载仍取消不掉。
+    let mut chosen = HashMap::new();
+    chosen.insert(
+        "character-prompt".to_string(),
+        vec!["style-reverse".to_string()],
+    );
+    let active = active_for_input("帮我用角色卡写一段提示词", &installed, &chosen);
+    let character = active
+        .iter()
+        .find(|bundle| bundle.name == "character-prompt")
+        .unwrap();
+    assert_eq!(
+        character.enabled,
+        vec!["prompt-engine".to_string(), "style-reverse".to_string()]
+    );
+}
+
+#[test]
+fn 没有命中触发词就不启用任何组合_必载缺失要如实报() {
+    assert!(active_for_input("今天天气如何", &installed(&["prompt-engine"]), &HashMap::new())
+        .is_empty());
+
+    let active = active_for_input(
+        "做一张三视图设定图",
+        &installed(&["part-asset-sheet"]),
+        &HashMap::new(),
+    );
+    let assets = active
+        .iter()
+        .find(|bundle| bundle.name == "character-assets")
+        .unwrap();
+    assert_eq!(assets.enabled, vec!["part-asset-sheet".to_string()]);
+    assert_eq!(assets.missing_required, vec!["three-view-prompt".to_string()]);
+    let prompt = runtime_prompt(&active);
+    assert!(prompt.contains("本轮命中的 Skill 组合"));
+    assert!(prompt.contains("part-asset-sheet"));
+    assert!(prompt.contains("缺少必载"));
+    assert!(prompt.contains("three-view-prompt"));
+}
+
+#[test]
+fn 英文触发词按词边界匹配_anima_不误吞_animation() {
+    let anima = installed(&["anima-prompt", "anima-scene-prompt"]);
+    assert!(
+        active_for_input("做一个 3d animation short", &anima, &HashMap::new())
+            .iter()
+            .all(|bundle| bundle.name != "anima-prompting"),
+        "animation 是另一个词，不能触发整族 Anima 的必读/默认加载"
+    );
+    assert!(
+        active_for_input("用Anima模型写提示词", &anima, &HashMap::new())
+            .iter()
+            .any(|bundle| bundle.name == "anima-prompting"),
+        "中文紧邻 Anima 仍然命中"
+    );
+    assert!(
+        active_for_input("danbooru tag 写法", &anima, &HashMap::new())
+            .iter()
+            .any(|bundle| bundle.name == "anima-prompting"),
+        "独立英文词命中"
+    );
+    assert!(
+        active_for_input("做一支MV", &anima, &HashMap::new())
+            .iter()
+            .any(|bundle| bundle.name == "video-production"),
+        "MV 紧邻中文字符仍按词命中"
+    );
+}

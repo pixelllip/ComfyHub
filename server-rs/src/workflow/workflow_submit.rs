@@ -1914,7 +1914,10 @@ pub async fn tool_submit(
             submission.prompt_id
         )),
     );
-    out.insert("appliedOverrides".into(), json!(applied));
+    // 2026-12-20：`applied` 里每一条都带完整的新值（典型是一条 8,456 字的提示词全文），
+    // 而这段文本模型刚在 arguments 里发过 —— 整段回显占成功回执的 76%。只回路径 +
+    // 短值 / 长值的字数与开头，足以确认"改到了哪一处"，不再把同一份正文抄一遍。
+    out.insert("appliedOverrides".into(), json!(summarize_applied(&applied)));
     out.insert("promptSource".into(), json!(prompt_source));
     // T3：这一跑是哪一档挑出来的（缺省不落 = 不出现这个键）。
     if let Some(kind) = &source_kind {
@@ -1996,6 +1999,33 @@ pub async fn tool_submit(
     }
     let payload = Value::Object(out);
     Ok(ToolOutcome::new(payload.to_string(), payload))
+}
+
+/// `comfy_submit` 回执里的参数修改清单：短值原样，长值只留路径、字数和开头。
+///
+/// 纯函数：不改变真正提交的图（`applied` 仍由 [`WorkflowEdit`] 生成完整清单），
+/// 只决定回给模型的摘要。阈值 120 字足够覆盖 steps / seed / 模型文件名这类短参数；
+/// 提示词、System Prompt 这类长文本只回摘要，完整文本模型在 arguments 里已经有。
+pub fn summarize_applied(applied: &[String]) -> Vec<String> {
+    const KEEP_CHARS: usize = 120;
+    const HEAD_CHARS: usize = 24;
+    applied
+        .iter()
+        .map(|entry| {
+            let Some((path, value)) = entry.split_once(" ← ") else {
+                return entry.clone();
+            };
+            let total = value.chars().count();
+            if total <= KEEP_CHARS {
+                return entry.clone();
+            }
+            let head: String = value.chars().take(HEAD_CHARS).collect();
+            format!(
+                "{path} ← <{total} 字，已省略回显；开头：{}…>",
+                head.replace('\n', " ")
+            )
+        })
+        .collect()
 }
 
 /// 这批产物里**真正被标记为 NSFW** 的 id（按传入顺序）。

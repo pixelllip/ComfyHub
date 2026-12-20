@@ -98,7 +98,9 @@ pub fn list_tools(state: &AppState) -> Result<Value, ApiError> {
 pub(crate) fn category_of(name: &str) -> &'static str {
     match name {
         "ask_user_question" | "ask_follow_up" => "ask",
-        "list_skills" | "load_skill" | "register_skill" | "delete_skill" => "skill",
+        "list_skills" | "load_skill" | "load_tool_group" | "register_skill" | "delete_skill" => {
+            "skill"
+        }
         // 会话状态（S2）：写的是应用自己的会话文件，与长期记忆同组 ——
         // ⚠ 绝不能落到下面的 `_ => "comfy"`：那会让它每次写入都吃"不许把 ComfyUI
         //   当轮询器"的那 9 次额度，表现是"说了两句话，出图提交就被预算拦住"。

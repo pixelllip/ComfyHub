@@ -30,6 +30,7 @@ class RunStartRequest {
     this.retryOfRunId,
     this.displayText,
     this.mentions = const [],
+    this.skillBundles = const {},
   });
 
   final String conversationId;
@@ -80,6 +81,12 @@ class RunStartRequest {
 
   /// `@` 卡片 / `/技能` 的发送时快照（后端写入消息的 `mention` 块）。
   final List<OutgoingMention> mentions;
+
+  /// 默认 Skill 组合的本轮勾选（组合名 → 已勾上的名字）。
+  ///
+  /// 只在这一次 Run 里有效，不是持久偏好；不传某组时桌面后端用该组出厂默认。
+  /// 必载项由后端按出厂定义无条件补入，这里的勾选改不掉必载。
+  final Map<String, List<String>> skillBundles;
 
   /// 调用方**自行生成**的会话 / 消息主键（M3.2）。
   ///
@@ -322,6 +329,7 @@ class RemoteRunEventSource implements RunEventSource {
       retryOfRunId: request.retryOfRunId,
       displayText: request.displayText,
       mentions: request.mentions,
+      skillBundles: request.skillBundles,
     );
     // 远端这两个 id 由后端生成：**回传什么就用什么**（不要拿请求里那份，远端才是真源）
     return RunHandles(

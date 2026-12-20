@@ -139,6 +139,24 @@ class _AskCardState extends State<_AskCard> {
             ],
           ),
         );
+        // 答的是指向库记录的选项：历史里连当时那张快照一起回看（只读，点开看详情）。
+        final chosen = <int>{
+          if (q.optionIndex != null) q.optionIndex!,
+          ...q.optionIndexes,
+        }.toList()..sort();
+        for (final index in chosen) {
+          final card = q.cardAt(index);
+          if (card == null) continue;
+          out.add(
+            Padding(
+              padding: const EdgeInsets.only(left: 19),
+              child: _AskCardSnapshotPreview(
+                snapshot: card,
+                apiBase: widget.apiBase,
+              ),
+            ),
+          );
+        }
       }
     }
     return out;
@@ -275,6 +293,7 @@ class _AskCardState extends State<_AskCard> {
               _AskOptionRow(
                 index: i,
                 label: q.options[i],
+                card: q.cardAt(i),
                 imageUrl: _deadOptionImages.contains(q.optionImageAt(i))
                     ? null
                     : q.optionImageAt(i),
@@ -483,6 +502,7 @@ class _AskFollowUpCardState extends State<_AskFollowUpCard> {
     final total = widget.questions.length;
     final paged = total > 1;
     final answered = q.answered;
+    final chosenCard = q.optionIndex == null ? null : q.cardAt(q.optionIndex!);
     final picked = _multi[q.questionId] ?? const <int>{};
     final single = _single[q.questionId];
     final controller = _textOf(q);
@@ -570,13 +590,23 @@ class _AskFollowUpCardState extends State<_AskFollowUpCard> {
                   if (answered)
                     Padding(
                       padding: const EdgeInsets.only(top: 4),
-                      child: Text(
-                        (q.answer ?? '').isEmpty
-                            ? '（这一题已跳过，模型会当作"用户没有回答"）'
-                            : '已作答，${q.answer}',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.primary,
-                        ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            (q.answer ?? '').isEmpty
+                                ? '（这一题已跳过，模型会当作"用户没有回答"）'
+                                : '已作答，${q.answer}',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: theme.colorScheme.primary,
+                            ),
+                          ),
+                          if (chosenCard != null)
+                            _AskCardSnapshotPreview(
+                              snapshot: chosenCard,
+                              apiBase: widget.apiBase,
+                            ),
+                        ],
                       ),
                     )
                   else
@@ -597,6 +627,7 @@ class _AskFollowUpCardState extends State<_AskFollowUpCard> {
                                 key: Key('ask-follow-up-option-$i'),
                                 index: i,
                                 label: q.options[i],
+                                card: q.cardAt(i),
                                 imageUrl:
                                     _deadOptionImages.contains(
                                       q.optionImageAt(i),
@@ -850,6 +881,7 @@ class _AskFollowUpCardState extends State<_AskFollowUpCard> {
                           key: Key('ask-follow-up-record-option-$i-$j'),
                           index: j,
                           label: widget.questions[i].options[j],
+                          card: widget.questions[i].cardAt(j),
                           imageUrl:
                               _deadOptionImages.contains(
                                 widget.questions[i].optionImageAt(j),
@@ -975,6 +1007,222 @@ class _AskFollowUpCardState extends State<_AskFollowUpCard> {
   }
 }
 
+/// 选项指向的库记录预览卡上那个种类图标。
+IconData _askCardKindIcon(String kind) => switch (kind) {
+  'character_card' => Icons.person_outline,
+  'style_card' => Icons.palette_outlined,
+  'regular_preset' => Icons.text_snippet_outlined,
+  'workflow' => Icons.account_tree_outlined,
+  'gallery_media' => Icons.photo_library_outlined,
+  _ => Icons.link,
+};
+
+/// 选项 / 历史答案里指向的一条库记录的**只读快照预览**。
+///
+/// 外观是一张嵌在选项里的小卡片：种类 + 名字 + **完整正文** + 全部示例图。
+/// 正文和标题都不设 `maxLines` / 省略号：库里记了什么就显示什么（2026-12-20 用户：
+/// “需要展示全文，像这样粗暴地用省略号截断是极其不负责任的”）。
+/// 点它打开详情弹窗，**不当作作答**（自己这一层吃掉点击，与 `_AskOptionThumb` 同一套）；
+/// 点选项其余地方照旧即答。行变成禁用（已回答 / 回看）时仍可点开看详情。
+class _AskCardSnapshotPreview extends StatelessWidget {
+  final AiAskCardSnapshot snapshot;
+
+  /// 后端根地址（示例图是相对路径）。
+  final String apiBase;
+
+  const _AskCardSnapshotPreview({
+    required this.snapshot,
+    required this.apiBase,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final radius = BorderRadius.circular(8);
+    final examples = [
+      for (final example in snapshot.examples)
+        _exampleFromAsk(example, apiBase),
+    ];
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Material(
+        color: AppSurfaces.raised(theme.colorScheme),
+        shape: RoundedRectangleBorder(
+          borderRadius: radius,
+          side: BorderSide(color: theme.colorScheme.outlineVariant),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: ValueKey('ask-card-snapshot-${snapshot.kind}-${snapshot.id}'),
+          onTap: () =>
+              _showAskCardSnapshotDialog(context, snapshot, apiBase: apiBase),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 7, 8, 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(top: 1),
+                      child: Icon(
+                        _askCardKindIcon(snapshot.kind),
+                        size: 15,
+                        color: theme.colorScheme.primary,
+                      ),
+                    ),
+                    const SizedBox(width: 5),
+                    Expanded(
+                      child: Text(
+                        '${snapshot.kindLabel} · ${snapshot.title}',
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Icon(
+                      Icons.open_in_new,
+                      size: 13,
+                      color: theme.colorScheme.outline,
+                    ),
+                  ],
+                ),
+                if (examples.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  _AiMediaExampleWrap(
+                    examples: examples,
+                    maxWidth: 160,
+                    maxHeight: 64,
+                    keyPrefix:
+                        'ask-card-example-${snapshot.kind}-${snapshot.id}',
+                  ),
+                ],
+                if (snapshot.preview.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  // 全文照录、不设行数上限也不用省略号。选项区本身只有 240 高，
+                  // 这里再限一个可滚动的阅读窗口：长文可以滚着读完，但不会把
+                  // 后面几个选项顶到几屏之外。
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 180),
+                    child: SingleChildScrollView(
+                      primary: false,
+                      child: Text(
+                        snapshot.preview,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 快照详情弹窗：只读展示提问那一刻记录的内容（卡正文 / 预设 / 工作流结构 / 产物信息）。
+///
+/// 正文按 `sections` 完整显示（后端不再截断；前端也不设行数上限）；示例图按真实
+/// 宽高比展示，不压进 1:1 方块。`preview` 只在没有分段时兜底 —— 它和正文同源，
+/// 有分段时再画一遍既重复又容易让人误以为那是"被截断的全文"。
+Future<void> _showAskCardSnapshotDialog(
+  BuildContext context,
+  AiAskCardSnapshot snapshot, {
+  String apiBase = '',
+}) {
+  return showDialog<void>(
+    context: context,
+    builder: (ctx) {
+      final theme = Theme.of(ctx);
+      final examples = [
+        for (final example in snapshot.examples)
+          _exampleFromAsk(example, apiBase),
+      ];
+      return AlertDialog(
+        title: Text('${snapshot.kindLabel} · ${snapshot.title}'),
+        content: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: 560,
+            maxHeight: MediaQuery.sizeOf(ctx).height * 0.72,
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (examples.isNotEmpty) ...[
+                  _AiMediaExampleWrap(
+                    examples: examples,
+                    maxWidth: 500,
+                    maxHeight: 320,
+                    large: true,
+                    openPreviewOnTap: true,
+                    keyPrefix:
+                        'ask-card-detail-example-${snapshot.kind}-${snapshot.id}',
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                if (snapshot.sections.isEmpty && snapshot.preview.isNotEmpty) ...[
+                  SelectableText(
+                    snapshot.preview,
+                    style: theme.textTheme.bodyMedium?.copyWith(height: 1.45),
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                for (final section in snapshot.sections) ...[
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (section.label.isNotEmpty) ...[
+                          Text(
+                            section.label,
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                        ],
+                        SelectableText(
+                          section.value,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            fontSize: 13,
+                            height: 1.45,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                if (snapshot.sections.isEmpty && snapshot.preview.isEmpty)
+                  Text(
+                    '这条记录没有可展示的正文。',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.outline,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('关闭'),
+          ),
+        ],
+      );
+    },
+  );
+}
+
 /// 提问卡 / 提问输入区里的一行选项。
 ///
 /// 抽出来是为了两处（气泡里的卡片、底部被接管的输入区）**长得一样**：
@@ -990,6 +1238,9 @@ class _AskOptionRow extends StatelessWidget {
   /// 补 baseUrl 是 [_AskOptionThumb] 的事：这样失败时回调的地址与卡里存的地址
   /// 是同一个字符串，可以直接拿来比对"这一项已经确认取不到了"。
   final String? imageUrl;
+
+  /// 这一项指向的库记录只读快照；没有就是普通选项。
+  final AiAskCardSnapshot? card;
   final bool selected;
   final bool enabled;
   final Widget? trailing;
@@ -1010,6 +1261,7 @@ class _AskOptionRow extends StatelessWidget {
     required this.label,
     this.hint,
     this.imageUrl,
+    this.card,
     this.selected = false,
     this.enabled = true,
     this.trailing,
@@ -1088,6 +1340,11 @@ class _AskOptionRow extends StatelessWidget {
                                 style: theme.textTheme.labelSmall?.copyWith(
                                   color: theme.colorScheme.outline,
                                 ),
+                              ),
+                            if (card != null)
+                              _AskCardSnapshotPreview(
+                                snapshot: card!,
+                                apiBase: apiBase,
                               ),
                           ],
                         ),
@@ -1703,13 +1960,24 @@ class _AskComposerState extends State<_AskComposer> {
                   if (answered)
                     Padding(
                       padding: const EdgeInsets.only(top: 4),
-                      child: Text(
-                        (q.answer ?? '').isEmpty
-                            ? '（这一题已跳过，模型会当作"用户没有回答"）'
-                            : '已作答，${q.answer}',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.primary,
-                        ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            (q.answer ?? '').isEmpty
+                                ? '（这一题已跳过，模型会当作"用户没有回答"）'
+                                : '已作答，${q.answer}',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: theme.colorScheme.primary,
+                            ),
+                          ),
+                          if (q.optionIndex != null &&
+                              q.cardAt(q.optionIndex!) != null)
+                            _AskCardSnapshotPreview(
+                              snapshot: q.cardAt(q.optionIndex!)!,
+                              apiBase: store.baseUrl,
+                            ),
+                        ],
                       ),
                     ),
                   // 选项多 / 问题长时**只有选项那段**内部滚动（240 上限），
@@ -1728,6 +1996,7 @@ class _AskComposerState extends State<_AskComposer> {
                               key: Key('ask-composer-option-$i'),
                               index: i,
                               label: q.options[i],
+                              card: q.cardAt(i),
                               imageUrl:
                                   _deadOptionImages.contains(q.optionImageAt(i))
                                   ? null

@@ -92,15 +92,10 @@ class _ContextPanelState extends State<_ContextPanel> {
     final theme = Theme.of(context);
     // 这里 watch 一次：右侧栏要跟着"实时进度"（AI 提交的任务）自动刷新
     final store = context.watch<AiWorkspaceStore>();
-    final model = store.selectedModel;
 
-    // 右侧栏每一块**各自一个卡片容器**。此前只有"实时进度"是 Card，其余几块为
-    // 直接铺在背景上的文字与列表，无法区分各块归属与边界。
-    //
-    // 不使用 `Card`+`Column` 整体包裹：skills 数量可达数十个，**必须懒构建**
-    // （`ListView(children: [...])` 会一次性全部构建）。因此 Skills 卡使用
-    // `DecoratedSliver` + `SliverMainAxisGroup`：卡片背景覆盖"标题 + 懒构建条目"，
-    // 行数再多也只构建可见部分。外观与 [_PanelCard] 共用 [panelCardDecoration]。
+    // 右侧栏每一块**各自一个卡片容器**，统一走 [_PanelCard] 的外观与标题行。
+    // 卡片自上而下按重要性排序：要人动手的 / 正在发生的排前面，静态资料入口沉底。
+    // 全部走 `SliverList` 懒构建，窗口矮时只创建可见的卡片。
     return CustomScrollView(
       slivers: [
         SliverPadding(
@@ -116,40 +111,16 @@ class _ContextPanelState extends State<_ContextPanel> {
               // 提交后无需切换到 ComfyUI 即可查看运行进度。
               _ComfyProgress(store: store),
               const SizedBox(height: 10),
-              _PanelCard(
-                key: const Key('ai-panel-card-model'),
-                header: const M3TitleRow(title: '模型能力'),
-                children: [
-                  if (model == null)
-                    Text('未选择模型', style: theme.textTheme.bodySmall)
-                  else ...[
-                    Text(model.displayName, style: theme.textTheme.bodyMedium),
-                    const SizedBox(height: 4),
-                    Wrap(
-                      spacing: 4,
-                      runSpacing: 4,
-                      children: [
-                        for (final m in AiModality.values)
-                          _CapabilityChip(
-                            label: m.label,
-                            // 未声明的能力一律显示为不支持（AIH-011：不猜）
-                            supported: model.supports(m),
-                          ),
-                        _CapabilityChip(label: '工具', supported: model.tools),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      '来源是 ${model.capabilitySourceLabel}'
-                      '${model.contextWindow != null ? ' · 上下文 ${model.contextWindow}' : ''}',
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: theme.colorScheme.outline,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-              const SizedBox(height: 10),
+              // 会话状态（S2）：AI 跨轮次保留的当前任务 / 计划，只读。
+              // 它比 ComfyUI 的连通性更贴近当前对话，所以排在 ComfyUI 上面。
+              // 手机上不画：状态文件在桌面，这条端点也只服务桌面会话。
+              if (!store.isLocal) ...[
+                _PanelCard(
+                  key: const Key('ai-panel-card-session-state'),
+                  children: [_SessionStatePanel(store: store)],
+                ),
+                const SizedBox(height: 10),
+              ],
               // 「ComfyUI」右边就是刷新按钮：它刷新的是 ComfyUI 状态，
               // 此前位于"上下文"标题右侧，显示为刷新整个面板。
               _PanelCard(
@@ -256,18 +227,6 @@ class _ContextPanelState extends State<_ContextPanel> {
             ),
           ),
         ),
-        // 会话状态（S2）：AI 跨轮次保留的当前任务 / 计划，只读。
-        // 手机上不画：状态文件在桌面，这条端点也只服务桌面会话。
-        if (!store.isLocal)
-          SliverPadding(
-            padding: const EdgeInsets.fromLTRB(10, 0, 10, 16),
-            sliver: SliverToBoxAdapter(
-              child: _PanelCard(
-                key: const Key('ai-panel-card-session-state'),
-                children: [_SessionStatePanel(store: store)],
-              ),
-            ),
-          ),
       ],
     );
   }
@@ -327,38 +286,6 @@ class _KV extends StatelessWidget {
               textAlign: TextAlign.right,
               style: theme.textTheme.labelSmall,
             ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _CapabilityChip extends StatelessWidget {
-  final String label;
-  final bool supported;
-  const _CapabilityChip({required this.label, required this.supported});
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final color = supported
-        ? theme.colorScheme.primary
-        : theme.colorScheme.outline;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: color.withValues(alpha: 0.6)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(supported ? Icons.check : Icons.close, size: 11, color: color),
-          const SizedBox(width: 3),
-          Text(
-            label,
-            style: theme.textTheme.labelSmall?.copyWith(color: color),
           ),
         ],
       ),
@@ -815,4 +742,3 @@ class _StateSection extends StatelessWidget {
 
 // Skills / 长期记忆的列表与管理搬进了两个独立窗口（`AiSkillsPage` /
 // `AiMemoryPage`）。侧栏只留两张卡片：标题 + 数量 + 右上角的跳转按钮。
-

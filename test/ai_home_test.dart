@@ -390,7 +390,7 @@ void main() {
     expect(find.text('新建对话'), findsOneWidget);
     expect(find.text('AI 工作台'), findsOneWidget); // 空态标题
     // 右侧栏用「ComfyUI」/ Skills 目录做锚点：以前那栏顶部写着"上下文"，
-    // 但栏中只有模型能力 + ComfyUI 状态 + Skills，与名称不符。
+    // 但栏中只有 ComfyUI 状态 + Skills，与名称不符。
     expect(find.text('ComfyUI'), findsOneWidget);
     expect(find.text('上下文'), findsNothing, reason: '「上下文」这个含混的标题已经去掉');
     // 左侧栏和右侧栏同时存在，说明是三栏而不是单列
@@ -462,7 +462,7 @@ void main() {
 
   // 右侧栏除实时进度外的内容也使用相同容器分组。
   //
-  // 以前只有"实时进度"是 Card，其余几块（模型能力 / ComfyUI / Skills / 长期记忆）
+  // 以前只有"实时进度"是 Card，其余几块（ComfyUI / Skills / 长期记忆）
   // 是直接摊在背景上的文字与列表 —— 一眼看不出哪几行属于同一块、到哪里算下一块。
   testWidgets('右侧栏每块各自一个卡片容器（用户建议）', (tester) async {
     tester.view.physicalSize = const Size(1600, 1000);
@@ -474,7 +474,6 @@ void main() {
 
     // 每块各有一张卡（Skills / 长期记忆各一张，卡上只有跳转按钮，列表在独立窗口）
     for (final key in const [
-      'ai-panel-card-model',
       'ai-panel-card-comfy',
       'ai-panel-card-skills',
       'ai-panel-card-memory',
@@ -482,8 +481,7 @@ void main() {
       expect(find.byKey(Key(key)), findsOneWidget, reason: '$key 这块要有自己的容器');
     }
 
-    // 四张能取到矩形的卡自上而下依次排开、互不重叠
-    final model = tester.getRect(find.byKey(const Key('ai-panel-card-model')));
+    // 三张能取到矩形的卡自上而下依次排开、互不重叠
     final comfy = tester.getRect(find.byKey(const Key('ai-panel-card-comfy')));
     final skills = tester.getRect(
       find.byKey(const Key('ai-panel-card-skills')),
@@ -491,17 +489,16 @@ void main() {
     final memory = tester.getRect(
       find.byKey(const Key('ai-panel-card-memory')),
     );
-    expect(comfy.top, greaterThan(model.bottom), reason: '两块之间要断开');
     expect(skills.top, greaterThan(comfy.bottom), reason: '两块之间要断开');
     expect(memory.top, greaterThan(skills.bottom), reason: '两块之间要断开');
 
     // 卡片外观统一：两张资料入口卡与其余几张必须是同一套底色 / 圆角
-    final modelCard =
+    final comfyCard =
         tester
                 .widget<DecoratedBox>(
                   find
                       .descendant(
-                        of: find.byKey(const Key('ai-panel-card-model')),
+                        of: find.byKey(const Key('ai-panel-card-comfy')),
                         matching: find.byType(DecoratedBox),
                       )
                       .first,
@@ -521,8 +518,57 @@ void main() {
                   )
                   .decoration
               as BoxDecoration;
-      expect(card.color, modelCard.color, reason: '$key 的底色要跟别的卡一样');
-      expect(card.borderRadius, modelCard.borderRadius);
+      expect(card.color, comfyCard.color, reason: '$key 的底色要跟别的卡一样');
+      expect(card.borderRadius, comfyCard.borderRadius);
+    }
+  });
+
+  testWidgets('右侧栏不再重复画模型能力卡（模型选择器与设置里可查）', (tester) async {
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(await buildAiHomePage());
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('ai-panel-card-model')), findsNothing);
+    expect(find.text('模型能力'), findsNothing, reason: '模型能力只在模型选择器与设置里显示');
+  });
+
+  testWidgets('右侧栏按重要性排序：会话状态在 ComfyUI 前，资料入口沉底', (tester) async {
+    tester.view.physicalSize = const Size(1600, 2000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      await buildAiHomePage(
+        sessionState: {
+          'task': '重排右侧栏',
+          'plan': const [],
+          'facts': const [],
+          'openQuestions': const [],
+          'doneSteps': 0,
+          'updatedAt': '2026-12-20T00:00:00Z',
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    const keys = [
+      'ai-panel-card-session-state',
+      'ai-panel-card-comfy',
+      'ai-panel-card-skills',
+      'ai-panel-card-memory',
+    ];
+    final tops = [
+      for (final key in keys) tester.getRect(find.byKey(Key(key))).top,
+    ];
+    for (var i = 1; i < tops.length; i++) {
+      expect(
+        tops[i],
+        greaterThan(tops[i - 1]),
+        reason: '${keys[i]} 要排在 ${keys[i - 1]} 下面',
+      );
     }
   });
 
@@ -530,8 +576,7 @@ void main() {
   /// 最下面会话状态的刷新按钮位置不对）。
   ///
   /// 判据两条：
-  ///  ① 每张卡的标题行都从同一高度开始（模型能力那张没有按钮也要占满同一格，
-  ///     资料卡与会话状态的标题写在内容里也一样）；
+  ///  ① 每张卡的标题行都从同一高度开始（资料卡与会话状态的标题写在内容里也一样）；
   ///  ② 右侧那一列刷新 / 跳转按钮横向对齐（同一条右边缘）。
   testWidgets('右侧栏卡片标题行等高，刷新与跳转按钮同一列', (tester) async {
     // 要高一点：侧栏是懒构建的，窗口矮时下面几张卡还没建出来就量不到。
@@ -555,11 +600,10 @@ void main() {
     await tester.pumpAndSettle();
 
     const cards = [
-      ('ai-panel-card-model', '模型能力'),
+      ('ai-panel-card-session-state', '会话状态'),
       ('ai-panel-card-comfy', 'ComfyUI'),
       ('ai-panel-card-skills', 'Skills'),
       ('ai-panel-card-memory', '长期记忆'),
-      ('ai-panel-card-session-state', '会话状态'),
     ];
     final topOffsets = <String, double>{};
     for (final (key, title) in cards) {
@@ -580,8 +624,8 @@ void main() {
       );
     }
 
-    // ② 右侧那一列按钮横向对齐。**纵向**不比：会话状态卡在侧栏最下面、
-    //    中间隔着另外几张卡的内容，它的按钮落在自己那张卡的第一行。
+    // ② 右侧那一列按钮横向对齐。**纵向**不比：会话状态卡与 ComfyUI 卡之间
+    //    隔着别的卡的内容，它的按钮落在自己那张卡的第一行。
     //
     //    按**按钮自己的 key** 量，不按卡片里的第一个 IconButton 量：资料卡里
     //    还留着同一个打开按钮的另一份，按"第一个"取会量错。
@@ -1177,6 +1221,106 @@ void main() {
     expect(find.text('ComfyUI'), findsWidgets, reason: '点开就能看到状态内容');
   });
 
+  testWidgets('窄屏：从屏幕右 16% 带内向左滑，唤出「上下文与状态」', (tester) async {
+    tester.view.physicalSize = const Size(420, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(await buildAiHomePage());
+    await tester.pumpAndSettle();
+    expect(find.text('上下文与状态'), findsNothing);
+
+    // 420 * (1 - 0.16) = 352.8：在右 16% 带内起手，向左滑过阈值。
+    await tester.dragFrom(const Offset(400, 450), const Offset(-90, 0));
+    await tester.pumpAndSettle();
+
+    expect(find.text('上下文与状态'), findsOneWidget);
+    expect(find.text('ComfyUI'), findsWidgets, reason: '滑出来的是同一个上下文面板');
+  });
+
+  testWidgets('窄屏：右缘带外、反方向、竖向滑动都不唤出上下文面板', (tester) async {
+    tester.view.physicalSize = const Size(420, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(await buildAiHomePage());
+    await tester.pumpAndSettle();
+
+    // 300 在右 16% 带（352.8 起）之外，同样是向左滑也不该响应。
+    await tester.dragFrom(const Offset(300, 450), const Offset(-90, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('上下文与状态'), findsNothing);
+
+    // 带内起手但往外滑（向右），方向不对。
+    await tester.dragFrom(const Offset(380, 450), const Offset(35, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('上下文与状态'), findsNothing);
+
+    // 带内起手但竖向滑动：这是滚消息，不是开面板。
+    await tester.dragFrom(const Offset(400, 450), const Offset(0, -120));
+    await tester.pumpAndSettle();
+    expect(find.text('上下文与状态'), findsNothing);
+  });
+
+  testWidgets('窄屏：从屏幕左 16% 带内向右滑，打开会话列表抽屉', (tester) async {
+    tester.view.physicalSize = const Size(420, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(await buildAiHomePage());
+    await tester.pumpAndSettle();
+    final scaffold = tester.state<ScaffoldState>(
+      find.byType(Scaffold).first,
+    );
+    expect(scaffold.isDrawerOpen, isFalse);
+
+    // 420 * 0.16 = 67.2：x=40 落在左 16% 带内（也超出 Flutter 自带的 20px 边缘带）。
+    await tester.dragFrom(const Offset(40, 450), const Offset(120, 0));
+    await tester.pumpAndSettle();
+
+    expect(scaffold.isDrawerOpen, isTrue);
+    expect(find.text('新建对话'), findsOneWidget, reason: '滑出来的是会话列表抽屉');
+  });
+
+  testWidgets('窄屏：左 16% 带外起手不打开抽屉；抽屉按钮的点击仍然有效', (tester) async {
+    tester.view.physicalSize = const Size(420, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(await buildAiHomePage());
+    await tester.pumpAndSettle();
+    final scaffold = tester.state<ScaffoldState>(
+      find.byType(Scaffold).first,
+    );
+
+    // 100 在左 16% 带（67.2 结束）之外。
+    await tester.dragFrom(const Offset(100, 450), const Offset(120, 0));
+    await tester.pumpAndSettle();
+    expect(scaffold.isDrawerOpen, isFalse);
+
+    // 手势识别器只进竞技场、不盖透明层：AppBar 的抽屉按钮仍然点得开。
+    await tester.tap(find.byType(DrawerButton));
+    await tester.pumpAndSettle();
+    expect(scaffold.isDrawerOpen, isTrue);
+  });
+
+  testWidgets('900~1199px：右侧栏没铺开时，右缘横滑也能唤出上下文面板', (tester) async {
+    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(await buildAiHomePage());
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('ai-context-pane')), findsNothing);
+
+    // 1000 * (1 - 0.16) = 840：在主内容区（左栏 240 之后）的右缘带内。
+    await tester.dragFrom(const Offset(950, 450), const Offset(-90, 0));
+    await tester.pumpAndSettle();
+
+    expect(find.text('上下文与状态'), findsOneWidget);
+    expect(find.text('ComfyUI'), findsWidgets);
+  });
+
   testWidgets('窄屏输入区底行：紧凑图标 + 发送挤在一排，控件一个都不被裁', (tester) async {
     tester.view.physicalSize = const Size(360, 900);
     tester.view.devicePixelRatio = 1.0;
@@ -1273,7 +1417,7 @@ void main() {
       closeTo(input.right, 1),
       reason: '这一排的右边界就是发送按钮 / 输入区右边缘',
     );
-    // 操作控件**从左侧开始排列**（除发送按钮与 token 用量外均靠左）：
+    // 操作控件**从左侧开始排列**：
     // 老写法整排 `Wrap(alignment: end)`，附件左边空着一大片，所有控件都被甩到右边。
     // 容差 5px 是 `IconButton` 自己的内缩（48 的命中区里那 40 宽的可见盒居中，左缩 4）。
     expect(
@@ -1282,18 +1426,19 @@ void main() {
       reason: '第一枚操作控件（添加附件）必须贴在输入区左边缘，不能整排靠右',
     );
     expect(find.byTooltip('不支持思考。该模型未声明推理能力，请到「设置 → AI 模型」声明。'), findsWidgets);
-    // token 汇总不再和操作控件抢底行：它落在输入区**最底部单独一行**，
-    // 右边缘与输入区对齐（2026-11-19 用户定稿）。
-    final usage = find.textContaining('本对话 ↑');
-    expect(usage, findsOneWidget, reason: '窄屏也看得到本对话用量');
+    // 统计条不再和操作控件抢底行：它落在输入区**最底部单独一行**（DSH dock 形态）。
+    // 360 宽下胶囊收成图标，但统计条本体仍在，且铺在输入区宽度内。
+    final usage = find.byKey(const Key('ai-composer-stats'));
+    expect(usage, findsOneWidget, reason: '窄屏也看得到会话统计条');
     final usageRect = tester.getRect(usage);
     expect(
       usageRect.top,
       greaterThan(send.bottom),
-      reason: '汇总在底行（发送）下面，是单独一行',
+      reason: '统计条在底行（发送）下面，是单独一行',
     );
-    expect(usageRect.right, closeTo(input.right, 1), reason: '汇总贴右，和输入区右边缘对齐');
-    expect(tester.takeException(), isNull, reason: '汇总那一行也不许溢出');
+    expect(usageRect.left, closeTo(input.left, 1));
+    expect(usageRect.right, closeTo(input.right, 1));
+    expect(tester.takeException(), isNull, reason: '统计条那一行也不许溢出');
   });
 
   // 「最小窗口宽度」那一档也要能看：320 是产品约定的下限（`windows/runner/win32_window.cpp`
@@ -1370,9 +1515,9 @@ void main() {
       reason: '操作控件在左、发送在右（和宽屏的次序一致）',
     );
 
-    // 窄屏也看得到 token 用量：它在**底行下面单独一行**，不和操作控件抢位置
-    // （2026-11-19 用户定稿）。这里只要求它存在且不溢出。
-    final usage320 = find.textContaining('本对话 ↑');
+    // 窄屏也看得到统计条：它在**底行下面单独一行**，不和操作控件抢位置。
+    // 320 下胶囊收成图标，统计条仍存在且不溢出。
+    final usage320 = find.byKey(const Key('ai-composer-stats'));
     expect(usage320, findsOneWidget);
     expect(tester.getRect(usage320).top, greaterThan(send.bottom));
     expect(tester.takeException(), isNull);
@@ -2000,7 +2145,7 @@ void main() {
     expect(AiTokenUsage.compact(1234567890), '1.2B');
   });
 
-  testWidgets('助手消息显示归一化后的 token 用量，输入区显示本对话汇总', (tester) async {
+  testWidgets('助手消息显示归一化后的 token 用量，输入区显示 DSH 风格会话统计', (tester) async {
     tester.view.physicalSize = const Size(1200, 1100);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -2023,14 +2168,17 @@ void main() {
 
     // 单条消息：↑1.2K ↓300
     expect(find.text('↑1.2K ↓300'), findsOneWidget);
-    // 本对话汇总（输入区）
-    expect(find.textContaining('本对话 ↑1.2K ↓300'), findsOneWidget);
+    // 会话统计条（输入区）
+    expect(find.textContaining('1轮1步'), findsOneWidget);
+    expect(find.textContaining('1.5K tok · 缓存命中 33%'), findsOneWidget);
     expect(store.usageSummary.totalTokens, 1500);
     expect(store.usageSummary.cachedTokens, 400);
-    expect(store.usageSummary.requests, 1);
+    expect(store.usageSummary.replies, 1);
+    expect(store.usageSummary.label, contains('1 条回复'));
+    expect(store.usageSummary.label, isNot(contains('次请求')));
   });
 
-  testWidgets('输入区：token 汇总在底行下面单独一行、贴右；发送按钮永远贴右（用户 bug）', (tester) async {
+  testWidgets('输入区：统计条在底行下面单独一行、占满宽度；发送按钮永远贴右（用户 bug）', (tester) async {
     // 1440 宽：中栏 = 1440 - 240(会话列表) - 260(右栏) - 2 = 938，
     // 模型名长 + 能力徽标多的时候底行会被挤紧，正好复现"汇总被省略 / 按钮不贴右"。
     tester.view.physicalSize = const Size(1440, 900);
@@ -2055,11 +2203,13 @@ void main() {
     await tester.tap(find.text('发送'));
     await tester.pumpAndSettle();
 
-    final usage = find.textContaining('本对话 ↑');
+    final usage = find.byKey(const Key('ai-composer-stats'));
     expect(usage, findsOneWidget);
+    final usageText = find.textContaining('7.9K tok · 缓存命中 0%');
+    expect(usageText, findsOneWidget);
 
-    // ① 汇总没被挤掉：它的渲染宽度 == 自己的固有宽度。
-    final para = tester.renderObject<RenderParagraph>(usage);
+    // ① 用量读数没被挤掉：它的渲染宽度 == 自己的固有宽度。
+    final para = tester.renderObject<RenderParagraph>(usageText);
     expect(
       para.size.width,
       greaterThanOrEqualTo(para.getMaxIntrinsicWidth(double.infinity) - 1),
@@ -2076,15 +2226,15 @@ void main() {
       closeTo(input.right, 1),
       reason: '发送按钮必须贴右（不能被汇总顶出去、也不该缩在中间）',
     );
-    // ③ 汇总在**底行下面**、单独一行，并且贴着输入区右边
-    //    （2026-11-19 用户定稿：统计不进底行）。
+    // ③ 统计条在**底行下面**、单独一行，左右边缘与输入区对齐。
     final usageRect = tester.getRect(usage);
     expect(
       usageRect.top,
       greaterThan(send.bottom),
-      reason: 'token 汇总在输入区最底部单独一行，不在底行里',
+      reason: '统计条在输入区最底部单独一行，不在底行里',
     );
-    expect(usageRect.right, closeTo(input.right, 1), reason: '汇总贴右（和输入区右边缘对齐）');
+    expect(usageRect.left, closeTo(input.left, 1));
+    expect(usageRect.right, closeTo(input.right, 1));
   });
 
   testWidgets('输入区底行：窗口宽裕时发送按钮右边也不留空白（用户 bug）', (tester) async {
@@ -2112,7 +2262,7 @@ void main() {
     );
     final input = tester.getRect(find.byType(TextField));
     expect(send.right, closeTo(input.right, 1), reason: '宽裕时按钮右边也不该留一截空白');
-    expect(find.textContaining('本对话 ↑1.2K ↓300'), findsOneWidget);
+    expect(find.textContaining('1.5K tok · 缓存命中 0%'), findsOneWidget);
   });
 
   // --- 重试（AIH-024） ---------------------------------------------------
@@ -2503,6 +2653,18 @@ void main() {
     expect(find.text('原文件名'), findsOneWidget);
     expect(find.text('fox-ref.png'), findsOneWidget);
     expect(find.text('1024×768'), findsOneWidget);
+    final galleryFrame = find.byKey(
+      const ValueKey('gallery-mention-image-frame-41'),
+    );
+    expect(galleryFrame, findsOneWidget, reason: '详情图要存在且按真实比例');
+    expect(
+      tester.widget<AspectRatio>(galleryFrame).aspectRatio,
+      closeTo(1024 / 768, 1e-6),
+      reason: '画廊产物详情容器不能框死成 1:1',
+    );
+    final gallerySize = tester.getSize(galleryFrame);
+    expect(gallerySize.width, greaterThan(gallerySize.height));
+    expect(gallerySize.width / gallerySize.height, closeTo(1024 / 768, 0.01));
   });
 
   // 手机上卡片选择器改为**底部弹层**：独立路由、独立高度与滚动，
@@ -2875,5 +3037,170 @@ void main() {
     } finally {
       debugDefaultTargetPlatformOverride = null;
     }
+  });
+
+  testWidgets('@ 菜单有示例图的卡片：列表预览与详情都展示全部示例，容器按真实比例', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1600, 1100);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      await buildAiHomePage(
+        styleCards: const [
+          {
+            'id': 9,
+            'name': '带示例画风',
+            'prompt': '完整画风提示词',
+            'negative': '不要模糊',
+            'examples': [
+              {
+                'id': 102,
+                'kind': 'IMAGE',
+                'title': '竖图',
+                'originalName': 'v.png',
+                'storedName': 'v.png',
+                'sizeBytes': 1,
+                'width': 600,
+                'height': 900,
+                'fileUrl': '/api/media/102/file',
+                'thumbUrl': '/api/media/102/thumb',
+                'nsfw': false,
+              },
+              {
+                'id': 103,
+                'kind': 'IMAGE',
+                'title': '横图',
+                'originalName': 'h.png',
+                'storedName': 'h.png',
+                'sizeBytes': 1,
+                'width': 1200,
+                'height': 600,
+                'fileUrl': '/api/media/103/file',
+                'thumbUrl': '/api/media/103/thumb',
+                'nsfw': false,
+              },
+            ],
+          },
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('添加附件 / 插入卡片、预设或画廊产物（@）'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('角色卡 / 画风卡…'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('画风卡'));
+    await tester.pumpAndSettle();
+
+    // 列表项（卡片外的预览）就要展示示例图，而且按真实宽高比排。
+    final listVertical = find.byKey(const ValueKey('card-example-9-102-0'));
+    final listHorizontal = find.byKey(const ValueKey('card-example-9-103-1'));
+    expect(listVertical, findsOneWidget);
+    expect(listHorizontal, findsOneWidget);
+    expect(
+      tester
+          .widget<AspectRatio>(
+            find.descendant(of: listVertical, matching: find.byType(AspectRatio)),
+          )
+          .aspectRatio,
+      closeTo(600 / 900, 1e-6),
+    );
+    expect(
+      tester
+          .widget<AspectRatio>(
+            find.descendant(of: listHorizontal, matching: find.byType(AspectRatio)),
+          )
+          .aspectRatio,
+      closeTo(1200 / 600, 1e-6),
+    );
+    expect(
+      tester.getSize(listVertical).height,
+      greaterThan(tester.getSize(listVertical).width),
+    );
+    expect(
+      tester.getSize(listHorizontal).width,
+      greaterThan(tester.getSize(listHorizontal).height),
+    );
+
+    await tester.tap(find.text('带示例画风'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('画风卡 · 带示例画风'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('正面提示词'), findsOneWidget);
+    expect(find.text('不要模糊'), findsOneWidget);
+    final detailVertical = find.byKey(
+      const ValueKey('card-detail-example-102-0'),
+    );
+    final detailHorizontal = find.byKey(
+      const ValueKey('card-detail-example-103-1'),
+    );
+    expect(detailVertical, findsOneWidget);
+    expect(detailHorizontal, findsOneWidget);
+    expect(
+      tester
+          .widget<AspectRatio>(
+            find.descendant(
+              of: detailVertical,
+              matching: find.byType(AspectRatio),
+            ),
+          )
+          .aspectRatio,
+      closeTo(600 / 900, 1e-6),
+    );
+    expect(
+      tester
+          .widget<AspectRatio>(
+            find.descendant(
+              of: detailHorizontal,
+              matching: find.byType(AspectRatio),
+            ),
+          )
+          .aspectRatio,
+      closeTo(1200 / 600, 1e-6),
+    );
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+
+    // 发出去之后的小卡片（mention）也是同一份快照：点开详情同样有示例图。
+    await tester.enterText(find.byType(TextField).first, '照这个画');
+    await tester.tap(find.widgetWithText(FilledButton, '发送'));
+    await tester.pumpAndSettle();
+    final mentions = lastRunBody!['mentions'] as List;
+    expect(
+      ((mentions.single as Map)['snapshot'] as Map)['examples'],
+      hasLength(2),
+      reason: '发送时快照要带上示例图，历史详情才能继续显示',
+    );
+    final mentionChip = find.byKey(
+      const ValueKey('mention-style_card-带示例画风'),
+    );
+    expect(mentionChip, findsOneWidget);
+    await tester.tap(mentionChip);
+    await tester.pumpAndSettle();
+    final mentionVertical = find.byKey(
+      const ValueKey('mention-detail-example-style_card-带示例画风-102-0'),
+    );
+    final mentionHorizontal = find.byKey(
+      const ValueKey('mention-detail-example-style_card-带示例画风-103-1'),
+    );
+    expect(mentionVertical, findsOneWidget);
+    expect(mentionHorizontal, findsOneWidget);
+    expect(
+      tester
+          .widget<AspectRatio>(
+            find.descendant(
+              of: mentionVertical,
+              matching: find.byType(AspectRatio),
+            ),
+          )
+          .aspectRatio,
+      closeTo(600 / 900, 1e-6),
+    );
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
   });
 }

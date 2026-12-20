@@ -113,6 +113,21 @@ void main() {
       );
     });
 
+    test('随 Run 发送的组合勾选带上用户改动，默认项全取消也能如实传下去', () {
+      final store = _storeWith(const [_characterPrompt, _characterAssets]);
+      expect(store.bundleChoicesForRun(), {
+        'character-prompt': ['aesthetic-direction', 'three-view-prompt'],
+        'character-assets': ['part-asset-sheet'],
+      });
+      expect(store.toggleBundleSkill('character-prompt', 'style-reverse'), isTrue);
+      expect(store.toggleBundleSkill('character-prompt', 'aesthetic-direction'), isTrue);
+      expect(store.toggleBundleSkill('character-prompt', 'three-view-prompt'), isTrue);
+      expect(store.bundleChoicesForRun()['character-prompt'], ['style-reverse']);
+      // 必载项改不动，也不靠客户端把它塞进勾选表（后端按出厂定义无条件补）。
+      expect(store.toggleBundleSkill('character-prompt', 'prompt-engine'), isFalse);
+      expect(store.chosenFor('character-prompt'), isNot(contains('prompt-engine')));
+    });
+
     test('通配条目不进启用名单，改成后端展开的真名', () {
       // `anima-prompting` 那一组：`anima-*` 在**默认**档，本机装了 2 份。
       const bundle = AiSkillBundle(

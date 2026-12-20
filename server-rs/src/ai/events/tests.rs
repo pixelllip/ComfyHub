@@ -126,7 +126,7 @@ fn close_flushes_the_partial_batch() {
     );
 }
 
-/// 18 个事件类型与契约文档逐字一致（两边各一份常量，靠这条比对）。
+/// 19 个事件类型与契约文档逐字一致（两边各一份常量，靠这条比对）。
 ///
 /// 字符串**逐字写死**（不是从常量反推）：契约是 `docs/run-event-contract.md`，
 /// 拼错一个字母的后果是"客户端一个事件都匹配不上、界面什么都不动"，而两端都不报错。
@@ -148,6 +148,7 @@ fn event_types_match_the_contract() {
             "user.question",
             "user.question.answered",
             "usage.updated",
+            "stats.updated",
             "message.completed",
             "conversation.updated",
             "run.completed",
@@ -159,7 +160,7 @@ fn event_types_match_the_contract() {
     let mut sorted = event_type::ALL.to_vec();
     sorted.sort_unstable();
     sorted.dedup();
-    assert_eq!(sorted.len(), 18, "不许有重复");
+    assert_eq!(sorted.len(), 19, "不许有重复");
     assert_eq!(
         TERMINAL_EVENTS,
         ["run.completed", "run.failed", "run.cancelled"]

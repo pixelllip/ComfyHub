@@ -5,12 +5,14 @@
 pub mod civitai;
 pub mod danbooru;
 pub mod desktop_tools;
+pub mod ask_cards;
 pub mod find_model;
 pub mod mcp;
 pub mod mobile_tools;
 pub mod policy;
 pub mod reference_images;
 pub mod tool_cache;
+pub mod tool_groups;
 // 同上：`tools::tools` 是工具清单那一层的老名字。
 #[allow(clippy::module_inception)]
 pub mod tools;

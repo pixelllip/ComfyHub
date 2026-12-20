@@ -612,6 +612,14 @@ class AiWorkspaceStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 这次 Run 要随请求带走的组合勾选（组合名 → 已勾上的名字）。
+  ///
+  /// 出厂组合还没拉到时返回空表，由后端按出厂默认判定；拉到了就带全量勾选，
+  /// 连"把默认项全部取消"也能如实传到后端，不会退化成默认启用。
+  Map<String, List<String>> bundleChoicesForRun() => {
+    for (final bundle in skillBundles) bundle.name: chosenFor(bundle.name),
+  };
+
   // --- 长期记忆（M6） ----------------------------------------------------
   /// 跨对话保留的偏好 / 约定；每次 Run 由后端注入系统提示。
   AiMemory memory = const AiMemory();
@@ -1710,16 +1718,19 @@ class AiWorkspaceStore extends ChangeNotifier {
       // 本地立即切换为"已回答"：不等 SSE 返回（点击后应即时反馈）。
       // 按 **callId** 定位（提问卡挂在模型那条调用上，见 `user.question` 的注释）；
       // 拿不到 callId（历史消息里答过了）就退回 questionId。
+      //
+      // ⚠ 选项文字必须从**这一题自己的** `options` 里取（不是 `call.question` ——
+      // 那是卡片第一题）。以前按第一题的选项解析下标，多题卡里第 2~4 题的本地
+      // 答案会显示成第 1 题的选项（2026-12-20 用户截图：第 2/3/4 题答案串成
+      // 第一题的那几个角色）。这里先按 questionId 找题，再在 patch 里兜底。
+      final optionLabel = _optionLabelOf(questionId, optionIndex);
       _patchToolCall(
         _callIdForQuestion(questionId) ?? _liveAskCallIdHere() ?? questionId,
         (call) => _applyLocalAnswer(
           call,
           questionId,
-          answer:
-              text ??
-              (optionIndex != null
-                  ? call.question?.options.elementAtOrNull(optionIndex)
-                  : null),
+          // 题目还没进这张卡时先记 null，等 `user.question.answered` 带回原文。
+          answer: text ?? optionLabel,
           optionIndex: optionIndex,
         ),
       );
@@ -1727,7 +1738,7 @@ class AiWorkspaceStore extends ChangeNotifier {
       // 这里补一份本地答案，让卡片当场切成"已回答"（见 [_questionAnswers]）。
       _rememberQuestionAnswer(
         questionId,
-        answer: text ?? _optionLabelOf(questionId, optionIndex),
+        answer: text ?? optionLabel,
         optionIndex: optionIndex,
       );
       notifyListeners();
@@ -3816,6 +3827,7 @@ class AiWorkspaceStore extends ChangeNotifier {
           query: provider.query,
           attachmentIds: ids,
           localAttachments: localAttachments,
+          skillBundles: bundleChoicesForRun(),
         ),
       );
       _activeRuns[convId] = start.runId;
@@ -3941,6 +3953,9 @@ class AiWorkspaceStore extends ChangeNotifier {
     _liveSegments.remove(assistantMessageId);
     _liveToolCalls.remove(assistantMessageId);
     _liveText.remove(assistantMessageId);
+    _liveUsage.remove(assistantMessageId);
+    _liveRunStats.remove(assistantMessageId);
+    _statsFromEvent.remove(assistantMessageId);
     // 一开始就登记一条空串：此时用户马上切走再切回来，`_overlayInflight` 靠它
     // 在库里那份还没这条记录时补出"正在生成的占位"，否则整条回复要等到
     // 第一个字到达才重新出现。
@@ -4084,11 +4099,18 @@ class AiWorkspaceStore extends ChangeNotifier {
             final idx = (event.data['optionIndex'] as num?)?.toInt();
             // 提问卡按 **callId**（拿不到才退回 questionId）更新：答完 → 卡片切成"已回答"。
             // 多问时只标**这一题**：整张卡要等最后一题答完才收（否则输入区会提前让位）。
+            //
+            // 先反查这道题挂在哪条调用上：本地刚把最后一题标成已回答时状态已变 ok，
+            // `_liveAskCallId` 找不到"还在等"的调用了 —— 以前这时回退到 questionId，
+            // 那条 SSE 就改不到卡（最后一题留下本地那份临时答案）。
             _patchToolCall(
-              _liveAskCallId(assistantMessageId) ?? qid,
+              _callIdForQuestion(qid) ??
+                  _liveAskCallId(assistantMessageId) ??
+                  qid,
               (call) =>
                   _applyLocalAnswer(call, qid, answer: ans, optionIndex: idx),
             );
+            _rememberQuestionAnswer(qid, answer: ans, optionIndex: idx);
             _notifyNow();
           case 'tool.completed':
             _upsertToolCall(
@@ -4167,6 +4189,52 @@ class AiWorkspaceStore extends ChangeNotifier {
                       ),
             );
             _notifyNow();
+          // 每个模型节点完成都会发一次（累计值）—— 立即刷新底栏，不等整轮 message.completed。
+          // 载荷就是 AiTokenUsage 的四个字段（平铺，契约 §2）。
+          case 'usage.updated':
+            final usage = AiTokenUsage.fromJson(
+              Map<String, dynamic>.from(event.data),
+            );
+            _liveUsage[assistantMessageId] = usage;
+            final previous = _liveRunStats[assistantMessageId];
+            final nextStats = _statsFromEvent.contains(assistantMessageId)
+                ? (previous ?? AiRunStats.empty)
+                : AiRunStats(
+                    steps: (previous?.steps ?? 0) + 1,
+                    llmMs: previous?.llmMs ?? 0,
+                    toolMs: previous?.toolMs ?? 0,
+                    ttftMs: previous?.ttftMs ?? 0,
+                    ttftSteps: previous?.ttftSteps ?? 0,
+                    decodeMs: previous?.decodeMs ?? 0,
+                    decodeTokens: previous?.decodeTokens ?? 0,
+                    elapsedMs: previous?.elapsedMs ?? 0,
+                    contextTokens: previous?.contextTokens,
+                    contextWindow: previous?.contextWindow,
+                  );
+            _liveRunStats[assistantMessageId] = nextStats;
+            _replaceMessage(
+              assistantMessageId,
+              usage: usage,
+              runStats: nextStats,
+            );
+            if (_ownerOfMessage(assistantMessageId) == conversation?.id) {
+              _notifyNow();
+            }
+          // 节点累计统计（步数 / 耗时 / 上下文占用）；工具完成也会刷新一次耗时。
+          case 'stats.updated':
+            final stats = AiRunStats.fromJson(
+              Map<String, dynamic>.from(event.data),
+            );
+            _statsFromEvent.add(assistantMessageId);
+            _liveRunStats[assistantMessageId] = stats;
+            _replaceMessage(
+              assistantMessageId,
+              usage: _liveUsage[assistantMessageId],
+              runStats: stats,
+            );
+            if (_ownerOfMessage(assistantMessageId) == conversation?.id) {
+              _notifyNow();
+            }
           case 'message.completed':
             completed = true;
             streamed = event.text ?? streamed;
@@ -4189,6 +4257,7 @@ class AiWorkspaceStore extends ChangeNotifier {
                       Map<String, dynamic>.from(event.data['usage'] as Map),
                     )
                   : null,
+              runStats: _liveRunStats[assistantMessageId],
               reasoningEffort: event.data['reasoningEffort']?.toString(),
             );
             _notifyNow();
@@ -4291,6 +4360,13 @@ class AiWorkspaceStore extends ChangeNotifier {
       // 这一刻库里已经是权威（正文 / parts 都落库了）：内存里那份"正在长"的正文功成身退。
       // ⚠ 必须在 _reloadMessages **之后**清 —— 对齐时还要靠它兜"库里没落全"的底。
       _liveText.remove(assistantMessageId);
+      // 当前页面的重读已完成，统计已经合并进 `messages`；后台结束的那条保留到
+      // 下次打开它（[_overlayInflight]）或 [_pruneLiveState] 清孤儿时再收走。
+      if (conversation?.id == conversationId) {
+        _liveUsage.remove(assistantMessageId);
+        _liveRunStats.remove(assistantMessageId);
+        _statsFromEvent.remove(assistantMessageId);
+      }
       _activeRunOwners.remove(assistantMessageId);
       _runUserMessageIds.remove(assistantMessageId);
       _runAskTexts.remove(assistantMessageId);
@@ -4476,6 +4552,7 @@ class AiWorkspaceStore extends ChangeNotifier {
           headers: p.headers,
           query: p.query,
           retryOfRunId: _runIdOf(assistantMessageId),
+          skillBundles: bundleChoicesForRun(),
         ),
       );
       _activeRuns[conv.id] = start.runId;
@@ -4573,6 +4650,18 @@ class AiWorkspaceStore extends ChangeNotifier {
   /// 而库里这条要等**整轮跑完**才有正文 —— 这张表是"切走再切回来"时唯一能救回
   /// 正文的来源（见 [_overlayInflight]）。
   final Map<String, String> _liveText = {};
+
+  /// 正在跑的那条助手消息的实时 token 用量（`usage.updated`）。
+  ///
+  /// 存一份独立于 `messages` 的表：并发会话切走再切回来时，库里那条还没有
+  /// 本轮 usage，[_overlayInflight] 要凭它把底栏统计恢复出来。
+  final Map<String, AiTokenUsage> _liveUsage = {};
+
+  /// 正在跑的那条助手消息的实时节点统计（`stats.updated`）。
+  final Map<String, AiRunStats> _liveRunStats = {};
+
+  /// 这次 Run 已经收到过后端权威的 `stats.updated`（区分老手机 harness 只有 usage 的情况）。
+  final Set<String> _statsFromEvent = {};
 
   // --- 流式实时状态（工具卡 / 思考）---------------------------------------
 
@@ -4746,14 +4835,26 @@ class AiWorkspaceStore extends ChangeNotifier {
   /// 只用于把"点了第几个"记成可读的答案；题目本身仍以选项下标为准。
   String? _optionLabelOf(String questionId, int? optionIndex) {
     if (optionIndex == null) return null;
+    final q = _questionOf(questionId);
+    if (q == null || optionIndex < 0 || optionIndex >= q.options.length) {
+      return null;
+    }
+    return q.options[optionIndex];
+  }
+
+  /// 按 `questionId` 找**这一题**（先实时列表、再历史消息里的 parts）。
+  AiQuestion? _questionOf(String questionId) {
     for (final list in _liveToolCalls.values) {
       for (final call in list) {
         for (final q in call.allQuestions) {
-          if (q.questionId == questionId &&
-              optionIndex >= 0 &&
-              optionIndex < q.options.length) {
-            return q.options[optionIndex];
-          }
+          if (q.questionId == questionId) return q;
+        }
+      }
+    }
+    for (final m in messages) {
+      for (final call in AiToolCallState.listFromParts(m.parts)) {
+        for (final q in call.allQuestions) {
+          if (q.questionId == questionId) return q;
         }
       }
     }
@@ -4828,8 +4929,9 @@ class AiWorkspaceStore extends ChangeNotifier {
     final i = messages.indexWhere((m) => m.id == messageId);
     if (i < 0) return false;
     final message = messages[i];
-    if (!message.bodyTruncated || _loadedBodies.contains(messageId))
+    if (!message.bodyTruncated || _loadedBodies.contains(messageId)) {
       return true;
+    }
     if (_loadingBodies.contains(messageId)) return false;
     _loadingBodies.add(messageId);
     _bodyErrors.remove(messageId);
@@ -5010,6 +5112,9 @@ class AiWorkspaceStore extends ChangeNotifier {
     _liveSegments.removeWhere((k, _) => !ids.contains(k));
     _liveToolCalls.removeWhere((k, _) => !ids.contains(k));
     _liveRevisions.removeWhere((k, _) => !ids.contains(k));
+    _liveUsage.removeWhere((k, _) => !ids.contains(k));
+    _liveRunStats.removeWhere((k, _) => !ids.contains(k));
+    _statsFromEvent.removeWhere((k) => !ids.contains(k));
   }
 
   /// 把内存里"正在长"的那份流式正文盖回刚从库里读出来的清单上（**纯前端合并**）。
@@ -5028,14 +5133,25 @@ class AiWorkspaceStore extends ChangeNotifier {
       for (final id in _liveText.keys)
         if (_activeRunOwners[id] != null) id: _liveText[id] ?? '',
     };
-    if (inflight.isEmpty) return fresh;
+    final hasLiveStats = _liveUsage.isNotEmpty || _liveRunStats.isNotEmpty;
+    if (inflight.isEmpty && !hasLiveStats) return fresh;
     final out = [
       for (final m in fresh)
         if (inflight.containsKey(m.id) && m.status != 'complete')
           // 库里那条要等整轮跑完才有正文，所以还在跑的这一条**不论内容谁长**
           // 都要以内存里那份为准（早先按"内存更长"判断，用户一发出提问、
           // 库里连这条都没落时段里那份是空串，切走再切回来正文就没了）。
-          m.copyWith(text: inflight[m.id]!, status: 'streaming')
+          m.copyWith(
+            text: inflight[m.id]!,
+            status: 'streaming',
+            usage: _liveUsage[m.id] ?? m.usage,
+            runStats: _liveRunStats[m.id] ?? m.runStats,
+          )
+        else if (_liveUsage.containsKey(m.id) ||
+            _liveRunStats.containsKey(m.id))
+          // 手机本地库不保存 `stats.updated`：本轮刚结束、库里那条已是终态时，
+          // 仍要把内存里的节点统计和用量盖回去，底栏不能一闪后又消失。
+          m.copyWith(usage: _liveUsage[m.id], runStats: _liveRunStats[m.id])
         else
           m,
     ];
@@ -5075,6 +5191,8 @@ class AiWorkspaceStore extends ChangeNotifier {
           role: 'assistant',
           status: 'streaming',
           text: entry.value,
+          usage: _liveUsage[entry.key],
+          runStats: _liveRunStats[entry.key],
         ),
       );
       present.add(entry.key);
@@ -5141,6 +5259,7 @@ class AiWorkspaceStore extends ChangeNotifier {
     String? text,
     String? status,
     AiTokenUsage? usage,
+    AiRunStats? runStats,
     String? reasoningEffort,
     List<AiMessagePart>? parts,
   }) {
@@ -5157,6 +5276,7 @@ class AiWorkspaceStore extends ChangeNotifier {
       text: text,
       status: status,
       usage: usage,
+      runStats: runStats,
       reasoningEffort: reasoningEffort,
       parts: parts,
     );

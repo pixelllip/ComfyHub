@@ -427,7 +427,7 @@ class BackendLauncher extends ChangeNotifier {
     }
 
     if (!_resolve()) {
-      return _fail('定位不到运行根目录。请在「设置 → 本地服务」里指定项目根目录。');
+      return _fail('定位不到运行根目录。请把程序放回原来的文件夹，或从项目目录运行。');
     }
     if (serverExe == null) return _fail(_missingExeMessage());
 

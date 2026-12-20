@@ -112,7 +112,14 @@ pub const SCHEMA_SQL: &str = include_str!("../../../db/schema.sqlite.sql");
 /// `prompt_parts` 三列。纯观测，不改行为：下一跑命中率掉下来时，能直接看出
 /// 是"系统提示变了"还是"历史变了"，以及变在哪一段（见 [`crate::ai::runs`] 的
 /// [`crate::ai::runs::record_fingerprint`]）。
-pub const SCHEMA_VERSION: i64 = 17;
+///
+/// 2026-12-20 由 17 提到 18：**提问卡选项指向库记录的快照** —— `ai_questions` 加
+/// `option_cards_json`（与 `options_json` 一一对应；null = 这一项没有卡片）。
+///
+/// 2026-12-20 由 18 提到 19：**Skills 目录的追加式投影** —— 新表 `ai_skill_catalogs`，
+/// 把目录从系统提示前缀里搬出来，变化时追加一条替换消息；老库靠版本号 bump 后的
+/// 收敛式 DDL 建表（`CREATE TABLE IF NOT EXISTS`），无需补列。
+pub const SCHEMA_VERSION: i64 = 19;
 
 /// **"这一列必须存在"的声明式清单**（2026-09-30 起）。
 ///
@@ -263,6 +270,14 @@ const NEW_COLUMNS: &[(&str, &str, &str)] = &[
         "ai_runs",
         "prompt_parts",
         "ALTER TABLE ai_runs ADD COLUMN prompt_parts TEXT NULL",
+    ),
+    // 提问选项指向库记录（2026-12-20）：`optionCards` 是提问那一刻的只读快照数组，
+    // 与 `options_json` 一一对应（null = 这一项没有卡片）。可空列 → 老库补上后全是 NULL，
+    // 旧提问一个字节都不变。
+    (
+        "ai_questions",
+        "option_cards_json",
+        "ALTER TABLE ai_questions ADD COLUMN option_cards_json TEXT NULL",
     ),
 ];
 

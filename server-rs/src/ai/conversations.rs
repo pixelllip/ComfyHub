@@ -113,6 +113,12 @@ pub struct AiMessageDto {
     /// token 用量（`usage_json` 列），原样 JSON 对象
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Value>,
+    /// 最近一个 Run 的累计节点统计（来自 `stats.updated` 事件）。
+    ///
+    /// 不新增数据库列：事件表本来就原样保存了每个节点的统计，
+    /// 这里只在读消息时回填最新一份，供会话重新打开后恢复底栏数值。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stats: Option<Value>,
     /// 失败原因：**只有 `status = 'failed'` 且有对应 Run 时才出现**
     /// （由 [`list_messages`] 从 `ai_runs` 挂回来，`message_from_row` 里恒为 `None`）。
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -448,6 +454,33 @@ pub(crate) fn list_messages_full(
                     message.failure = Some(failure);
                 }
             }
+
+            // 每个助手消息挂回最近一次 Run 最新的 `stats.updated`。同一消息被重试复用时，
+            // 后创建的 Run 覆盖前一次，保证读到的就是当前这条消息的统计。
+            let mut stmt = conn.prepare(
+                "SELECT r.assistant_message_id,
+                        (SELECT payload_json FROM ai_run_events e
+                          WHERE e.run_id = r.id AND e.event_type = 'stats.updated'
+                          ORDER BY e.seq DESC LIMIT 1) AS stats_json
+                   FROM ai_runs r
+                   JOIN ai_messages m ON m.id = r.assistant_message_id
+                  WHERE m.conversation_id = ?1 AND r.assistant_message_id IS NOT NULL
+                  ORDER BY r.created_at, r.id",
+            )?;
+            let mut rows = stmt.query(rusqlite::params![conversation_id])?;
+            while let Some(row) = rows.next()? {
+                let message_id: Option<String> = row.get("assistant_message_id")?;
+                let Some(message_id) = message_id.filter(|id| !id.is_empty()) else {
+                    continue;
+                };
+                let stats_json: Option<String> = row.get("stats_json")?;
+                let Some(stats) = parse_json_object(stats_json.as_deref()) else {
+                    continue;
+                };
+                if let Some(message) = messages.iter_mut().find(|m| m.id == message_id) {
+                    message.stats = Some(stats);
+                }
+            }
             Ok(Some(messages))
         })?
         .ok_or_else(|| conversation_missing(conversation_id))
@@ -490,6 +523,7 @@ pub fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AiMessageDt
         model_id: row.get("model_id")?,
         provider_response_id: row.get("provider_response_id")?,
         usage: parse_json_object(row.get::<_, Option<String>>("usage_json")?.as_deref()),
+        stats: None,
         // 失败原因不在消息表里（在 `ai_runs`）：由 `list_messages` 统一挂回来
         failure: None,
         parts: Vec::new(),

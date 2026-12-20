@@ -37,6 +37,10 @@ const _q2 = 'q-2';
 const _q3 = 'q-3';
 const _q2Options = ['1024x1536', '1536x1024'];
 
+/// 超过旧快照 6000 字上限的长正文：必须原样显示，不能带省略号。
+final String _longCardPrompt =
+    '${List.filled(800, '角色细节很长的自然语言描述').join('，')}。全文结尾不能丢。';
+
 /// 按真实 SSE 格式拼事件（冒号后必须有空格）。
 String _sse(int seq, String type, String dataJson) =>
     'id: $seq\nevent: $type\ndata: $dataJson\n\n';
@@ -54,7 +58,12 @@ final List<String> skipped = [];
 ///  - `question` 是**内层对象**：`PendingQuestion.toJson()` 整份塞在 `question` 键下，
 ///    外面只多一个 `runId`。
 /// 老形状：`PendingQuestion` 的字段**平铺**在 data 顶层（`question` 是问题文字那个字符串）。
-String _askPayload({required bool nested, bool withImages = false}) {
+String _askPayload({
+  required bool nested,
+  bool withImages = false,
+  bool withCards = false,
+  bool withRichCard = false,
+}) {
   final q = <String, dynamic>{
     'questionId': _questionId,
     'runId': 'r1',
@@ -70,6 +79,57 @@ String _askPayload({required bool nested, bool withImages = false}) {
       'imageUrl': '/api/ai/attachments/crop-1/file',
       'optionImages': ['/api/ai/attachments/opt-1/file', ''],
     },
+    // 2026-12-20：选项指向本机库里已录入的记录（只读快照由后端生成）。
+    if (withCards)
+      'optionCards': [
+        {
+          'kind': 'style_card',
+          'id': 5,
+          'title': '灰蓝·哑光细线',
+          'preview': '灰蓝色调、哑光细线与柔和逆光。',
+          'sections': [
+            {'label': '正面提示词', 'value': '灰蓝色调、哑光细线与柔和逆光。'},
+            {'label': '负面提示词', 'value': '不要过曝'},
+          ],
+        },
+        null,
+      ],
+    if (withRichCard)
+      'optionCards': [
+        {
+          'kind': 'character_card',
+          'id': 7,
+          'title': '长文角色卡',
+          'preview': _longCardPrompt,
+          'examples': [
+            {
+              'id': 101,
+              'kind': 'IMAGE',
+              'title': '竖图示例',
+              'width': 1024,
+              'height': 1536,
+              'thumbUrl': '/api/media/101/thumb',
+              'fileUrl': '/api/media/101/file',
+              'nsfw': false,
+            },
+            {
+              'id': 102,
+              'kind': 'IMAGE',
+              'title': '横图示例',
+              'width': 1536,
+              'height': 1024,
+              'thumbUrl': '/api/media/102/thumb',
+              'fileUrl': '/api/media/102/file',
+              'nsfw': false,
+            },
+          ],
+          'sections': [
+            {'label': '正面提示词', 'value': _longCardPrompt},
+            {'label': '负面提示词', 'value': '模糊、变形'},
+          ],
+        },
+        null,
+      ],
   };
   return jsonEncode(nested ? {'runId': 'r1', 'question': q} : q);
 }
@@ -168,6 +228,8 @@ String _body({
   bool nested = true,
   bool paged = false,
   bool withImages = false,
+  bool withCards = false,
+  bool withRichCard = false,
 }) =>
     _sse(0, 'run.started', '{"runId":"r1"}') +
     _sse(1, 'message.started', '{"messageId":"a1"}') +
@@ -178,7 +240,12 @@ String _body({
         : _sse(
             3,
             'user.question',
-            _askPayload(nested: nested, withImages: withImages),
+            _askPayload(
+              nested: nested,
+              withImages: withImages,
+              withCards: withCards,
+              withRichCard: withRichCard,
+            ),
           )) +
     _askCompleted();
 
@@ -236,6 +303,12 @@ class _Fake {
 
   /// true = 提问带图（题目配图 + 第一个选项的示意图）。
   bool withImages = false;
+
+  /// true = 第一个选项指向库里的一张画风卡（带只读快照）。
+  bool withCards = false;
+
+  /// true = 第一个选项指向一张长文角色卡（全文 + 两张不同比例的示例图）。
+  bool withRichCard = false;
 
   List<Map<String, dynamic>> _messages() => [
     {
@@ -324,6 +397,8 @@ class _Fake {
             nested: !flatQuestionPayload,
             paged: paged,
             withImages: withImages,
+            withCards: withCards,
+            withRichCard: withRichCard,
           ),
         ),
         200,
@@ -448,11 +523,7 @@ void main() {
       const Key('ask-answer-submit'),
     ]) {
       final rect = tester.getRect(find.byKey(key));
-      expect(
-        rect.bottom,
-        lessThanOrEqualTo(limit),
-        reason: '$key 必须完整落在键盘上方',
-      );
+      expect(rect.bottom, lessThanOrEqualTo(limit), reason: '$key 必须完整落在键盘上方');
       expect(rect.top, greaterThanOrEqualTo(0));
     }
   });
@@ -500,11 +571,7 @@ void main() {
 
     final decoration =
         tester.widget<Container>(card).decoration as BoxDecoration;
-    expect(
-      decoration.border,
-      isNotNull,
-      reason: '提问卡必须有描边（之前被删的就是它）',
-    );
+    expect(decoration.border, isNotNull, reason: '提问卡必须有描边（之前被删的就是它）');
     expect((decoration.border! as Border).top.width, greaterThan(0));
 
     // 卡片的底色不能和它所在的气泡同色：同色时描边之外没有任何区分。
@@ -820,11 +887,7 @@ void main() {
       findsNothing,
       reason: '破图图标会让用户以为附件坏了',
     );
-    expect(
-      find.text(_options[0]),
-      findsOneWidget,
-      reason: '文字与序号照旧，作答不受影响',
-    );
+    expect(find.text(_options[0]), findsOneWidget, reason: '文字与序号照旧，作答不受影响');
     expect(find.byKey(const Key('ask-answer-field')), findsOneWidget);
   });
 
@@ -872,5 +935,137 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
 
     expect(answered.single['optionIndex'], 0, reason: '点文字这一带还是作答');
+  });
+
+  // 2026-12-20：问"本机库里已录入的东西"时，选项可指向那条记录的只读快照。
+  // 选项上直接看到卡名 + 摘要；点预览看详情不算作答，点选项文字才作答。
+  testWidgets('选项指向库记录：显示只读快照预览，点预览看详情不算作答', (tester) async {
+    final store = await _openAsk(
+      tester,
+      _Fake()..withCards = true,
+      size: const Size(1400, 1200),
+    );
+
+    final preview = find.byKey(
+      const ValueKey('ask-card-snapshot-style_card-5'),
+    );
+    expect(preview, findsOneWidget, reason: '选项里要画那张画风卡的只读快照预览');
+    expect(find.text('画风卡 · 灰蓝·哑光细线'), findsOneWidget);
+    expect(find.text('灰蓝色调、哑光细线与柔和逆光。'), findsOneWidget);
+    expect(find.byKey(const Key('ask-option-image-0')), findsNothing);
+
+    await tester.ensureVisible(preview);
+    await tester.pumpAndSettle();
+    await tester.tap(preview);
+    await tester.pumpAndSettle();
+
+    expect(find.text('负面提示词'), findsOneWidget, reason: '点开能看快照详情');
+    expect(find.text('不要过曝'), findsOneWidget);
+    expect(answered, isEmpty, reason: '看预览不能被当成选了这一项');
+    expect(store.pendingQuestion, isNotNull, reason: '题目还在等回答');
+
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+    expect(find.text('不要过曝'), findsNothing);
+
+    await tester.tap(find.text(_options[0]));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(answered.single['optionIndex'], 0, reason: '点文字这一带仍然作答');
+  });
+
+  testWidgets('选项库记录快照：全文不省略，示例图按真实比例在预览与详情都显示', (
+    tester,
+  ) async {
+    await _openAsk(
+      tester,
+      _Fake()..withRichCard = true,
+      size: const Size(1400, 1400),
+    );
+
+    final preview = find.byKey(
+      const ValueKey('ask-card-snapshot-character_card-7'),
+    );
+    expect(preview, findsOneWidget, reason: '选项里要画那张角色卡的只读快照预览');
+    expect(find.text('角色卡 · 长文角色卡'), findsOneWidget);
+    expect(
+      find.text(_longCardPrompt),
+      findsOneWidget,
+      reason: '快照预览也要显示全文，不能拿省略号截断',
+    );
+
+    final vertical = find.byKey(
+      const ValueKey('ask-card-example-character_card-7-101-0'),
+    );
+    final horizontal = find.byKey(
+      const ValueKey('ask-card-example-character_card-7-102-1'),
+    );
+    expect(vertical, findsOneWidget, reason: '第一张示例图要画在卡片预览里');
+    expect(horizontal, findsOneWidget, reason: '第二张示例图也要画在卡片预览里');
+    final verticalRatio = tester.widget<AspectRatio>(
+      find.descendant(of: vertical, matching: find.byType(AspectRatio)),
+    );
+    final horizontalRatio = tester.widget<AspectRatio>(
+      find.descendant(of: horizontal, matching: find.byType(AspectRatio)),
+    );
+    expect(verticalRatio.aspectRatio, closeTo(1024 / 1536, 1e-6));
+    expect(horizontalRatio.aspectRatio, closeTo(1536 / 1024, 1e-6));
+    expect(
+      tester.getSize(vertical).height,
+      greaterThan(tester.getSize(vertical).width),
+      reason: '竖图容器不能被框成 1:1',
+    );
+    expect(
+      tester.getSize(horizontal).width,
+      greaterThan(tester.getSize(horizontal).height),
+      reason: '横图容器不能被框成 1:1',
+    );
+
+    await tester.ensureVisible(preview);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('角色卡 · 长文角色卡'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('负面提示词'), findsOneWidget);
+    expect(find.text('模糊、变形'), findsOneWidget);
+    expect(
+      find.text(_longCardPrompt),
+      findsNWidgets(2),
+      reason: '详情弹窗里也要有全文（预览仍在弹窗后面）',
+    );
+    final detailVertical = find.byKey(
+      const ValueKey('ask-card-detail-example-character_card-7-101-0'),
+    );
+    final detailHorizontal = find.byKey(
+      const ValueKey('ask-card-detail-example-character_card-7-102-1'),
+    );
+    expect(detailVertical, findsOneWidget);
+    expect(detailHorizontal, findsOneWidget);
+    expect(
+      tester
+          .widget<AspectRatio>(
+            find.descendant(
+              of: detailVertical,
+              matching: find.byType(AspectRatio),
+            ),
+          )
+          .aspectRatio,
+      closeTo(1024 / 1536, 1e-6),
+    );
+    expect(
+      tester
+          .widget<AspectRatio>(
+            find.descendant(
+              of: detailHorizontal,
+              matching: find.byType(AspectRatio),
+            ),
+          )
+          .aspectRatio,
+      closeTo(1536 / 1024, 1e-6),
+    );
+
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+    expect(find.text('负面提示词'), findsNothing);
   });
 }

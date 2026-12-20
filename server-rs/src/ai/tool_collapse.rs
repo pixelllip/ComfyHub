@@ -29,10 +29,16 @@
 //! `load_skill` 平均 1.5 万 / 最长 4.7 万（读一次就该收）、`search_style_cards` 平均 1.4 万。
 
 /// 超过这个字符数才算"大工具结果"。
-pub const CHARS: usize = 8_000;
+///
+/// 2026-12-20：真库按 8k 模拟后有效工具结果仍有 7.16M 字符，其中 74% 是 ≤8k、
+/// 永远不会被收的"中等结果"。降到 4k 后同一批数据模拟 7.16M → 4.40M（−39%）。
+pub const CHARS: usize = 4_000;
 
 /// 降级后保留的开头字符数。
-pub const HEAD: usize = 1_200;
+///
+/// 1,200 → 800：摘要仍保留"是谁的结果、原文多长、怎么取回"，但不再占掉
+/// 一次中型工具结果的大半。与 [`CHARS`] 一起改，估算走同一函数。
+pub const HEAD: usize = 800;
 
 /// 不降级的工具：用户的话（提问 / 追问的作答）与这一跑的状态。
 pub const EXEMPT: [&str; 3] = ["ask_user_question", "ask_follow_up", "session_state"];

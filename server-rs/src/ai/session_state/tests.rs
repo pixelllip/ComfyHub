@@ -460,3 +460,41 @@ fn 自检闸门_登记幂等_带证据才能过_换任务清账() {
     apply_update(&mut state, &switched).unwrap();
     assert!(state.gates.is_empty(), "换任务后旧闸门应当清掉");
 }
+
+#[test]
+fn 无变化的更新不算变化_增量回执不回显整份状态() {
+    let mut state = SessionState::default();
+    let first = serde_json::json!({
+        "task": "整理这组图",
+        "plan": [{"step": "确认角色卡", "status": "done"}, {"step": "出图", "status": "doing"}],
+        "facts": {"底模": "krea2", "尺寸": "1024x1024"}
+    });
+    apply_update(&mut state, &first).unwrap();
+    let before = state.clone();
+
+    // 同样的语义内容再写一次：事实的 source / at 会变，但内容没变。
+    apply_update(&mut state, &first).unwrap();
+    assert!(
+        same_content(&before, &state),
+        "只有事实的来源/时间变了，不算内容变化"
+    );
+
+    // 只改一条事实：回执只说这一条，不把整份状态抄回来。
+    let second = serde_json::json!({ "facts": {"底模": "anima"} });
+    apply_update(&mut state, &second).unwrap();
+    let delta = render_update_delta(&before, &state);
+    assert!(delta.contains("更新 底模"), "{delta}");
+    assert!(delta.contains("当前共 2 条"), "{delta}");
+    assert!(!delta.contains("整理这组图"), "不该回显没变的任务：{delta}");
+    assert!(!delta.contains("确认角色卡"), "不该回显没变的计划：{delta}");
+    assert!(!delta.contains("尺寸"), "不该回显没变的事实：{delta}");
+
+    // 只改计划：回执给当前进度，不给整份计划列表。
+    let third = serde_json::json!({
+        "plan": [{"step": "确认角色卡", "status": "done"}, {"step": "出图", "status": "done"}]
+    });
+    apply_update(&mut state, &third).unwrap();
+    let delta = render_update_delta(&before, &state);
+    assert!(delta.contains("计划已更新：计划全部完成（2/2）"), "{delta}");
+    assert!(!delta.contains("确认角色卡"), "{delta}");
+}

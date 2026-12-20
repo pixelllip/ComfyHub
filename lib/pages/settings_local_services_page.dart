@@ -16,7 +16,7 @@ import '../widgets/settings_switch_row.dart';
 /// 「本地服务（后端 + 数据库）」子页。
 ///
 /// 2026-11-05 从设置首页搬出来：这一块原来一张卡里塞了 3 个开关 + 状态 + 4 个
-/// 服务动作 + 运行根目录 + 后端地址，属于"超过两项就该收进子界面"的典型。
+/// 服务动作 + 后端地址，属于"超过两项就该收进子界面"的典型。
 /// 现在它同时收编了原来独立的「后端服务」卡（地址 / 测试连接 / 存储目录）——
 /// 这两件事本来就是同一个进程的两面。
 class LocalServicesSettingsPage extends StatefulWidget {
@@ -32,7 +32,6 @@ class LocalServicesSettingsPage extends StatefulWidget {
 
 class _LocalServicesSettingsPageState extends State<LocalServicesSettingsPage> {
   late final TextEditingController _urlController;
-  late final TextEditingController _projectRootController;
 
   /// 地址框的焦点：**只有它没被编辑时才跟着真实地址同步**。
   final FocusNode _urlFocus = FocusNode();
@@ -59,9 +58,6 @@ class _LocalServicesSettingsPageState extends State<LocalServicesSettingsPage> {
     // 后端重启会更换端口（自动分配），地址变化时输入框需同步 —— 否则界面显示
     // 的是上一轮的**失效地址**，据此排查会得到错误结论。
     settings.addListener(_syncUrlField);
-    _projectRootController = TextEditingController(
-      text: settings.projectRoot ?? BackendLauncher.detectProjectRoot() ?? '',
-    );
     // 进页就读一次：`probe` 为假，后端只读配置、不发请求。
     WidgetsBinding.instance.addPostFrameCallback((_) => _loadOutbound());
   }
@@ -71,7 +67,6 @@ class _LocalServicesSettingsPageState extends State<LocalServicesSettingsPage> {
     _settings.removeListener(_syncUrlField);
     _urlFocus.dispose();
     _urlController.dispose();
-    _projectRootController.dispose();
     super.dispose();
   }
 
@@ -455,55 +450,6 @@ class _LocalServicesSettingsPageState extends State<LocalServicesSettingsPage> {
           id: 'storage',
           estimatedHeight: 420,
           child: StorageCard(),
-        ),
-        SettingsSection(
-          title: '运行根目录',
-          id: 'root',
-          estimatedHeight: 190,
-          child: Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    settings.projectRoot ?? '未定位到项目目录',
-                    style: theme.textTheme.bodyMedium,
-                  ),
-                  const SizedBox(height: 6),
-                  // 按钮组用 `Wrap`：窄窗口下两枚按钮的自然宽度加起来比卡片还宽。
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    children: [
-                      TextButton.icon(
-                        onPressed: () {
-                          _projectRootController.text =
-                              BackendLauncher.detectProjectRoot() ?? '';
-                        },
-                        icon: const Icon(Icons.search, size: 18),
-                        label: const Text('自动探测'),
-                      ),
-                      TextButton.icon(
-                        onPressed: () async {
-                          final messenger = ScaffoldMessenger.of(context);
-                          await settings.setProjectRoot(
-                            _projectRootController.text,
-                          );
-                          if (!mounted) return;
-                          messenger.showSnackBar(
-                            const SnackBar(content: Text('运行根目录已保存')),
-                          );
-                        },
-                        icon: const Icon(Icons.save_outlined, size: 18),
-                        label: const Text('保存'),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
         ),
         SettingsSection(
           title: '后端地址',

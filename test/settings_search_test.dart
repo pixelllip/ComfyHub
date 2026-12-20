@@ -98,6 +98,8 @@ void main() {
     );
     expect(mobile.map((e) => e.title), contains('本机数据与同步'));
     expect(mobile.map((e) => e.title), isNot(contains('本地服务（后端 + 数据库）')));
+    // 运行根目录没有手动设置卡片，搜索里也不能再把它引到一个不存在的区块。
+    expect(entries.map((e) => e.title), isNot(contains('运行根目录')));
   });
 
   testWidgets('从搜索结果进入目标页，返回时先回到搜索结果页', (tester) async {

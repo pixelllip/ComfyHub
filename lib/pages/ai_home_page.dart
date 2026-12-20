@@ -26,12 +26,14 @@ import '../core/theme.dart';
 import '../models/models.dart';
 import '../models/ai_models.dart';
 import '../state/ai_workspace_store.dart';
+import '../widgets/ai_composer_stats.dart';
 import '../widgets/ai_pending_banner.dart';
 import '../widgets/app_menu.dart';
 import '../widgets/attachment_menu.dart';
 import '../widgets/attachment_preview.dart';
 import '../widgets/common.dart' show FilterChipRow;
 import '../widgets/context_menu.dart' show ContextMenuScope;
+import '../widgets/edge_swipe_detector.dart';
 import '../widgets/extent_cached_list_view.dart';
 import '../widgets/m3.dart';
 import '../widgets/markdown_view.dart';
@@ -59,6 +61,7 @@ export 'skill_detail_dialog.dart'
 
 part 'ai_home_ask_card.dart';
 part 'ai_home_context_panel.dart';
+part 'ai_home_media_examples.dart';
 part 'ai_home_model_picker.dart';
 
 /// 后端给的相对地址（`/api/ai/attachments/...`）→ 可直接给 `Image.network` 的绝对地址。
@@ -140,7 +143,7 @@ Future<void> showGalleryMediaMentionDialog(
   final width = (snapshot['width'] as num?)?.toInt();
   final height = (snapshot['height'] as num?)?.toInt();
   final size = width != null && height != null ? '$width×$height' : '';
-  final nsfw = snapshot['nsfw'] == true;
+  final preview = _exampleFromGallerySnapshot(snapshot, store);
 
   Widget info(String label, String value) => Padding(
     padding: const EdgeInsets.only(bottom: 8),
@@ -170,15 +173,24 @@ Future<void> showGalleryMediaMentionDialog(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              if (id != null) ...[
-                Center(
-                  child: _GalleryMediaThumb(
-                    store: store,
-                    mediaId: id,
-                    kind: kind,
-                    nsfw: nsfw,
-                    size: 200,
-                  ),
+              if (preview != null) ...[
+                _AiMediaExampleTile(
+                  key: ValueKey('gallery-mention-image-$id'),
+                  frameKey: ValueKey('gallery-mention-image-frame-$id'),
+                  data: preview,
+                  maxWidth: 520,
+                  maxHeight: 360,
+                  large: true,
+                  onTap:
+                      preview.isVideo ||
+                          preview.isAudio ||
+                          preview.imageUrl == null
+                      ? null
+                      : () => showImagePreview(
+                          ctx,
+                          url: preview.fullUrl ?? preview.imageUrl!,
+                          headers: attachmentPreviewHeaders(),
+                        ),
                 ),
                 const SizedBox(height: 12),
               ],
@@ -198,93 +210,6 @@ Future<void> showGalleryMediaMentionDialog(
       ],
     ),
   );
-}
-
-/// 画廊产物缩略图：图片走 `/thumb`，视频走 `/poster`，音频只有图标；
-/// 与消息附件一样随身带配对令牌，否则局域网下的设备会看到破图。
-class _GalleryMediaThumb extends StatelessWidget {
-  final AiWorkspaceStore store;
-  final int mediaId;
-  final String kind;
-  final bool nsfw;
-  final double size;
-
-  const _GalleryMediaThumb({
-    required this.store,
-    required this.mediaId,
-    required this.kind,
-    required this.nsfw,
-    required this.size,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final upper = kind.toUpperCase();
-    final url = _urlFor(upper);
-    final radius = (size / 7).clamp(6.0, 16.0).toDouble();
-    final fallback = Container(
-      color: AppSurfaces.fill(theme.colorScheme),
-      child: Center(
-        child: Icon(
-          switch (upper) {
-            'AUDIO' => Icons.graphic_eq,
-            'VIDEO' => Icons.movie_outlined,
-            _ => Icons.image_not_supported_outlined,
-          },
-          size: size * 0.35,
-          color: theme.colorScheme.outline,
-        ),
-      ),
-    );
-    final image = url == null
-        ? fallback
-        : Stack(
-            fit: StackFit.expand,
-            children: [
-              Image.network(
-                url,
-                headers: attachmentPreviewHeaders(),
-                fit: BoxFit.cover,
-                cacheWidth: (size * MediaQuery.devicePixelRatioOf(context))
-                    .round()
-                    .clamp(1, 512),
-                filterQuality: FilterQuality.low,
-                errorBuilder: (_, _, _) => fallback,
-              ),
-              if (upper == 'VIDEO')
-                Center(
-                  child: Icon(
-                    Icons.play_arrow_rounded,
-                    color: Colors.white,
-                    size: size * 0.45,
-                    shadows: const [
-                      Shadow(blurRadius: 3, color: Colors.black87),
-                    ],
-                  ),
-                ),
-            ],
-          );
-    return SizedBox(
-      width: size,
-      height: size,
-      child: NsfwBlur(
-        nsfw: nsfw,
-        revealKey: 'media:$mediaId',
-        borderRadius: BorderRadius.circular(radius),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(radius),
-          child: image,
-        ),
-      ),
-    );
-  }
-
-  String? _urlFor(String upper) {
-    if (upper == 'IMAGE') return store.mediaThumbUrlFor(mediaId);
-    if (upper == 'VIDEO') return store.mediaPosterUrlFor(mediaId);
-    return null;
-  }
 }
 
 /// 一张 `.json` 附件 → 工作流蓝图（发送前可编辑 / 发送后只读）。
@@ -372,7 +297,8 @@ const _characterSheetPrompt =
 ///
 /// 宽屏三栏：会话列表 | 消息 + 输入 | ComfyUI 与上下文。
 /// 窄屏：会话列表进抽屉，状态栏进底部 Sheet（入口在标题栏，**不用 FAB** ——
-/// FAB 会盖住输入区的「发送」按钮），输入区**始终可见**。
+/// FAB 会盖住输入区的「发送」按钮），输入区**始终可见**。两侧栏还可以从
+/// 屏幕左右 16% 的边缘向内滑出（见 [EdgeSwipeDetector]）。
 class AiHomePage extends StatefulWidget {
   const AiHomePage({super.key, this.extentCache});
 
@@ -386,6 +312,8 @@ class AiHomePage extends StatefulWidget {
 class _AiHomePageState extends State<AiHomePage> {
   final _input = TextEditingController();
   final _inputFocus = FocusNode();
+  /// 窄屏 Scaffold 的 key：边缘手势要从 State 里调 `openDrawer()`。
+  final _scaffoldKey = GlobalKey<ScaffoldState>();
   // 懒构建下也保持滑块稳定：见 `_StickyScrollController` 的注释。
   final _scroll = _StickyScrollController();
   bool _loaded = false;
@@ -895,6 +823,7 @@ class _AiHomePageState extends State<AiHomePage> {
       final conversationPaneColor = AppSurfaces.sidebar(scheme);
       final contextPaneColor = AppSurfaces.sidebar(scheme);
       return Scaffold(
+        key: _scaffoldKey,
         body: LayoutBuilder(
           builder: (context, constraints) {
             final bodyWidth = constraints.maxWidth;
@@ -959,7 +888,14 @@ class _AiHomePageState extends State<AiHomePage> {
                   },
                   onDragEnd: _savePaneWidths,
                 ),
-                Expanded(child: ContextMenuScope(child: thread)),
+                Expanded(
+                  child: EdgeSwipeDetector(
+                    onSwipeFromRight: showPanel
+                        ? null
+                        : () => _showContextSheet(context),
+                    child: ContextMenuScope(child: thread),
+                  ),
+                ),
                 if (showPanel) ...[
                   _PaneResizeHandle(
                     key: const Key('ai-context-resize'),
@@ -995,8 +931,13 @@ class _AiHomePageState extends State<AiHomePage> {
     }
 
     return Scaffold(
+      key: _scaffoldKey,
       drawer: Drawer(child: SafeArea(child: conversationList)),
-      body: ContextMenuScope(child: thread),
+      body: EdgeSwipeDetector(
+        onSwipeFromLeft: _openConversationDrawer,
+        onSwipeFromRight: () => _showContextSheet(context),
+        child: ContextMenuScope(child: thread),
+      ),
     );
   }
 
@@ -1007,7 +948,14 @@ class _AiHomePageState extends State<AiHomePage> {
     settings.setAiContextPaneWidth(_contextPaneWidth);
   }
 
-  /// 手机上「上下文与状态」面板（模型能力 / ComfyUI / Skills / 长期记忆）。
+  /// 从屏幕左缘横滑时打开会话抽屉（手机布局才有抽屉）。
+  void _openConversationDrawer() {
+    final scaffold = _scaffoldKey.currentState;
+    if (scaffold == null || scaffold.isDrawerOpen) return;
+    scaffold.openDrawer();
+  }
+
+  /// 手机上「上下文与状态」面板（实时进度 / ComfyUI / Skills / 长期记忆）。
   ///
   /// ⚠ 入口名称必须与内容一致：此前名为「ComfyUI 状态」，但面板中 ComfyUI 只占
   /// 其中一张卡，进入后与名称不符。现在顶栏菜单为「ComfyUI 与上下文」、
@@ -1031,7 +979,7 @@ class _AiHomePageState extends State<AiHomePage> {
                 children: [
                   Text('上下文与状态', style: theme.textTheme.titleMedium),
                   Text(
-                    '模型能力 · ComfyUI · Skills · 长期记忆',
+                    '实时进度 · ComfyUI · Skills · 长期记忆',
                     style: theme.textTheme.labelSmall?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
@@ -2723,6 +2671,15 @@ class _MessageBubble extends StatelessWidget {
       );
       return;
     }
+    final examples = <_AiMediaExampleData>[
+      if (kind != 'skill' && snapshot['examples'] is List)
+        for (final item in snapshot['examples'] as List)
+          if (item is Map)
+            _exampleFromAsk(
+              AiAskCardExample.fromJson(Map<String, dynamic>.from(item)),
+              apiBase.isNotEmpty ? apiBase : store.baseUrl,
+            ),
+    ];
     final title = kind == 'skill'
         ? '技能 · $name'
         : kind == 'style_card'
@@ -2760,6 +2717,17 @@ class _MessageBubble extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (examples.isNotEmpty) ...[
+                  _AiMediaExampleWrap(
+                    examples: examples,
+                    maxWidth: 500,
+                    maxHeight: 300,
+                    large: true,
+                    openPreviewOnTap: true,
+                    keyPrefix: 'mention-detail-example-$kind-$name',
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 if (kind == 'skill') ...[
                   if ((payload['version'] as String?)?.isNotEmpty ?? false)
                     Text('版本 ${payload['version']}'),
@@ -5340,6 +5308,20 @@ class _ComposerState extends State<_Composer> {
     'prompt': card.prompt,
     'negative': card.negative,
     'updatedAt': card.updatedAt,
+    'examples': [
+      for (final example in card.examples)
+        {
+          'id': example.id,
+          'kind': example.kind.wire,
+          'title': example.title,
+          'originalName': example.originalName,
+          'width': example.width,
+          'height': example.height,
+          'nsfw': example.nsfw,
+          'fileUrl': example.fileUrl,
+          'thumbUrl': example.thumbUrl,
+        },
+    ],
   };
 
   /// 菜单中列出的 skills：只列**可调用**且已启用的（`/` 表示显式调用）。
@@ -5735,7 +5717,7 @@ class _ComposerState extends State<_Composer> {
               ],
             ),
             // 本对话的 token 汇总：输入区**最底部**单独一行、贴右（见上面 ⑤）。
-            ..._composerFooterSummary(store, theme),
+            ..._composerFooterSummary(store),
           ],
         ),
       ),
@@ -6359,15 +6341,16 @@ class _ComposerState extends State<_Composer> {
           '${media.kind.label}$size',
           if (original.isNotEmpty) original,
         ].join(' · ');
+        final preview = _exampleFromMediaAsset(media, widget.store);
         return ListTile(
           dense: true,
           visualDensity: VisualDensity.compact,
-          leading: _GalleryMediaThumb(
-            store: widget.store,
-            mediaId: media.id,
-            kind: media.kind.wire,
-            nsfw: media.nsfw,
-            size: 44,
+          leading: _AiMediaExampleTile(
+            key: ValueKey('gallery-preview-${media.id}'),
+            frameKey: ValueKey('gallery-preview-frame-${media.id}'),
+            data: preview,
+            maxWidth: 88,
+            maxHeight: 44,
           ),
           title: Text(
             galleryMediaMentionName(media),
@@ -6451,13 +6434,69 @@ class _ComposerState extends State<_Composer> {
         final selected = _cardsStyled
             ? identical(card, _styleCard)
             : _characterCards.any((c) => c.id == card.id);
+        final examples = _examplesFromCard(card.examples, widget.store);
+        final icon = Icon(
+          _cardsStyled ? Icons.palette_outlined : Icons.badge_outlined,
+          size: 18,
+        );
+        if (examples.isNotEmpty) {
+          // 有示例图的卡：列表项本身就把示例图铺出来（不是只有点进详情才看得到）。
+          return InkWell(
+            key: ValueKey('card-picker-row-${card.id}'),
+            onTap: () => _chooseCard(card),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 6, 12, 6),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(padding: const EdgeInsets.only(top: 2), child: icon),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          card.name,
+                          style: theme.textTheme.labelMedium,
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          (card.prompt ?? '（正面提示词还空着）').replaceAll(
+                            '\n',
+                            ' ',
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall,
+                        ),
+                        const SizedBox(height: 6),
+                        _AiMediaExampleWrap(
+                          examples: examples,
+                          maxWidth: 140,
+                          maxHeight: 56,
+                          keyPrefix: 'card-example-${card.id}',
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (selected)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 6),
+                      child: Icon(
+                        Icons.check,
+                        size: 18,
+                        color: theme.colorScheme.primary,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          );
+        }
         return ListTile(
           dense: true,
           visualDensity: VisualDensity.compact,
-          leading: Icon(
-            _cardsStyled ? Icons.palette_outlined : Icons.badge_outlined,
-            size: 18,
-          ),
+          leading: icon,
           title: Text(
             card.name,
             maxLines: 1,
@@ -6527,6 +6566,8 @@ class _ComposerState extends State<_Composer> {
           onPressed: () => _showCardDetail(
             title: '画风卡 · ${_styleCard!.name}',
             prompt: _styleCard!.prompt ?? '',
+            negative: _styleCard!.negative,
+            examples: _styleCard!.examples,
           ),
           onDeleted: () => setState(() => _styleCard = null),
         ),
@@ -6544,6 +6585,7 @@ class _ComposerState extends State<_Composer> {
             title: '角色卡 · ${card.name}',
             prompt: card.prompt ?? '',
             negative: card.negative,
+            examples: card.examples,
           ),
           onDeleted: () => setState(
             () => _characterCards.removeWhere((c) => c.id == card.id),
@@ -6596,7 +6638,9 @@ class _ComposerState extends State<_Composer> {
     required String title,
     required String prompt,
     String? negative,
+    List<MediaAsset> examples = const [],
   }) {
+    final previews = _examplesFromCard(examples, widget.store);
     showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -6608,6 +6652,17 @@ class _ComposerState extends State<_Composer> {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
+                if (previews.isNotEmpty) ...[
+                  _AiMediaExampleWrap(
+                    examples: previews,
+                    maxWidth: 500,
+                    maxHeight: 300,
+                    large: true,
+                    openPreviewOnTap: true,
+                    keyPrefix: 'card-detail-example',
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 Text('正面提示词', style: Theme.of(ctx).textTheme.labelMedium),
                 const SizedBox(height: 4),
                 SelectableText(prompt),
@@ -6631,32 +6686,17 @@ class _ComposerState extends State<_Composer> {
     );
   }
 
-  /// 本对话的 token 汇总（AIH-057）：一直是可见的，不必翻设置。
+  /// 本对话的统计条：输入区最底部独立一行，不参与底行排版。
   ///
-  /// 位置：输入区**最底部单独一行、贴右**（2026-11-19 用户定稿）。它不参与底行排版、
-  /// 也不吃 flex：既不会把发送按钮往左挤，也不会在窄窗口里被操作控件挤没。
-  /// 全文（含缓存命中、请求次数）在 tooltip 里。
-  List<Widget> _composerFooterSummary(AiWorkspaceStore store, ThemeData theme) {
+  /// 形态照 DSH composer dock：左边是「轮/步 + tok/s」与「总 token + 缓存命中」
+  /// 两枚可点开的读数，右边是上下文占用环；每个按钮各自弹出详情面板。
+  List<Widget> _composerFooterSummary(AiWorkspaceStore store) {
     if (store.usageSummary.isEmpty) return const [];
-    final label =
-        '本对话 ↑${AiTokenUsage.compact(store.usageSummary.inputTokens)} '
-        '↓${AiTokenUsage.compact(store.usageSummary.outputTokens)}';
     return [
-      const SizedBox(height: 6),
-      Align(
-        alignment: Alignment.centerRight,
-        child: Tooltip(
-          message: store.usageSummary.label,
-          child: Text(
-            label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.right,
-            style: theme.textTheme.labelSmall?.copyWith(
-              color: theme.colorScheme.outline,
-            ),
-          ),
-        ),
+      const SizedBox(height: 4),
+      AiComposerStats(
+        key: const Key('ai-composer-stats'),
+        summary: store.usageSummary,
       ),
     ];
   }
@@ -7912,7 +7952,7 @@ class _Badge extends StatelessWidget {
 }
 
 // ---------------------------------------------------------------------------
-//  右侧上下文：模型能力 / Skills / ComfyUI
+//  右侧上下文：待审批 / 实时进度 / 会话状态 / ComfyUI / Skills / 长期记忆
 // ---------------------------------------------------------------------------
 
 /// 右侧栏顶部的**实时进度**。
@@ -8752,6 +8792,8 @@ class _CardPickerSheetState extends State<_CardPickerSheet> {
             subtitle: card.prompt ?? '',
             selected: widget.selectedStyleId == card.id,
             icon: Icons.palette_outlined,
+            examples: _examplesFromCard(card.examples, widget.store),
+            examplesKey: 'card-example-${card.id}',
             onTap: () => widget.onPickStyle(card),
           );
         },
@@ -8769,6 +8811,8 @@ class _CardPickerSheetState extends State<_CardPickerSheet> {
           subtitle: card.prompt ?? '',
           selected: widget.selectedCharacterIds.contains(card.id),
           icon: Icons.badge_outlined,
+          examples: _examplesFromCard(card.examples, widget.store),
+          examplesKey: 'card-example-${card.id}',
           onTap: () => widget.onPickCharacter(card),
         );
       },
@@ -8815,13 +8859,14 @@ class _CardPickerSheetState extends State<_CardPickerSheet> {
           '${media.kind.label}$size',
           if (original.isNotEmpty) original,
         ].join(' · ');
+        final preview = _exampleFromMediaAsset(media, widget.store);
         return ListTile(
-          leading: _GalleryMediaThumb(
-            store: widget.store,
-            mediaId: media.id,
-            kind: media.kind.wire,
-            nsfw: media.nsfw,
-            size: 44,
+          leading: _AiMediaExampleTile(
+            key: ValueKey('gallery-preview-${media.id}'),
+            frameKey: ValueKey('gallery-preview-frame-${media.id}'),
+            data: preview,
+            maxWidth: 88,
+            maxHeight: 48,
           ),
           title: Text(
             galleryMediaMentionName(media),
@@ -8849,17 +8894,35 @@ class _CardPickerSheetState extends State<_CardPickerSheet> {
     required String subtitle,
     required bool selected,
     required IconData icon,
+    List<_AiMediaExampleData> examples = const [],
+    String examplesKey = 'card-example',
     required VoidCallback onTap,
   }) {
+    final subtitleText = Text(
+      subtitle,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: theme.textTheme.bodySmall,
+    );
     return ListTile(
       leading: Icon(icon, size: 20),
       title: Text(name),
-      subtitle: Text(
-        subtitle,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: theme.textTheme.bodySmall,
-      ),
+      subtitle: examples.isEmpty
+          ? subtitleText
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                subtitleText,
+                const SizedBox(height: 4),
+                _AiMediaExampleWrap(
+                  examples: examples,
+                  maxWidth: 120,
+                  maxHeight: 52,
+                  keyPrefix: examplesKey,
+                ),
+              ],
+            ),
       trailing: selected
           ? Icon(Icons.check, color: theme.colorScheme.primary)
           : null,

@@ -736,3 +736,25 @@ fn 文件名不参加枚举预检() {
     assert!(!looks_like_file_value("euler"));
     assert!(!looks_like_file_value(""));
 }
+
+#[test]
+fn 长参数回执只给路径字数与开头() {
+    let long = "很长的提示词。".repeat(1_000);
+    let applied = vec![
+        format!("6.text ← {long}"),
+        "3.steps ← 30".to_string(),
+        "9.images ← [3, 0]".to_string(),
+    ];
+    let summary = summarize_applied(&applied);
+    assert!(
+        summary[0].starts_with("6.text ← <7000 字，已省略回显；开头："),
+        "{}",
+        summary[0]
+    );
+    assert!(
+        !summary[0].contains(&long),
+        "长提示词正文不该在回执里再抄一遍"
+    );
+    assert_eq!(summary[1], "3.steps ← 30", "短值原样保留");
+    assert_eq!(summary[2], "9.images ← [3, 0]");
+}

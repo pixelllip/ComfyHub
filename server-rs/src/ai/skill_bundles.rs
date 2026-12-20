@@ -41,6 +41,7 @@
 //! `skills\builtin` 与本机用户目录这两处断言（见 `tests.rs`）。
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 /// 出厂版本。改了 [`defaults`] 就 +1 —— 落盘文件与界面都带着它，
 /// 事后才答得了"这个会话用的是哪一版出厂组合"。
@@ -498,6 +499,146 @@ pub fn bundles_containing(name: &str) -> Vec<String> {
 pub fn find(name: &str) -> Option<SkillBundle> {
     let name = name.trim();
     defaults().into_iter().find(|b| b.name == name)
+}
+
+/// 本轮用户原话命中、且已经按本机目录落地的一组 Skill。
+///
+/// `enabled` 只列**本机确实可用**的成员（合法、未被停用、可被模型加载）；
+/// `missing_required` 保留必载里对不上的原始名字/通配，交给提示词如实说出来。
+/// 默认档与可选档按用户这一轮的勾选算：调用方没带某组的勾选时用该组出厂默认。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveSkillBundle {
+    pub name: String,
+    pub title: String,
+    pub matched_triggers: Vec<String>,
+    pub enabled: Vec<String>,
+    pub missing_required: Vec<String>,
+}
+
+/// 用户这一轮的原话 → 命中的 Skill 组合（按出厂顺序）。
+///
+/// 触发词按子串、大小写不敏感匹配，与出厂定义里"用户这一轮的话里出现任意一个"
+/// 的口径一致；同一组只出现一次。这里只做宿主判定，不改任何全局状态。
+pub fn active_for_input(
+    input: &str,
+    installed: &[String],
+    chosen: &HashMap<String, Vec<String>>,
+) -> Vec<ActiveSkillBundle> {
+    let haystack = input.to_lowercase();
+    let mut active = Vec::new();
+    for bundle in defaults() {
+        let matched_triggers: Vec<String> = bundle
+            .triggers
+            .iter()
+            .map(|trigger| trigger.trim())
+            .filter(|trigger| trigger_matches(&haystack, &trigger.to_lowercase()))
+            .map(str::to_string)
+            .collect();
+        if matched_triggers.is_empty() {
+            continue;
+        }
+        let chosen_for_bundle = chosen.get(&bundle.name);
+        let selected = chosen_for_bundle
+            .map(Vec::as_slice)
+            .unwrap_or(bundle.default.as_slice());
+        let enabled = bundle
+            .enabled_names(selected, installed)
+            .into_iter()
+            .filter(|name| installed.iter().any(|installed_name| installed_name == name))
+            .collect();
+        let (_, missing_required) = expand(&bundle, installed);
+        active.push(ActiveSkillBundle {
+            name: bundle.name,
+            title: bundle.title,
+            matched_triggers,
+            enabled,
+            missing_required,
+        });
+    }
+    active
+}
+
+/// 触发词匹配：中文按子串；ASCII 词按**词边界**。
+///
+/// 以前触发词只用于界面预览，`anima` 误吞 `animation` 被记为"无害"；接入运行时后
+/// 会把整族 Anima 必载/默认拉进来，代价是一轮回答要额外读几份正文。因此英文触发词
+/// 前后不能紧贴 ASCII 字母/数字（`用Anima模型`、`danbooru tag`、`做MV` 仍命中）。
+fn trigger_matches(haystack_lower: &str, trigger_lower: &str) -> bool {
+    if trigger_lower.is_empty() {
+        return false;
+    }
+    let haystack = haystack_lower.as_bytes();
+    let needle = trigger_lower.as_bytes();
+    if needle.len() > haystack.len() {
+        return false;
+    }
+    let starts_alnum = needle[0].is_ascii_alphanumeric();
+    let ends_alnum = needle[needle.len() - 1].is_ascii_alphanumeric();
+    let mut from = 0usize;
+    while from + needle.len() <= haystack.len() {
+        let Some(relative) = haystack[from..]
+            .windows(needle.len())
+            .position(|window| window == needle)
+        else {
+            return false;
+        };
+        let start = from + relative;
+        let end = start + needle.len();
+        let before_ok = !starts_alnum || start == 0 || !haystack[start - 1].is_ascii_alphanumeric();
+        let after_ok = !ends_alnum || end == haystack.len() || !haystack[end].is_ascii_alphanumeric();
+        if before_ok && after_ok {
+            return true;
+        }
+        from = start + 1;
+    }
+    false
+}
+
+/// 把命中的组合渲染成给模型看的本轮指令块；没有命中时返回空串。
+///
+/// 这段由宿主按用户原话直接算出，不是模型从几十份目录里凭印象挑的；
+/// 它只负责把"这一轮到底启用了哪几份"钉死，正文仍由 `load_skill` 按需读取。
+pub fn runtime_prompt(active: &[ActiveSkillBundle]) -> String {
+    if active.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(
+        "## 本轮命中的 Skill 组合（宿主按用户原话判定，不是可选建议）\n\n\
+         以下名单由宿主根据本轮用户原话与默认 Skill 组合直接算出；它是这一轮必须遵守的技能安排。\n",
+    );
+    for bundle in active {
+        out.push_str(&format!(
+            "\n- 组合 `{}`（{}），命中触发词：{}。\n",
+            bundle.name,
+            bundle.title,
+            bundle.matched_triggers.join("、"),
+        ));
+        if !bundle.enabled.is_empty() {
+            let names = bundle
+                .enabled
+                .iter()
+                .map(|name| format!("`{name}`"))
+                .collect::<Vec<_>>()
+                .join("、");
+            out.push_str(&format!("  · 本轮启用：{names}。\n"));
+        }
+        if !bundle.missing_required.is_empty() {
+            let names = bundle
+                .missing_required
+                .iter()
+                .map(|name| format!("`{name}`"))
+                .collect::<Vec<_>>()
+                .join("、");
+            out.push_str(&format!(
+                "  · 缺少必载：{names}（本机没有或不可用）。先如实告诉用户缺哪份，不要假装这一组完整。\n"
+            ));
+        }
+    }
+    out.push_str(
+        "\n本轮启用的这些 Skill 都必须先用 `load_skill` 取正文，再按正文执行；正文没到手之前\
+         不写提示词、不给方案、不提交出图。缺了必载项也照样先把这一情况说清楚。\n",
+    );
+    out
 }
 
 #[cfg(test)]

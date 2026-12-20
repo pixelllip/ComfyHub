@@ -1088,5 +1088,95 @@ pub fn render_for_tool(state: &SessionState) -> String {
     render_body(state).trim_end().to_string()
 }
 
+/// 两份状态在**模型可写的语义内容**上是否相同（忽略 `updatedAt` / 事实来源时间等自动字段）。
+///
+/// 用途：`session_state(update)` 写了一份与磁盘现状完全相同的内容时，不能假装成功 ——
+/// 那会让模型以为"已经推进了"，接着再写一遍。无变化的 update 直接拒绝，不落盘。
+pub fn same_content(before: &SessionState, after: &SessionState) -> bool {
+    before.task == after.task
+        && before.plan == after.plan
+        && before.open_questions == after.open_questions
+        && before.gates == after.gates
+        && before.facts.len() == after.facts.len()
+        && before
+            .facts
+            .iter()
+            .zip(after.facts.iter())
+            .all(|(left, right)| left.key == right.key && left.value == right.value)
+}
+
+/// `session_state(update)` 的回执：只说**这次变了什么**，不再回显整份状态。
+///
+/// 2026-12-20 真库：同一次 Run 连续 17 次写状态，每次工具结果都把整份状态抄一遍，
+/// 越抄越长，最后 25 条 `session_state` 占该会话有效工具结果的 44%。完整状态留给
+/// 显式 `action:"read"`；update 的回执只要够模型确认"写进去了、变了哪几处"。
+pub fn render_update_delta(before: &SessionState, after: &SessionState) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    if before.task != after.task {
+        let task: String = after.task.trim().chars().take(120).collect();
+        if task.is_empty() {
+            lines.push("任务：已清空".to_string());
+        } else {
+            lines.push(format!("任务：{task}"));
+        }
+    }
+    if before.plan != after.plan {
+        let progress = progress_line(after);
+        if progress.is_empty() {
+            lines.push("计划：已清空".to_string());
+        } else {
+            lines.push(format!("计划已更新：{progress}"));
+        }
+    }
+    let mut added: Vec<String> = Vec::new();
+    let mut updated: Vec<String> = Vec::new();
+    let mut removed: Vec<String> = Vec::new();
+    for fact in &after.facts {
+        match before.facts.iter().find(|old| old.key == fact.key) {
+            None => added.push(format!("{}（{} 字）", fact.key, fact.value.chars().count())),
+            Some(old) if old.value != fact.value => {
+                updated.push(format!("{}（{} 字）", fact.key, fact.value.chars().count()))
+            }
+            _ => {}
+        }
+    }
+    for old in &before.facts {
+        if !after.facts.iter().any(|fact| fact.key == old.key) {
+            removed.push(old.key.clone());
+        }
+    }
+    if !added.is_empty() || !updated.is_empty() || !removed.is_empty() {
+        let mut parts: Vec<String> = Vec::new();
+        if !added.is_empty() {
+            parts.push(format!("新增 {}", added.join("、")));
+        }
+        if !updated.is_empty() {
+            parts.push(format!("更新 {}", updated.join("、")));
+        }
+        if !removed.is_empty() {
+            parts.push(format!("删除 {}", removed.join("、")));
+        }
+        lines.push(format!(
+            "facts：{}（当前共 {} 条）",
+            parts.join("；"),
+            after.facts.len()
+        ));
+    }
+    if before.open_questions != after.open_questions {
+        lines.push(format!("未决问题：已更新为 {} 条", after.open_questions.len()));
+    }
+    if before.gates != after.gates {
+        lines.push(format!(
+            "自检闸门：{}/{} 已过",
+            after.passed_gates(),
+            after.gates.len()
+        ));
+    }
+    if lines.is_empty() {
+        lines.push("状态已写入。".to_string());
+    }
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests;

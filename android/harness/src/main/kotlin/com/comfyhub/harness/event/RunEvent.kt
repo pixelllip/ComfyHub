@@ -65,6 +65,7 @@ object RunEventType {
     const val USER_QUESTION = "user.question"
     const val USER_QUESTION_ANSWERED = "user.question.answered"
     const val USAGE_UPDATED = "usage.updated"
+    const val STATS_UPDATED = "stats.updated"
     const val MESSAGE_COMPLETED = "message.completed"
     const val CONVERSATION_UPDATED = "conversation.updated"
     const val RUN_COMPLETED = "run.completed"
@@ -76,7 +77,7 @@ object RunEventType {
     val ALL: List<String> = listOf(
         RUN_STARTED, MESSAGE_STARTED, REASONING_DELTA, TEXT_DELTA, STEP_STARTED,
         TOOL_REQUESTED, TOOL_STARTED, TOOL_COMPLETED, TOOL_FAILED,
-        USER_QUESTION, USER_QUESTION_ANSWERED, USAGE_UPDATED,
+        USER_QUESTION, USER_QUESTION_ANSWERED, USAGE_UPDATED, STATS_UPDATED,
         MESSAGE_COMPLETED, CONVERSATION_UPDATED,
         RUN_COMPLETED, RUN_FAILED, RUN_CANCELLED, HEARTBEAT,
     )

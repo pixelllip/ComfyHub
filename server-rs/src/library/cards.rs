@@ -1015,6 +1015,67 @@ pub fn render_card(kind: CardKind, card: &CardDto) -> String {
     out
 }
 
+/// 多张命中时的卡片摘要（2026-12-20）：只给名称与短预览，不把 5 张卡的完整正文
+/// 一次性铺进上下文。要看某张的全文时把 query 收紧到只命中它（limit=1），
+/// 那时 `render_card` 会按原样给全文。
+fn render_card_summary(kind: CardKind, card: &CardDto) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "  #{}「{}」（{}）\n",
+        card.id,
+        card.name,
+        kind.label()
+    ));
+    match card.prompt.as_deref() {
+        Some(prompt) => {
+            let total = prompt.chars().count();
+            let head: String = prompt.chars().take(260).collect();
+            let suffix = if total > 260 {
+                format!("…（摘要；全文共 {total} 字，要全文就缩小 query 后传 limit=1）")
+            } else {
+                String::new()
+            };
+            out.push_str(&format!("  正面提示词（摘要）: {head}{suffix}\n"));
+        }
+        None => out.push_str("  正面提示词:（空）\n"),
+    }
+    if let Some(negative) = card.negative.as_deref() {
+        let total = negative.chars().count();
+        let head: String = negative.chars().take(120).collect();
+        let suffix = if total > 120 {
+            format!("…（负面共 {total} 字）")
+        } else {
+            String::new()
+        };
+        out.push_str(&format!("  负面提示词（摘要）: {head}{suffix}\n"));
+    }
+    if card.examples.is_empty() {
+        out.push_str("  示例产物:（无）\n");
+    } else {
+        let names = card
+            .examples
+            .iter()
+            .take(5)
+            .map(example_ref)
+            .collect::<Vec<_>>()
+            .join("、");
+        let more = if card.examples.len() > 5 {
+            format!("…另 {} 张", card.examples.len() - 5)
+        } else {
+            String::new()
+        };
+        out.push_str(&format!(
+            "  示例产物（{}）: {names}{more}\n",
+            card.examples.len()
+        ));
+    }
+    out.push_str(&format!(
+        "  更新于 {}\n",
+        card.updated_at.as_deref().unwrap_or("?")
+    ));
+    out
+}
+
 /// 卡片的结构化形状（可空字段整键省略）。
 pub fn card_json(card: &CardDto) -> Value {
     let mut out = Map::new();
@@ -1131,7 +1192,7 @@ pub fn tool_search(
 ) -> Result<crate::tools::tools::ToolOutcome, crate::tools::tools::ToolFailure> {
     let query = arg_str(arguments, "query");
     let limit = arg_i64(arguments, "limit")
-        .unwrap_or(5)
+        .unwrap_or(3)
         .clamp(1, MAX_LIBRARY_RESULTS);
     let total = state
         .with(|conn| count(conn, kind))
@@ -1182,7 +1243,19 @@ pub fn tool_search(
     };
     for card in cards.iter() {
         text.push('\n');
-        text.push_str(&render_card(kind, card));
+        // 单张命中给全文（要照着改提示词时需要）；多张命中只列摘要，避免一次
+        // 搜索就把 5 张卡（实测 3.2 万字符）全量送进上下文。
+        let rendered = if shown == 1 {
+            render_card(kind, card)
+        } else {
+            render_card_summary(kind, card)
+        };
+        text.push_str(&rendered);
+    }
+    if shown > 1 {
+        text.push_str(
+            "\n（本次是多张命中的摘要；要某一张的完整正文，就把 query 收紧到只命中它并传 limit=1。）\n",
+        );
     }
     // 同一个人物的**其它版本卡**也摆出来：v2 / v3 往往是后来用英文名建的卡，
     // 拿中文名搜根本搜不到，不摆出来模型就会对用户断言"本机没有那张参考图"。
@@ -1585,7 +1658,26 @@ pub fn tool_save(
         card.name,
         if created { "新建" } else { "合并更新" }
     );
-    text.push_str(&render_card(kind, &card));
+    // 2026-12-20：不再把刚保存的整张卡原样抄回（实测角色卡 7.7k / 画风卡 7.4k）。
+    // 模型刚在 arguments 里给过正文，回执只需要确认存到了哪张卡、多长、挂了几张示例。
+    match card.prompt.as_deref() {
+        Some(prompt) => text.push_str(&format!(
+            "  正面提示词: {} 字（已保存；不回显全文）\n",
+            prompt.chars().count()
+        )),
+        None => text.push_str("  正面提示词:（空）\n"),
+    }
+    if let Some(negative) = card.negative.as_deref() {
+        text.push_str(&format!(
+            "  负面提示词: {} 字（已保存；不回显全文）\n",
+            negative.chars().count()
+        ));
+    }
+    text.push_str(&examples_line(&card));
+    text.push_str(&format!(
+        "  更新于 {}\n",
+        card.updated_at.as_deref().unwrap_or("?")
+    ));
     if missing_prompt(&card) {
         let length_rule = match kind {
             CardKind::Character => "角色卡的正面提示词要写到 600+ token、覆盖全身上下每一个细节",

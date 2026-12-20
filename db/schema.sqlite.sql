@@ -288,6 +288,20 @@ CREATE TABLE IF NOT EXISTS ai_messages (
 );
 CREATE INDEX IF NOT EXISTS idx_ai_msg_conv ON ai_messages(conversation_id, seq);
 
+-- 会话内 Skills 目录的追加式投影（2026-12-20）：每次目录变化追加一行，
+-- 锚在发布时的用户消息 id 后；执行器重建请求时按它原样回放，旧目录留在历史里不动。
+-- 只由桌面执行器读写；不进同步范围（不是业务数据，是模型上下文的派生日志）。
+CREATE TABLE IF NOT EXISTS ai_skill_catalogs (
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  conversation_id   TEXT    NOT NULL REFERENCES ai_conversations(id) ON DELETE CASCADE,
+  anchor_message_id TEXT    NULL,
+  digest            TEXT    NOT NULL,
+  content           TEXT    NOT NULL,
+  created_at        TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_ai_skill_catalogs_conv
+  ON ai_skill_catalogs(conversation_id, id);
+
 CREATE TABLE IF NOT EXISTS ai_message_parts (
   message_id    TEXT    NOT NULL REFERENCES ai_messages(id) ON DELETE CASCADE,
   ordinal       INTEGER NOT NULL,
@@ -404,6 +418,8 @@ CREATE TABLE IF NOT EXISTS ai_questions (
   options_json    TEXT    NULL,
   -- 选项示意图（与 options 一一对应；空串 = 这一项没有图）
   option_images_json TEXT NULL,
+  -- 选项指向的库记录只读快照（与 options 一一对应；null / 缺项 = 这一项没有卡片）
+  option_cards_json  TEXT NULL,
   -- 题目配图（设定图上裁下来的那一块；相对后端根的附件地址）
   image_url       TEXT    NULL,
   allow_free_text INTEGER NOT NULL DEFAULT 1 CHECK (allow_free_text IN (0,1)),
@@ -921,4 +937,8 @@ BEGIN INSERT INTO _sync_log(tbl,pk,op,at) VALUES ('ai_tool_calls', OLD.id, 'dele
 --   `comfy_list_recipes` / `comfy_get_recipe` 就能带着"这些节点是干什么的、作者怎么说的"一起给模型，
 --   省掉为同一件事再发一轮 `/object_info` 查询（那是兆字节级响应）。老库补上后是空对象 =
 --   "学的时候没存过"，重新学一次同一份工作流就补上。
-PRAGMA user_version = 17;
+-- 2026-12-20 由 17 提到 18：**提问卡选项指向库记录的快照** —— `ai_questions` 加
+-- `option_cards_json`（与 `options_json` 一一对应的只读快照数组，null = 该项没有卡片）。
+-- 加列 → 同时写进 `infra::db` 的 `NEW_COLUMNS`；手机镜像不收录 `ai_questions` 表，
+-- 但镜像版本号必须跟着桌面同值（`MobileSchema.VERSION`）。
+PRAGMA user_version = 19;

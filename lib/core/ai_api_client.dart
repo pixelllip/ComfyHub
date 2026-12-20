@@ -1013,6 +1013,7 @@ class AiApiClient {
     String? retryOfRunId,
     String? displayText,
     List<OutgoingMention> mentions = const [],
+    Map<String, List<String>> skillBundles = const {},
   }) async => AiRunStart.fromJson(
     Map<String, dynamic>.from(
       await _send('POST', '/api/ai/conversations/$conversationId/runs', {
@@ -1025,6 +1026,11 @@ class AiApiClient {
         'displayText': ?displayText,
         if (mentions.isNotEmpty)
           'mentions': [for (final mention in mentions) mention.toJson()],
+        if (skillBundles.isNotEmpty)
+          'skillBundles': {
+            for (final entry in skillBundles.entries)
+              entry.key: List<String>.from(entry.value),
+          },
       }) as Map,
     ),
   );

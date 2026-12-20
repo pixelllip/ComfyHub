@@ -26,3 +26,12 @@ const double kAiCenterMinWidth = 420;
 
 /// 左右两栏拖动边界的命中宽度（逻辑像素）。
 const double kAiResizeHandleWidth = 8;
+
+/// 窄屏从屏幕左右边缘向内横滑唤出侧栏时，起手必须落在屏宽的这个比例内。
+///
+/// 16% 是**起手带**的宽度，不是要滑满的距离；左右对称。只用于没有常驻
+/// 侧栏的那一侧（手机左边是会话抽屉、右边是上下文面板；900~1199px 只有右边）。
+const double kAiEdgeSwipeZoneFraction = 0.16;
+
+/// 边缘起手后至少要向内横滑这么远（逻辑像素）才算唤出，防误触。
+const double kAiEdgeSwipeMinDistance = 32;

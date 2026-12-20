@@ -201,6 +201,7 @@ pub fn spawn(
     model: &ModelRow,
     effort_wire: Option<String>,
     text: String,
+    bundle_chosen: HashMap<String, Vec<String>>,
 ) {
     let executor = state.executor.clone();
     if executor.is_cancelled(run_id) {
@@ -248,7 +249,16 @@ pub fn spawn(
                 &json!({ "messageId": assistant_id, "role": "assistant" }),
             );
         }
-        let outcome = run_once(&state, &run_id, &provider, &model, effort_wire, &text).await;
+        let outcome = run_once(
+            &state,
+            &run_id,
+            &provider,
+            &model,
+            effort_wire,
+            &text,
+            &bundle_chosen,
+        )
+        .await;
         if let Err(e) = outcome {
             let code = e.error.clone();
             let detail = e.human().to_string();
@@ -293,6 +303,52 @@ fn usage_json(usage: Option<TokenUsage>) -> Option<Value> {
     usage.map(TokenUsage::to_json)
 }
 
+/// 本 Run 已完成节点的累计统计（只增不减，按模型节点 / 工具节点结束刷新）。
+///
+/// `steps` 是**已完成的模型节点数**（一次上游请求算一步；同一节点里的多个工具调用不
+/// 重复算步）。`context_tokens` 取最近一步的输入 token（不是几轮之和），否则工具循环
+/// 很快会把上下文占用累加到超过窗口。
+#[derive(Default)]
+struct RunMetrics {
+    steps: i64,
+    llm_ms: i64,
+    tool_ms: i64,
+    ttft_ms: i64,
+    ttft_steps: i64,
+    decode_ms: i64,
+    decode_tokens: i64,
+    context_tokens: Option<i64>,
+    context_window: i64,
+}
+
+impl RunMetrics {
+    fn emit(
+        &self,
+        state: &AppState,
+        run_id: &str,
+        message_id: &str,
+        elapsed_ms: i64,
+    ) -> Result<(), ApiError> {
+        let payload = json!({
+            "messageId": message_id,
+            "steps": self.steps,
+            "llmMs": self.llm_ms,
+            "toolMs": self.tool_ms,
+            "ttftMs": self.ttft_ms,
+            "ttftSteps": self.ttft_steps,
+            "decodeMs": self.decode_ms,
+            "decodeTokens": self.decode_tokens,
+            "contextTokens": self.context_tokens,
+            "contextWindow": self.context_window,
+            "elapsedMs": elapsed_ms,
+        });
+        state
+            .bus
+            .emit(state, run_id, event_type::STATS_UPDATED, &payload)
+            .map(|_| ())
+    }
+}
+
 /// 收尾包装：任何一步出错都只记日志（**不 panic、不把上一步的成果丢掉**）。
 fn finish_quietly(
     state: &AppState,
@@ -331,6 +387,8 @@ fn finish_cancelled(
     if !pending.is_empty() {
         sink.push_text(&pending);
     }
+    // 取消发生在流式途中：本轮已经封成块的思考也不能当成"完整轮"回放。
+    sink.mark_current_reasoning_incomplete();
     sink_now(state, assistant_id, &sink)?;
     // 取消也要把**已经消耗的 token** 记录上（「未完成的对话不统计 token 用量」问题）：
     // 前几轮的 usage 是真金白银，取消只代表"不再继续"，不代表"没花过"。
@@ -353,7 +411,8 @@ async fn run_once(
     provider: &ModelRow,
     model: &ModelRow,
     effort_wire: Option<String>,
-    _text: &str,
+    text: &str,
+    bundle_chosen: &HashMap<String, Vec<String>>,
 ) -> Result<(), ApiError> {
     let run = crate::ai::runs::get(state, run_id)?;
     let assistant_id = run.assistant_message_id.clone().unwrap_or_default();
@@ -382,6 +441,65 @@ async fn run_once(
         &storage.join("ai").join("skills"),
         &crate::ai::skills::disabled_of(state),
     );
+    // 默认 Skill 组合的触发词只在这里判一次：它决定本轮必须读到哪几份正文。
+    // 「必载 / 默认 / 可选」的档位解释仍归 `skill_bundles`，执行器只消费结果。
+    let installed_skill_names: Vec<String> =
+        skills.iter().map(|skill| skill.name.clone()).collect();
+    let active_bundles = crate::ai::skill_bundles::active_for_input(
+        text,
+        &installed_skill_names,
+        bundle_chosen,
+    );
+    let active_bundle_block = crate::ai::skill_bundles::runtime_prompt(&active_bundles);
+    let mut bundle_required_names: Vec<String> = Vec::new();
+    for bundle in &active_bundles {
+        for name in &bundle.enabled {
+            if !bundle_required_names.contains(name) {
+                bundle_required_names.push(name.clone());
+            }
+        }
+    }
+    let bundle_required_names = bundle_required_names;
+    // Skills 目录投影：当前目录和最近一次发布比 digest，变了才追加一条。
+    // 持久化失败时退回旧的"目录写进系统提示"路径（并如实打日志），不让模型裸奔。
+    let catalog_anchor = run
+        .user_message_id
+        .clone()
+        .or_else(|| history.iter().rev().find(|m| m.role == "user").map(|m| m.id.clone()));
+    let mut catalog_events = Vec::new();
+    let mut catalog_durable = true;
+    if let Err(error) = crate::ai::skill_catalog::publish_if_changed(
+        state,
+        &conversation_id,
+        catalog_anchor.as_deref(),
+        &skills,
+    ) {
+        eprintln!("[ai] Skills 目录发布失败，本轮退回系统提示内联：{error}");
+        catalog_durable = false;
+    }
+    if catalog_durable {
+        match crate::ai::skill_catalog::events(state, &conversation_id) {
+            Ok(events) => catalog_events = events,
+            Err(error) => {
+                eprintln!("[ai] Skills 目录回放失败，本轮退回系统提示内联：{error}");
+                catalog_durable = false;
+            }
+        }
+    }
+    let catalog_latest_id = if catalog_durable {
+        catalog_events.last().map(|event| event.id)
+    } else {
+        None
+    };
+    let catalog_budget_text: String = if catalog_durable {
+        catalog_events
+            .iter()
+            .map(|event| event.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        String::new()
+    };
     let memory = crate::ai::memory::prompt(&storage.join("ai"));
     // 会话状态（S2）：这个 Run 开始时读一次，整 Run 复用（与记忆同一口径）。
     // `session_state` 工具写完之后**下一次回复**才会注入 —— 工具描述里写明了这一点。
@@ -404,10 +522,12 @@ async fn run_once(
     // Kotlin 的桌面提示词列的是**全量**工具（含 `read_file` / `write_file` / `comfy_*`）。
     // 只取手机那 7 个的话，模型在桌面上永远不知道自己能动文件（P4 第 40 步修）。
     let mcp_views = state.mcp.tools();
-    let tools = crate::tools::tools::specs_with(&policy, &mcp_views);
     let tool_refs: Vec<crate::tools::tools::ToolView<'static>> =
         crate::tools::tools::catalog_with(&policy, &mcp_views);
-    debug_assert_eq!(tool_refs.len(), tools.len());
+    debug_assert_eq!(
+        tool_refs.len(),
+        crate::tools::tools::specs_with(&policy, &mcp_views).len()
+    );
 
     // 附件计划（R9）：哪些图片真的能内联、哪些只能如实说"没发出去"。
     // ⚠ 必须在系统提示之前算出来：提示里那句"本次请求附带图片附件"只有**确实内联了**才说有
@@ -426,51 +546,50 @@ async fn run_once(
     let mut reference_budget = crate::ai::reference_attach::Budget::default();
     let mut attached_reference_paths: HashSet<String> = HashSet::new();
 
-    // 消息中用 `/名字` 显式选中的技能：正文在**这一轮**的系统提示里预加载。
-    // 追加在最后而不是插在前面 —— 前面几段是跨 Run 稳定的前缀，动它们会打断前缀缓存。
+    // 消息中用 `/名字` 显式选中的技能：快照正文在本轮注入，不再写死进系统提示。
     let explicit_skills = explicit_skills_of(&history, run.user_message_id.as_deref());
 
     // 系统提示的渲染。做成可重入的闭包，是为了下面"上下文预算把带附件的消息裁掉之后，
     // 那一行『本次请求附带图片附件』要跟着改成『无』"（否则模型会以为它看到了没发出去的图）。
     let local_date = crate::ai::run_kit::local_date(state)?;
     let render_system = |has_inlined: bool| -> crate::ai::system_prompt::Rendered {
-        let mut rendered = crate::ai::system_prompt::render(
-            &provider.display_name,
-            &provider.api,
-            &model.id,
-            // ⚠ **在这里渲染一次、整个 Run 复用**：进工具循环之前就算好，
-            // 于是同一 Run 的每一轮前缀逐字节相同（前缀缓存的命中率就是这么来的）。
-            // 日期只到"天"，所以同一天的后续 Run 也还是同一份 —— 见 `system_prompt` 文件头。
-            &local_date,
-            &tool_refs,
-            &skills,
-            &policy,
-            &memory,
-            &state_block,
-            state_snapshot.needs_kickoff(),
-            has_inlined,
-            // 与附件计划**分开**：模型能不能收图，与这一轮有没有图是两件事。
-            model.input_modalities.iter().any(|m| m == "image"),
-            nsfw,
-        );
-        // 用户用 `/名字` 显式选中的技能：正文进**稳定段**（它是规则，不是数据），
-        // 所以只在真的用了它的那一跑里变一次 —— 这类跑很少（2026-12-13 审计：
-        // 影响面小），值得为"指令要贴在规则区"付这点缓存代价。
-        if !explicit_skills.is_empty() {
-            rendered
-                .stable
-                .push_str("\n\n## 本次用户显式调用的技能（已加载，直接按它执行）\n");
-            for (name, version, body) in &explicit_skills {
-                let ver = version
-                    .as_deref()
-                    .map(|v| format!(" version=\"{v}\""))
-                    .unwrap_or_default();
-                rendered.stable.push_str(&format!(
-                    "用户这条消息手动选择了技能「{name}」。完整规则如下：\n<skill_content name=\"{name}\"{ver}>\n{body}\n</skill_content>\n"
-                ));
-            }
+        // ⚠ **在这里渲染一次、整个 Run 复用**：进工具循环之前就算好，
+        // 于是同一 Run 的每一轮前缀逐字节相同（前缀缓存的命中率就是这么来的）。
+        // 日期只到"天"，所以同一天的后续 Run 也还是同一份 —— 见 `system_prompt` 文件头。
+        if catalog_durable {
+            crate::ai::system_prompt::render_without_skill_catalog(
+                &provider.display_name,
+                &provider.api,
+                &model.id,
+                &local_date,
+                &tool_refs,
+                &skills,
+                &policy,
+                &memory,
+                &state_block,
+                state_snapshot.needs_kickoff(),
+                has_inlined,
+                // 与附件计划**分开**：模型能不能收图，与这一轮有没有图是两件事。
+                model.input_modalities.iter().any(|m| m == "image"),
+                nsfw,
+            )
+        } else {
+            crate::ai::system_prompt::render(
+                &provider.display_name,
+                &provider.api,
+                &model.id,
+                &local_date,
+                &tool_refs,
+                &skills,
+                &policy,
+                &memory,
+                &state_block,
+                state_snapshot.needs_kickoff(),
+                has_inlined,
+                model.input_modalities.iter().any(|m| m == "image"),
+                nsfw,
+            )
         }
-        rendered
     };
     let mut rendered = render_system(has_inlined_attachments);
 
@@ -486,17 +605,28 @@ async fn run_once(
     let context_window_declared = model.context_window.filter(|w| *w > 0);
     let context_window =
         context_window_declared.unwrap_or(crate::ai::context::DEFAULT_CONTEXT_WINDOW);
-    let plan_for = |rendered: &crate::ai::system_prompt::Rendered| {
+    // 首轮只有 core 组；`tools[]` 的 JSON Schema 同样占窗口，预算必须把它扣掉
+    // （2026-12-20：`load_tool_group("image")` 实测让下一请求 +15,529 token）。
+    let initial_tools = crate::tools::tools::specs_for_session(
+        &policy,
+        &mcp_views,
+        &HashSet::new(),
+    );
+    let plan_for = |rendered: &crate::ai::system_prompt::Rendered,
+                    tools: &[crate::provider::protocol::ToolSpec]| {
         // 预算按**实际发出去的两段**一起算：实时数据段虽然排在历史之后，
         // 它占的窗口一样是真的（少算它等于预算超支而不自知）。
+        let mut full_prompt = rendered.full();
+        full_prompt.push_str(&catalog_budget_text);
         crate::ai::context::budget_tokens(
             Some(context_window),
-            &rendered.full(),
+            &full_prompt,
+            tools,
             model.max_output_tokens,
         )
         .map(|budget| crate::ai::context::plan(&history, budget))
     };
-    let mut context_plan = plan_for(&rendered);
+    let mut context_plan = plan_for(&rendered, &initial_tools);
     if let Some(plan) = context_plan {
         if plan.is_trimmed() {
             let kept_has_inline = history[plan.keep_from..].iter().any(|message| {
@@ -509,16 +639,16 @@ async fn run_once(
             if kept_has_inline != has_inlined_attachments {
                 has_inlined_attachments = kept_has_inline;
                 rendered = render_system(has_inlined_attachments);
-                context_plan = plan_for(&rendered);
+                context_plan = plan_for(&rendered, &initial_tools);
             }
         }
     }
-    let history_from = if let Some(plan) = context_plan {
+    let mut history_from = 0usize;
+    if let Some(plan) = context_plan {
+        history_from = plan.keep_from;
         if plan.is_trimmed() {
             // 省略说明挂在**实时数据段**（它的条数每次裁剪都可能变，进前缀就是新的抖动源）。
-            rendered
-                .volatile
-                .push_str(&crate::ai::context::omission_note(history.len(), &plan));
+            // 这里先不改 rendered.volatile：它还要作为每轮重算实时段的底稿。
             eprintln!(
                 "[ai] 上下文预算：会话 {conversation_id} 共 {} 条消息，本次发送 {} 条（估算 {} tokens，context_window={:?}）",
                 history.len(),
@@ -535,16 +665,12 @@ async fn run_once(
                 }
             );
         }
-        plan.keep_from
-    } else {
-        0
-    };
+    }
     // 拆成两段：稳定段进系统轮（前缀），实时数据段要在**历史之后**单独成一轮。
-    let (stable_prompt, volatile_tail) = (rendered.stable, rendered.volatile);
 
     let mut turns = vec![ChatTurn {
         role: "system".into(),
-        content: stable_prompt,
+        content: rendered.stable.clone(),
         ..Default::default()
     }];
 
@@ -601,21 +727,66 @@ async fn run_once(
         budget: &mut reference_budget,
         already: &mut attached_reference_paths,
     };
-    for message in history
-        .iter()
-        .skip(history_from)
-        .filter(|m| m.id != assistant_id)
-    {
-        if message.role == "system_note" {
+    // 每条历史消息 → 它展开成的那几轮在 `turns` 里的范围。
+    // 工具组展开后预算会变小（tools[] 变长），循环里可能要再丢更旧的整条消息；
+    // 有这张表才能只删历史、不动系统轮 / 实时段 / 本跑 trailing。
+    let mut history_ranges: Vec<(usize, usize, usize)> = Vec::new();
+    // 目录事件按锚点挂在对应消息后面：旧目录留在原来的位置，替换目录只追加。
+    let mut catalogs_by_anchor: HashMap<String, Vec<usize>> = HashMap::new();
+    if catalog_durable {
+        for (index, event) in catalog_events.iter().enumerate() {
+            if let Some(anchor) = event.anchor_message_id.as_deref() {
+                catalogs_by_anchor
+                    .entry(anchor.to_string())
+                    .or_default()
+                    .push(index);
+            }
+        }
+    }
+    let mut latest_catalog_turn_index: Option<usize> = None;
+    for (message_index, message) in history.iter().enumerate().skip(history_from) {
+        if message.id == assistant_id || message.role == "system_note" {
             continue;
         }
         reference_replay.enabled = replay_target.as_deref() == Some(message.id.as_str());
         reference_replay.inline_mentions = mention_target.as_deref() == Some(message.id.as_str());
+        let start = turns.len();
         turns.extend(turns_of_with(
             message,
             &attachment_plan,
             &mut reference_replay,
         ));
+        if let Some(event_indices) = catalogs_by_anchor.get(&message.id) {
+            for &event_index in event_indices {
+                let event = &catalog_events[event_index];
+                if Some(event.id) == catalog_latest_id {
+                    latest_catalog_turn_index = Some(turns.len());
+                }
+                turns.push(ChatTurn {
+                    role: "user".into(),
+                    content: event.content.clone(),
+                    ..Default::default()
+                });
+            }
+        }
+        let end = turns.len();
+        if end > start {
+            history_ranges.push((message_index, start, end));
+        }
+    }
+    // 上下文裁剪或重试可能把最新目录的锚点留在外面；这时把它补在保留历史之后，
+    // 不能因为"发布过"就假定本轮模型还能看见目录。
+    if let Some(latest_id) = catalog_latest_id {
+        if latest_catalog_turn_index.is_none() {
+            if let Some(event) = catalog_events.iter().find(|event| event.id == latest_id) {
+                latest_catalog_turn_index = Some(turns.len());
+                turns.push(ChatTurn {
+                    role: "user".into(),
+                    content: event.content.clone(),
+                    ..Default::default()
+                });
+            }
+        }
     }
     // 当前助手那条：把**已经说出去的部分**作为上下文（重试时的续写依据）
     if let Some(current) = history.iter().find(|m| m.id == assistant_id) {
@@ -690,10 +861,21 @@ async fn run_once(
     // ⚠ 用 `user` 轮而不是 `system`：Anthropic / Responses 只认"一个 system 字段"，
     // 第二个 system 轮会被合并到最前面。为了让紧随其后的工具轮配对不乱，
     // 也不插在历史中间 —— 就挂在历史尾巴上，与参考图那一条用户轮同一个位置。
-    if !volatile_tail.trim().is_empty() {
+    // 工具组状态要跟着 `load_tool_group` 逐轮变：放在实时数据段（历史之后），
+    // 不动系统提示这个稳定前缀。初始只有 core；下一轮在循环顶部按 session 重算。
+    let mut volatile_turn_index = None;
+    let mut initial_volatile = rendered.volatile.clone();
+    if let Some(plan) = context_plan {
+        if plan.is_trimmed() {
+            initial_volatile.push_str(&crate::ai::context::omission_note(history.len(), &plan));
+        }
+    }
+    initial_volatile.push_str(&crate::tools::tool_groups::session_status(&HashSet::new()));
+    if !initial_volatile.trim().is_empty() {
+        volatile_turn_index = Some(turns.len());
         turns.push(ChatTurn {
             role: "user".into(),
-            content: volatile_tail.clone(),
+            content: initial_volatile.clone(),
             ..Default::default()
         });
     }
@@ -715,7 +897,7 @@ async fn run_once(
         run_id,
         &turns[0].content,
         // 被省略的旧记忆也归"每跑都可能变"的那一栏（它按提问挑，不在历史里）。
-        &format!("{volatile_tail}\n{related_block}"),
+        &format!("{initial_volatile}\n{related_block}"),
         &turns[1..history_end],
     );
 
@@ -767,11 +949,27 @@ async fn run_once(
         session.mark_explicit_skill(name);
     }
     let mut trailing: Vec<ChatTurn> = Vec::new();
+    // 本轮命中的组合安排挂在历史/实时段之后的 user 轮：它是这一轮的宿主指令，
+    // 不是跨 Run 复用的系统前缀。显式 `/name` 的技能正文已由 `turns_of_with`
+    // 按原消息里的快照紧跟用户轮回放（跨 Run 位置不变，前缀缓存可继续命中）。
+    if !active_bundle_block.trim().is_empty() {
+        trailing.push(ChatTurn {
+            role: "user".into(),
+            content: active_bundle_block,
+            ..Default::default()
+        });
+    }
     let mut total_usage: Option<TokenUsage> = None;
     let mut last_provider_response_id: Option<String> = None;
     let mut step = 0usize;
+    let mut metrics = RunMetrics {
+        context_window: context_window.max(0),
+        ..RunMetrics::default()
+    };
     // 空正文调用 `ask_follow_up` 被拦下后，已经给模型补写正文的轮数。
     let mut empty_follow_up_nudges = 0usize;
+    // 命中的组合启用的 Skill 还没读到、模型却想直接收尾时，宿主最多再要一轮。
+    let mut bundle_load_nudges = 0usize;
     // 上游把连接掐断过几次（**只用于断流续写**，与工具轮数 / 输出上限续写分开计）。
     let mut stream_restarts = 0usize;
     let mut budget_exhausted = false;
@@ -817,6 +1015,7 @@ async fn run_once(
     let stale_plan_runs =
         runs_since_state_update(state, &conversation_id, run_id, &state_stamp_at_start);
     let mut stale_plan_nudges = 0usize;
+    let mut active_plan = context_plan;
 
     loop {
         // **安全点**：上一轮的正文已经说完、它要求的工具调用也跑完了，这里才是
@@ -832,6 +1031,99 @@ async fn run_once(
                 last_provider_response_id.as_deref(),
                 total_usage,
             );
+        }
+
+        // 每轮先按**当前**已展开的工具组算 tools[]：`load_tool_group` 之后这一轮
+        // 新组的接口定义已经下发，预算也要按新的 JSON Schema 重算。
+        let tools_now = crate::tools::tools::specs_for_session(
+            &policy,
+            &mcp_views,
+            &session.loaded_tool_groups,
+        );
+        let mut plan = plan_for(&rendered, &tools_now);
+        if let Some(p) = plan {
+            let kept_has_inline = history[p.keep_from..].iter().any(|message| {
+                message.parts.iter().any(|part| {
+                    part.attachment_id
+                        .as_deref()
+                        .is_some_and(|id| attachment_plan.inline.contains_key(id))
+                })
+            });
+            if kept_has_inline != has_inlined_attachments {
+                has_inlined_attachments = kept_has_inline;
+                rendered = render_system(has_inlined_attachments);
+                turns[0].content = rendered.stable.clone();
+                plan = plan_for(&rendered, &tools_now);
+            }
+        }
+        if let Some(p) = plan {
+            if p.keep_from > history_from {
+                if let Some(&(_, start, _)) =
+                    history_ranges.iter().find(|(index, _, _)| *index >= p.keep_from)
+                {
+                    let removed = start.saturating_sub(1);
+                    if removed > 0 {
+                        // 只删历史消息展开的轮次；系统轮、长期记忆、实时段和本跑 trailing 不动。
+                        turns.drain(1..start);
+                        if let Some(index) = latest_catalog_turn_index {
+                            latest_catalog_turn_index = if index < start {
+                                None
+                            } else {
+                                Some(index - removed)
+                            };
+                        }
+                        for (_, start_index, end_index) in &mut history_ranges {
+                            *start_index = start_index.saturating_sub(removed);
+                            *end_index = end_index.saturating_sub(removed);
+                        }
+                        history_ranges.retain(|(index, _, _)| *index >= p.keep_from);
+                        if let Some(index) = volatile_turn_index.as_mut() {
+                            *index = index.saturating_sub(removed);
+                        }
+                        // 最新目录挂在被裁掉的旧消息上时，补一份在保留历史之后；
+                        // 没有目录等于模型只能凭记忆选 skill，不能让它悄悄发生。
+                        if latest_catalog_turn_index.is_none() {
+                            if let Some(latest_id) = catalog_latest_id {
+                                if let Some(event) =
+                                    catalog_events.iter().find(|event| event.id == latest_id)
+                                {
+                                    let insert_at = volatile_turn_index
+                                        .unwrap_or(turns.len())
+                                        .min(turns.len());
+                                    turns.insert(
+                                        insert_at,
+                                        ChatTurn {
+                                            role: "user".into(),
+                                            content: event.content.clone(),
+                                            ..Default::default()
+                                        },
+                                    );
+                                    if let Some(index) = volatile_turn_index.as_mut() {
+                                        *index += 1;
+                                    }
+                                    latest_catalog_turn_index = Some(insert_at);
+                                }
+                            }
+                        }
+                    }
+                }
+                history_from = p.keep_from;
+            }
+            active_plan = Some(p);
+        }
+        // 工具组状态按**本轮**已展开的组重算（模型刚调过 `load_tool_group` 时，
+        // 这一轮 tools[] 已包含新组；实时数据段要同步说清）。只改历史之后的实时段。
+        if let Some(index) = volatile_turn_index {
+            let mut content = rendered.volatile.clone();
+            if let Some(p) = active_plan {
+                if p.is_trimmed() {
+                    content.push_str(&crate::ai::context::omission_note(history.len(), &p));
+                }
+            }
+            content.push_str(&crate::tools::tool_groups::session_status(
+                &session.loaded_tool_groups,
+            ));
+            turns[index].content = content;
         }
 
         // 种子的克隆 + 本跑累积的工具轮，并**在这里**把"已经不是最新一轮"的大工具结果收起来
@@ -859,6 +1151,10 @@ async fn run_once(
             );
         }
 
+        // 一次上游请求的耗时与首 token 时刻；工具耗时另在工具执行后用
+        // `CallOutcome.elapsed_ms` 累加（不把审批等待算成工具执行）。
+        let step_started = std::time::Instant::now();
+        let first_token_at = std::sync::Arc::new(std::sync::Mutex::new(None::<std::time::Instant>));
         let outcome = {
             let sink = sink.clone();
             let stripper = stripper.clone();
@@ -881,6 +1177,7 @@ async fn run_once(
                 r
             };
             let mut checkpoint_at = std::time::Instant::now();
+            let first_token_for_cb = first_token_at.clone();
             stream_chat(
                 ChatRequest {
                     state,
@@ -889,7 +1186,7 @@ async fn run_once(
                     model: &model.id,
                     credential_ref: provider.credential_ref.as_deref(),
                     turns: &turns_now,
-                    tools: &tools,
+                    tools: &tools_now,
                     reasoning: reasoning_for_round,
                     max_output_tokens: model.max_output_tokens,
                     extras: &provider.extras,
@@ -897,6 +1194,18 @@ async fn run_once(
                     conversation_id: Some(&conversation_id),
                 },
                 move |event| {
+                    if matches!(
+                        &event,
+                        StreamEvent::TextDelta(_)
+                            | StreamEvent::ReasoningDelta(_)
+                            | StreamEvent::ToolCallDelta { .. }
+                    ) {
+                        let mut first =
+                            first_token_for_cb.lock().unwrap_or_else(|e| e.into_inner());
+                        if first.is_none() {
+                            *first = Some(std::time::Instant::now());
+                        }
+                    }
                     // ⚠ 这个闭包**不能 await**（`stream_chat` 的签名要求同步回调）——
                     // 逐字落库是"攒在内存、收尾一次写"（`Sink`），事件本身走总线（攒批）。
                     // **思考段完成的检查点**：一旦开始出正文或工具调用分片，上一段思考
@@ -1088,6 +1397,8 @@ async fn run_once(
                 if !pending.is_empty() {
                     sink.push_text(&pending);
                 }
+                // 失败同样：流到一半的这一轮思考标 incomplete，下次回放跳过。
+                sink.mark_current_reasoning_incomplete();
                 sink_now(state, &assistant_id, &sink)?;
                 // 已跑完的那几轮的 usage 同样要记录（「未完成的对话不统计 token 用量」问题）：
                 // 失败只说明这一轮没跑完，前面几轮烧掉的 token 是真实发生的。
@@ -1137,11 +1448,41 @@ async fn run_once(
                 title_applied = true;
             }
         }
-        total_usage = Some(
-            total_usage
-                .unwrap_or_default()
-                .merge(idle.usage.unwrap_or_default()),
-        );
+        let reported_usage = idle.usage;
+        let step_usage = reported_usage.unwrap_or_default();
+        total_usage = Some(total_usage.unwrap_or_default().merge(step_usage));
+        // 每个模型节点结束就发一次累计用量与节点统计：界面不必等整轮回复收尾，
+        // 工具循环每多跑一步，底部统计条都会当场刷新。
+        if reported_usage.is_some() {
+            state.bus.emit(
+                state,
+                run_id,
+                event_type::USAGE_UPDATED,
+                &total_usage.unwrap_or_default().to_json(),
+            )?;
+        }
+        metrics.steps += 1;
+        metrics.llm_ms += step_started.elapsed().as_millis() as i64;
+        let first_token = *first_token_at.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(first) = first_token {
+            metrics.ttft_ms += first.duration_since(step_started).as_millis() as i64;
+            metrics.ttft_steps += 1;
+            if step_usage.output > 0 {
+                metrics.decode_ms += first.elapsed().as_millis() as i64;
+                metrics.decode_tokens += step_usage.output;
+            }
+        }
+        if let Some(usage) = reported_usage {
+            if usage.input > 0 {
+                metrics.context_tokens = Some(usage.input);
+            }
+        }
+        metrics.emit(
+            state,
+            run_id,
+            &assistant_id,
+            started.elapsed().as_millis() as i64,
+        )?;
         if idle.provider_response_id.is_some() {
             last_provider_response_id = idle.provider_response_id.clone();
         }
@@ -1190,6 +1531,46 @@ async fn run_once(
                     ..Default::default()
                 });
                 continue;
+            }
+            // 默认 Skill 组合命中后，启用的那几份正文必须先读到。这件事不能只靠
+            // 提示词自觉：模型偶尔会跳过 load_skill 直接给完整回答。这里由宿主检查；
+            // 没读完就把它已经说的那段留作上下文，再要一轮去补加载（不丢已说出口的字）。
+            let missing_bundle_skills: Vec<String> = bundle_required_names
+                .iter()
+                .filter(|name| !session.has_loaded_skill(name))
+                .cloned()
+                .collect();
+            if !missing_bundle_skills.is_empty() {
+                if bundle_load_nudges < MAX_BUNDLE_LOAD_NUDGES {
+                    bundle_load_nudges += 1;
+                    let (partial, partial_reasoning) = {
+                        let mut guard = sink.lock().unwrap_or_else(|e| e.into_inner());
+                        let reasoning = guard.seal_reasoning_part();
+                        (guard.text.clone(), reasoning)
+                    };
+                    if !partial.trim().is_empty() {
+                        trailing.push(ChatTurn {
+                            role: "assistant".into(),
+                            content: partial,
+                            reasoning: Some(partial_reasoning)
+                                .filter(|r| !r.trim().is_empty()),
+                            ..Default::default()
+                        });
+                    }
+                    trailing.push(ChatTurn {
+                        role: "user".into(),
+                        content: bundle_load_nudge(&missing_bundle_skills),
+                        ..Default::default()
+                    });
+                    continue;
+                }
+                push_note(
+                    state,
+                    run_id,
+                    &assistant_id,
+                    &sink,
+                    &bundle_load_giveup_note(&missing_bundle_skills),
+                )?;
             }
             // 这一轮完整跑完了（没有工具调用）：把本轮思考封为完整块，剩余正文由收尾落库。
             sink.lock()
@@ -1356,6 +1737,14 @@ async fn run_once(
                 max_calls,
             )
             .await?;
+            // 工具节点结束即刷新统计（工具耗时只算真正执行的时间，不含等待审批）。
+            metrics.tool_ms += outcome.elapsed_ms.max(0);
+            metrics.emit(
+                state,
+                run_id,
+                &assistant_id,
+                started.elapsed().as_millis() as i64,
+            )?;
             // `ask_follow_up` 明确要求"这一轮到此结束"（问题要落在回复最后）。
             if outcome.ok && outcome.ends_turn {
                 ends_turn = true;
@@ -1595,15 +1984,8 @@ async fn run_once(
         (sink.text_body(), parts_json(&sink), sink.reasoning.clone())
     };
 
-    // usage 事件的载荷是**平铺的四个键**（契约 §2 的 `inputTokens` / `outputTokens` /
-    // `cachedTokens` / `reasoningTokens`）—— 与手机 harness 的 `EventPayloads.usage` 同形。
-    // ⚠ 别退回 `{ "usage": {...} }`：契约那一列写的就是这四个键本身。
-    if let Some(usage) = total_usage {
-        state
-            .bus
-            .emit(state, run_id, event_type::USAGE_UPDATED, &usage.to_json())?;
-    }
-
+    // `usage.updated` / `stats.updated` 已在每个模型节点与工具节点结束时发出；
+    // 这里不再重复补发，终稿仍通过 `message.completed.usage` 落同一份累计值。
     let provider_response_id =
         last_provider_response_id.unwrap_or_else(|| format!("{}-{}", provider.id, run_id));
     crate::ai::runs::update_message(
@@ -1810,6 +2192,37 @@ const EMPTY_FOLLOW_UP_NUDGE: &str = "（执行器检查：你刚才调用了 `as
 /// 连续补写仍为空时的兜底说明：宁可在正文里如实说没写成，也不留一张孤立提问卡。
 const EMPTY_FOLLOW_UP_GIVEUP_NOTE: &str =
     "\n\n（这次模型没有写出回复正文，提问卡没有创建；请再发一条消息重试。）";
+
+/// 命中的默认 Skill 组合里有启用成员没读完、模型却想直接收尾时，宿主最多再要几轮。
+///
+/// 一次就够把模型拉回 `load_skill`；不无限重试，避免模型/上游故障时把一轮回答拖成死循环。
+pub const MAX_BUNDLE_LOAD_NUDGES: usize = 1;
+
+fn bundle_load_nudge(missing: &[String]) -> String {
+    let names = missing
+        .iter()
+        .map(|name| format!("`{name}`"))
+        .collect::<Vec<_>>()
+        .join("、");
+    format!(
+        "（执行器检查：本轮命中的 Skill 组合已经启用 {names}，但还没有调用 `load_skill` 取正文。\
+         这不算完成：现在先用 `load_skill` 读取这 {count} 份正文，再按正文继续完成回答；\
+         不要假装已经读过，也不要让用户再提醒一次。）",
+        count = missing.len(),
+    )
+}
+
+fn bundle_load_giveup_note(missing: &[String]) -> String {
+    let names = missing
+        .iter()
+        .map(|name| format!("`{name}`"))
+        .collect::<Vec<_>>()
+        .join("、");
+    format!(
+        "\n\n（本轮组合启用的 Skill 仍未加载：{names}。上面的回答没有按这些规则核对；\
+         可以再发一条消息让 AI 先加载它们。）"
+    )
+}
 
 /// 上游把连接掐断之后，**自动接着写**最多来几次。
 ///
@@ -2131,6 +2544,59 @@ async fn handle_call(
     call.arguments = crate::tools::tools::normalize_arguments_text(&call.arguments);
     let reason = take_reason(&mut call.arguments);
     let arguments: Value = serde_json::from_str(&call.arguments).unwrap_or_else(|_| json!({}));
+    // 循环保护：先记"模型这一轮又要了什么"，再进入审批 / 执行。
+    // 现场（2026-12-20）：`load_tool_group(image)` 已经成功、接口已经回到 tools[]，
+    // 模型仍连续写了 4 次 session_state，最后只道歉没有提交。提示词管不住这种重复，
+    // 只能在执行层当场拒掉并把下一步说清楚。
+    session.note_call(
+        &call.name,
+        &format!("{}\n{}", call.name, call.arguments),
+    );
+    let is_state_update = call.name == "session_state"
+        && arguments
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("read")
+            .trim()
+            .eq_ignore_ascii_case("update");
+    let loop_block: Option<(&'static str, String)> = if is_state_update
+        && session.same_tool_streak > crate::tools::tools::MAX_CONSECUTIVE_STATE_WRITES
+    {
+        Some((
+            "TOOL_LOOP_BLOCKED",
+            format!(
+                "连续第 {} 次调用 `session_state` 写状态（连续上限 {} 次）。\
+                 状态写入已经足够多，继续写不会推进任务。\
+                 下一步直接调用完成任务所需的工具（tools[] 里已下发的工具现在就能调，\
+                 例如已展开 image 组后直接调 comfy_submit / comfy_view_outputs）；\
+                 没有可调用的工具就先 load_tool_group，或直接回答用户。不要再用 session_state 确认。",
+                session.same_tool_streak,
+                crate::tools::tools::MAX_CONSECUTIVE_STATE_WRITES,
+            ),
+        ))
+    } else if session.identical_streak >= crate::tools::tools::MAX_IDENTICAL_CALLS {
+        Some((
+            "TOOL_LOOP_BLOCKED",
+            format!(
+                "同一个工具 + 相同参数已经连续调用 {} 次，不会得到新结果。\
+                 不要重复：换参数、换工具，或直接回答用户。",
+                session.identical_streak
+            ),
+        ))
+    } else if session.same_tool_streak > crate::tools::tools::MAX_CONSECUTIVE_SAME_TOOL {
+        Some((
+            "TOOL_LOOP_BLOCKED",
+            format!(
+                "同一个工具 `{}` 已经连续调用 {} 次（连续上限 {} 次）。\
+                 不要继续重复；换一个工具，或基于已有结果直接回答用户。",
+                call.name,
+                session.same_tool_streak,
+                crate::tools::tools::MAX_CONSECUTIVE_SAME_TOOL
+            ),
+        ))
+    } else {
+        None
+    };
     // **只读工具的缓存命中**（`tools::tool_cache`）：这一句是**纯内存查询**，
     // 什么都不碰、也不改任何闸门的顺序 —— 它只影响两件事：
     //   ① 出网 / ComfyUI 那两条"别拿外部服务当轮询器"的额度**要不要扣**（命中不扣：
@@ -2147,14 +2613,17 @@ async fn handle_call(
         .access_of(&call.name)
         .unwrap_or_else(|| crate::tools::tools::default_access(&call.name));
     let access = policy.access_for(&call.name, fallback);
+    let active = session.is_tool_active(&call.name);
     // 自动提交工作流用满次数之后，`allow` 档的 `comfy_submit` 退回询问 ——
     // 不直接拒绝：用户仍可在对话里点批准放行，但不会再不经确认就烧 GPU。
-    let needs_approval = crate::tools::policy::requires_approval(
-        &call.name,
-        access,
-        policy.config.max_auto_submits_per_run,
-        session.auto_submits,
-    );
+    let needs_approval = active
+        && loop_block.is_none()
+        && crate::tools::policy::requires_approval(
+            &call.name,
+            access,
+            policy.config.max_auto_submits_per_run,
+            session.auto_submits,
+        );
     // 工具卡调用块已经在**整批工具提交时**由执行器落好了（见 `run_once` 的
     // "全部调用 → 全部结果"）；这里只负责闸门、执行与结果。
 
@@ -2191,7 +2660,9 @@ async fn handle_call(
     )?;
     state.bus.flush(state, run_id)?;
     // ③ 只读工具：马上就是"开始执行"（需要审批的在确认之后才发，见下）
-    if !needs_approval {
+    // 未展开组 / 循环拦截 / 未知工具根本没开始执行：不许发 `tool.started`
+    // （界面会把它画成"跑过又失败"，而失败原因是"没有轮到执行"）。
+    if !needs_approval && active && loop_block.is_none() {
         emit_started(state, run_id, call_id, &call.name)?;
     }
 
@@ -2214,6 +2685,41 @@ async fn handle_call(
                 "denied",
                 0,
             ),
+        )
+        .await;
+    }
+    // **工具组口径统一**：执行层必须与 tools[] 同一套判据 —— 未展开组的工具
+    // 即使模型凭历史记忆写对了名字，也不能真的执行（否则"tools[] 没给、执行层却放行"
+    // 会让模型与后端各说各话）。先 load_tool_group，下一轮再调。
+    if !active {
+        let group = crate::tools::tool_groups::group_of(&call.name);
+        let message = format!(
+            "工具「{}」属于尚未展开的工具组 `{group}`（{}），本次 Run 不能调用。\
+             请先调用 load_tool_group(group=\"{group}\")；下一轮该组工具会随 tools[] 下发，再调用它。\
+             每条新用户消息都会开始新的 Run 并清空已展开的组，历史里调用过不等于本轮可用。",
+            call.name,
+            crate::tools::tool_groups::title_of(group),
+        );
+        return finish_failure(
+            state,
+            run_id,
+            assistant_id,
+            call_id,
+            &call,
+            sink,
+            CallOutcome::failure("TOOL_GROUP_NOT_LOADED", &message, "denied", 0),
+        )
+        .await;
+    }
+    if let Some((code, message)) = &loop_block {
+        return finish_failure(
+            state,
+            run_id,
+            assistant_id,
+            call_id,
+            &call,
+            sink,
+            CallOutcome::failure(code, message, "denied", 0),
         )
         .await;
     }
@@ -2379,8 +2885,11 @@ async fn handle_call(
                 Ok(out) => {
                     // 上限按工具挑：`load_skill` 整份回给模型（见 `ToolOutcome::keep_whole`），
                     // 其余工具照旧 32k。两条路共用同一份截断实现与同一句说明。
-                    let (content, truncated) =
-                        crate::tools::tools::truncate_for_tool(&out.content, out.keep_whole);
+                    let (content, truncated) = crate::tools::tools::truncate_for_tool_named(
+                        &call.name,
+                        &out.content,
+                        out.keep_whole,
+                    );
                     // 结构化结果：工具给了就用它，否则"截断过"这件事本身也要让界面知道
                     let mut meta = out.payload.clone();
                     if truncated {
@@ -2629,6 +3138,9 @@ struct Sink {
     /// `reasoning_round` 里已经提前封进 `parts` 的长度（思考转入正文 / 工具分片时的检查点）。
     /// 没有它的话，提前封一次、轮末再封一次就会把同一段思考写两遍。
     reasoning_persisted_len: usize,
+    /// 当前这一轮**已经提前封块**的 reasoning 在 `parts` 里的下标。
+    /// 取消 / 失败时把这些块标成 `incomplete`；正常完成一轮时在 `seal_reasoning()` 清空。
+    current_reasoning_parts: Vec<usize>,
     /// 已经封好的块（`(type, text, tool_call_id, json_payload)`）
     parts: Vec<(String, String, Option<String>, Option<Value>)>,
 }
@@ -2656,6 +3168,7 @@ impl Sink {
     /// 取走而不是读：同一段思考只归属一轮，留着会被挂到下一轮的助手轮上（重复回传）。
     fn seal_reasoning(&mut self) -> String {
         self.reasoning_persisted_len = 0;
+        self.current_reasoning_parts.clear();
         std::mem::take(&mut self.reasoning_round)
     }
 
@@ -2666,9 +3179,25 @@ impl Sink {
             return false;
         }
         let tail = self.reasoning_round[self.reasoning_persisted_len..].to_string();
+        let index = self.parts.len();
         self.push_reasoning_part(tail, true);
+        self.current_reasoning_parts.push(index);
         self.reasoning_persisted_len = self.reasoning_round.len();
         true
+    }
+
+    /// 取消 / 失败时把当前这一轮提前封块的思考标成 `incomplete`（界面照常显示，回放跳过）。
+    ///
+    /// 还没封块的那截由 [`parts_of`] 自动标 incomplete；这里补的是已经走过
+    /// `seal_reasoning_prefix`（转入正文 / 工具分片时先封块）的那一份。
+    fn mark_current_reasoning_incomplete(&mut self) {
+        for index in self.current_reasoning_parts.drain(..) {
+            if let Some((kind, _, _, payload)) = self.parts.get_mut(index) {
+                if kind == "reasoning" {
+                    *payload = Some(json!({ "incomplete": true }));
+                }
+            }
+        }
     }
 
     /// 把本轮思考封成一个**完整**的 reasoning 块（放在当前段正文之前）。
@@ -3434,6 +3963,45 @@ fn turns_of_with(
             images,
             reasoning: None,
             cache_anchor: false,
+        });
+    }
+    // 用户用 `/name` 显式选中的技能：正文快照在提交时已存进这条消息的 `mention` 块，
+    // 回放时紧跟用户消息之后单独成一轮（历史之后不再改系统提示）。跨 Run 位置与字节
+    // 保持稳定，前缀缓存可以一直复用；下一次 Run 的 `explicit_skills_of` 仍从同一条
+    // 消息读快照来标记 loaded，不依赖模型再调一次 `load_skill`。
+    for part in message
+        .parts
+        .iter()
+        .filter(|part| part.r#type == "mention")
+    {
+        let Some(payload) = part.json_payload.as_ref() else {
+            continue;
+        };
+        if payload.get("kind").and_then(Value::as_str) != Some("skill") {
+            continue;
+        }
+        let Some(name) = payload.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(body) = payload.get("body").and_then(Value::as_str) else {
+            continue;
+        };
+        if body.trim().is_empty() {
+            continue;
+        }
+        let ver = payload
+            .get("version")
+            .and_then(Value::as_str)
+            .map(|v| format!(" version=\"{v}\""))
+            .unwrap_or_default();
+        out.push(ChatTurn {
+            role: "user".into(),
+            content: format!(
+                "## 本次用户显式调用的技能（已加载，直接按它执行）\n\
+                 用户这条消息手动选择了技能「{name}」。完整规则如下：\n\
+                 <skill_content name=\"{name}\"{ver}>\n{body}\n</skill_content>"
+            ),
+            ..Default::default()
         });
     }
     // 工具结果：作为**独立的一轮**回填（`role = "tool"` + `tool_call_id`）

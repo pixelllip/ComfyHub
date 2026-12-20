@@ -537,12 +537,40 @@ class HarnessRunner(
         val startedAtMs = System.currentTimeMillis()
         // token 用量**多轮累加**（与桌面同口径：工具循环里每一轮都要加进去）
         var usageTotal = EventPayloads.usage(0, 0)
+        // 节点累计统计（与桌面 RunMetrics / stats.updated 同名同义）
+        var completedSteps = 0
+        var llmMs = 0L
+        var toolMs = 0L
+        var ttftMs = 0L
+        var ttftSteps = 0
+        var decodeMs = 0L
+        var decodeTokens = 0L
+        var contextTokens: Long? = null
 
         try {
             val adapter = Adapters.of(request.api)
                 ?: throw UpstreamFailure(UpstreamErrorCode.CONFIG_ERROR, "未知协议：${request.api.wire}")
             val model = request.kit.models.firstOrNull {
                 it.providerId == request.providerId && it.modelId == request.modelId
+            }
+            val contextWindow = (model?.contextWindow ?: 128000).toLong()
+            fun emitStats() {
+                emit(
+                    RunEventType.STATS_UPDATED,
+                    EventPayloads.statsUpdated(
+                        messageId = assistantId,
+                        steps = completedSteps,
+                        llmMs = llmMs,
+                        toolMs = toolMs,
+                        ttftMs = ttftMs,
+                        ttftSteps = ttftSteps,
+                        decodeMs = decodeMs,
+                        decodeTokens = decodeTokens,
+                        contextTokens = contextTokens,
+                        contextWindow = contextWindow,
+                        elapsedMs = System.currentTimeMillis() - startedAtMs,
+                    ),
+                )
             }
 
             // 工具清单：kit 说的 ∩ 本地实现的（没实现的不给模型看见）
@@ -673,6 +701,9 @@ class HarnessRunner(
                 val dedupe = ContinuationDedupe(continueFrom)
                 var idle = true
                 val roundText = StringBuilder()
+                val stepStartedAtMs = System.currentTimeMillis()
+                var firstTokenAtMs: Long? = null
+                var roundUsage: JsonObject? = null
                 val round = upstream.stream(
                     baseUrl = request.baseUrl,
                     api = request.api,
@@ -686,6 +717,7 @@ class HarnessRunner(
                     when (event) {
                         is StreamEvent.TextDelta -> {
                             idle = false
+                            if (firstTokenAtMs == null) firstTokenAtMs = System.currentTimeMillis()
                             roundText.append(event.text)
                             val visible = titleStripper?.push(event.text) ?: event.text
                             // 标题**一摘到就落库**：这一轮后面无论怎么结束（正常/失败/取消），
@@ -700,16 +732,24 @@ class HarnessRunner(
                         }
                         is StreamEvent.ReasoningDelta -> {
                             idle = false
+                            if (firstTokenAtMs == null) firstTokenAtMs = System.currentTimeMillis()
                             reasoning.append(event.text)
                             parts.buffer(PartType.REASONING, event.text)
                             emit(RunEventType.REASONING_DELTA, payload("text" to event.text))
                         }
                         is StreamEvent.Usage -> {
-                            usageTotal = EventPayloads.usageOf(event.usage)
-                            emit(RunEventType.USAGE_UPDATED, usageTotal)
+                            // 一轮可能分几条 usage 事件（Anthropic 在开始给输入、结束给输出）；
+                            // 先在轮内累加，等这一轮流结束后再和本 Run 的累计值合并。
+                            roundUsage = EventPayloads.mergeUsage(
+                                roundUsage ?: EventPayloads.usage(0, 0),
+                                EventPayloads.usageOf(event.usage),
+                            )
                         }
                         is StreamEvent.ProviderId -> Unit
-                        is StreamEvent.ToolCallDelta -> idle = false
+                        is StreamEvent.ToolCallDelta -> {
+                            idle = false
+                            if (firstTokenAtMs == null) firstTokenAtMs = System.currentTimeMillis()
+                        }
                     }
                 }
 
@@ -739,6 +779,30 @@ class HarnessRunner(
                         "上游没有返回任何内容（空流）",
                     )
                 }
+
+                // 模型节点结束：更新累计用量与节点统计，界面底栏当场刷新（不等整轮收尾）。
+                val stepEndedAtMs = System.currentTimeMillis()
+                val stepUsage = roundUsage
+                if (stepUsage != null) {
+                    usageTotal = EventPayloads.mergeUsage(usageTotal, stepUsage)
+                    emit(RunEventType.USAGE_UPDATED, usageTotal)
+                }
+                completedSteps++
+                llmMs += stepEndedAtMs - stepStartedAtMs
+                firstTokenAtMs?.let { first ->
+                    ttftMs += first - stepStartedAtMs
+                    ttftSteps++
+                    val outputTokens = stepUsage?.let { EventPayloads.usageValue(it, "outputTokens") } ?: 0L
+                    if (outputTokens > 0) {
+                        decodeMs += stepEndedAtMs - first
+                        decodeTokens += outputTokens
+                    }
+                }
+                stepUsage?.let { usage ->
+                    val inputTokens = EventPayloads.usageValue(usage, "inputTokens")
+                    if (inputTokens > 0) contextTokens = inputTokens
+                }
+                emitStats()
 
                 val drafts = round.toolCalls.drafts()
                 if (drafts.isEmpty() || outOfSteps) {
@@ -913,6 +977,9 @@ class HarnessRunner(
                         elapsedMs = elapsed,
                     )
                     emit(type, body)
+                    // 工具节点结束即刷新累计统计（耗时只算工具真正执行的那段）。
+                    toolMs += elapsed
+                    emitStats()
                     // 工具结果回填给模型：**当不可信数据**（横幅文案由 run-kit 下发，R7）
                     toolTurns += ChatTurn("tool", outcome.content, toolCallId = call.id)
                 }

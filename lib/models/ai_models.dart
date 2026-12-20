@@ -849,6 +849,102 @@ class AiTokenUsage {
         : digits;
     return '$trimmed$unit';
   }
+
+  /// 精确整数分组：`868,213`（用量详情里的未缩写数字）。
+  static String exact(int n) {
+    final digits = n.abs().toString();
+    final groups = <String>[];
+    for (var end = digits.length; end > 0; end -= 3) {
+      groups.insert(0, digits.substring(end - 3 < 0 ? 0 : end - 3, end));
+    }
+    return '${n < 0 ? '-' : ''}${groups.join(',')}';
+  }
+
+  /// 缓存命中率，整数百分比；部分命中不四舍五入成 100%。
+  ///
+  /// [cached] 与 [input] 都是归一化后的口径：`input` 含缓存读取。
+  static String? cacheHitPercent(int cached, int input) {
+    if (input <= 0) return null;
+    final hit = cached < 0 ? 0 : (cached > input ? input : cached);
+    if (hit == input) return '100';
+    final exact = hit * 100 / input;
+    if (exact < 99.5) return exact.round().toString();
+    var decimals = 1;
+    while (decimals <= 6) {
+      final text = exact.toStringAsFixed(decimals);
+      if (double.parse(text) < 100) {
+        var trimmed = text.replaceFirst(RegExp(r'0+$'), '');
+        if (trimmed.endsWith('.')) {
+          trimmed = trimmed.substring(0, trimmed.length - 1);
+        }
+        return trimmed;
+      }
+      decimals++;
+    }
+    return '99.9';
+  }
+}
+
+/// 一个 Run 内已完成节点的累计统计（`stats.updated`）。
+///
+/// 字段全部由后端实测：`steps` 是已完成的模型节点数，耗时不含审批等待；
+/// `contextTokens` 取最近一步的输入 token（不是多轮累加），因此能直接和
+/// `contextWindow` 算出上下文占用比例。
+class AiRunStats {
+  final int steps;
+  final int llmMs;
+  final int toolMs;
+  final int ttftMs;
+  final int ttftSteps;
+  final int decodeMs;
+  final int decodeTokens;
+  final int elapsedMs;
+  final int? contextTokens;
+  final int? contextWindow;
+
+  const AiRunStats({
+    this.steps = 0,
+    this.llmMs = 0,
+    this.toolMs = 0,
+    this.ttftMs = 0,
+    this.ttftSteps = 0,
+    this.decodeMs = 0,
+    this.decodeTokens = 0,
+    this.elapsedMs = 0,
+    this.contextTokens,
+    this.contextWindow,
+  });
+
+  static const empty = AiRunStats();
+
+  factory AiRunStats.fromJson(Map<String, dynamic> json) {
+    int read(String key) => (json[key] as num?)?.toInt() ?? 0;
+    return AiRunStats(
+      steps: read('steps'),
+      llmMs: read('llmMs'),
+      toolMs: read('toolMs'),
+      ttftMs: read('ttftMs'),
+      ttftSteps: read('ttftSteps'),
+      decodeMs: read('decodeMs'),
+      decodeTokens: read('decodeTokens'),
+      elapsedMs: read('elapsedMs'),
+      contextTokens: (json['contextTokens'] as num?)?.toInt(),
+      contextWindow: (json['contextWindow'] as num?)?.toInt(),
+    );
+  }
+
+  double? get tokensPerSecond =>
+      decodeMs > 0 && decodeTokens > 0 ? decodeTokens * 1000 / decodeMs : null;
+
+  int? get averageTtftMs => ttftSteps > 0 ? (ttftMs / ttftSteps).round() : null;
+
+  int? get contextPercent {
+    final used = contextTokens;
+    final window = contextWindow;
+    if (used == null || window == null || window <= 0) return null;
+    final percent = (used * 100 / window).round();
+    return percent < 0 ? 0 : (percent > 100 ? 100 : percent);
+  }
 }
 
 /// 会话级的 token 汇总（AIH-057）：列表里一眼看出"这个对话花了多少"。
@@ -857,48 +953,146 @@ class AiUsageSummary {
   final int outputTokens;
   final int cachedTokens;
   final int reasoningTokens;
-  final int requests;
+
+  /// 带 usage 的助手回复条数（不是上游请求次数：一次回复里的工具循环会发多次请求）。
+  final int replies;
+
+  /// 已完成至少一个模型节点的对话轮数（一条助手回复算一轮）。
+  final int turns;
+
+  /// 各条回复里已完成模型节点数之和。
+  final int steps;
+  final int llmMs;
+  final int toolMs;
+  final int ttftMs;
+  final int ttftSteps;
+  final int decodeMs;
+  final int decodeTokens;
+  final int? contextTokens;
+  final int? contextWindow;
 
   const AiUsageSummary({
     this.inputTokens = 0,
     this.outputTokens = 0,
     this.cachedTokens = 0,
     this.reasoningTokens = 0,
-    this.requests = 0,
+    this.replies = 0,
+    this.turns = 0,
+    this.steps = 0,
+    this.llmMs = 0,
+    this.toolMs = 0,
+    this.ttftMs = 0,
+    this.ttftSteps = 0,
+    this.decodeMs = 0,
+    this.decodeTokens = 0,
+    this.contextTokens,
+    this.contextWindow,
   });
 
   static const empty = AiUsageSummary();
 
   int get totalTokens => inputTokens + outputTokens;
 
-  bool get isEmpty => requests == 0;
+  bool get isEmpty => replies == 0 && steps == 0;
+
+  /// 未命中缓存的输入（后端 `inputTokens` 已包含 `cachedTokens`）。
+  int get uncachedInputTokens {
+    final value = inputTokens - cacheReadTokens;
+    return value < 0 ? 0 : value;
+  }
+
+  int get cacheReadTokens {
+    final value = cachedTokens;
+    if (value < 0) return 0;
+    return value > inputTokens ? inputTokens : value;
+  }
+
+  String? get cacheHitPercent =>
+      AiTokenUsage.cacheHitPercent(cacheReadTokens, inputTokens);
+
+  double? get tokensPerSecond =>
+      decodeMs > 0 && decodeTokens > 0 ? decodeTokens * 1000 / decodeMs : null;
+
+  int? get averageTtftMs => ttftSteps > 0 ? (ttftMs / ttftSteps).round() : null;
+
+  int? get contextPercent {
+    final used = contextTokens;
+    final window = contextWindow;
+    if (used == null || window == null || window <= 0) return null;
+    final percent = (used * 100 / window).round();
+    return percent < 0 ? 0 : (percent > 100 ? 100 : percent);
+  }
 
   /// 把一个会话里的消息用量加起来；没有 usage 的消息不计入 requests。
   factory AiUsageSummary.of(Iterable<AiMessage> messages) {
-    var input = 0, output = 0, cached = 0, reasoning = 0, requests = 0;
+    var input = 0,
+        output = 0,
+        cached = 0,
+        reasoning = 0,
+        replies = 0,
+        turns = 0,
+        steps = 0,
+        llmMs = 0,
+        toolMs = 0,
+        ttftMs = 0,
+        ttftSteps = 0,
+        decodeMs = 0,
+        decodeTokens = 0;
+    int? contextTokens;
+    int? contextWindow;
     for (final m in messages) {
+      if (m.isUser) continue;
       final u = m.usage;
-      if (u == null || u.isEmpty) continue;
-      input += u.inputTokens;
-      output += u.outputTokens;
-      cached += u.cachedTokens;
-      reasoning += u.reasoningTokens;
-      requests++;
+      final hasUsage = u != null && !u.isEmpty;
+      final stats = m.runStats;
+      if (!hasUsage && stats == null) continue;
+      turns++;
+      if (hasUsage) {
+        input += u.inputTokens;
+        output += u.outputTokens;
+        cached += u.cachedTokens;
+        reasoning += u.reasoningTokens;
+        replies++;
+      }
+      if (stats != null) {
+        steps += stats.steps > 0 ? stats.steps : 1;
+        llmMs += stats.llmMs;
+        toolMs += stats.toolMs;
+        ttftMs += stats.ttftMs;
+        ttftSteps += stats.ttftSteps;
+        decodeMs += stats.decodeMs;
+        decodeTokens += stats.decodeTokens;
+        contextTokens = stats.contextTokens;
+        contextWindow = stats.contextWindow;
+      } else {
+        // 旧消息没有节点统计：每条带用量的回复至少算一步，不能显示 0 步。
+        steps += 1;
+      }
     }
     return AiUsageSummary(
       inputTokens: input,
       outputTokens: output,
       cachedTokens: cached,
       reasoningTokens: reasoning,
-      requests: requests,
+      replies: replies,
+      turns: turns,
+      steps: steps,
+      llmMs: llmMs,
+      toolMs: toolMs,
+      ttftMs: ttftMs,
+      ttftSteps: ttftSteps,
+      decodeMs: decodeMs,
+      decodeTokens: decodeTokens,
+      contextTokens: contextTokens,
+      contextWindow: contextWindow,
     );
   }
 
-  /// `3 次请求 · ↑12.4k ↓3.1k · 合计 15.5k`
+  /// `3 条回复 · ↑12.4k ↓3.1k · 合计 15.5k`
   String get label {
-    if (isEmpty) return '本对话暂无 token 统计';
+    if (replies == 0) return '本对话暂无 token 统计';
     final buf = StringBuffer(
-      '$requests 次请求 · ↑${AiTokenUsage.compact(inputTokens)} '
+      '$replies 条回复 · ↑${AiTokenUsage.compact(inputTokens)} '
       '↓${AiTokenUsage.compact(outputTokens)} · 合计 ${AiTokenUsage.compact(totalTokens)}',
     );
     if (cachedTokens > 0) {
@@ -1088,6 +1282,9 @@ class AiMessage {
   /// token 用量（AIH-057）：只对助手消息有值；老数据可能是供应商原始对象，已兼容解析。
   final AiTokenUsage? usage;
 
+  /// 本条回复的节点累计统计（`stats.updated` / 消息历史里的 `stats`）。
+  final AiRunStats? runStats;
+
   /// 本消息实际使用的思考强度（AIH-056），来自 `message.completed` 事件。
   final String? reasoningEffort;
 
@@ -1118,6 +1315,7 @@ class AiMessage {
     this.modelId,
     this.parts = const [],
     this.usage,
+    this.runStats,
     this.reasoningEffort,
     this.failure,
     this.partsTotal,
@@ -1138,6 +1336,9 @@ class AiMessage {
             .toList() ??
         const [],
     usage: json['usage'] == null ? null : AiTokenUsage.fromRaw(json['usage']),
+    runStats: json['stats'] is Map
+        ? AiRunStats.fromJson(Map<String, dynamic>.from(json['stats'] as Map))
+        : null,
     reasoningEffort: json['reasoningEffort']?.toString(),
     failure: json['failure'] is Map
         ? AiReplyFailure.fromJson(
@@ -1152,6 +1353,7 @@ class AiMessage {
     String? text,
     String? status,
     AiTokenUsage? usage,
+    AiRunStats? runStats,
     String? reasoningEffort,
     List<AiMessagePart>? parts,
     AiReplyFailure? failure,
@@ -1166,6 +1368,7 @@ class AiMessage {
     modelId: modelId,
     parts: parts ?? this.parts,
     usage: usage ?? this.usage,
+    runStats: runStats ?? this.runStats,
     reasoningEffort: reasoningEffort ?? this.reasoningEffort,
     failure: failure ?? this.failure,
     // `partsTotal` **不跟着 `parts` 走**：
@@ -2416,6 +2619,166 @@ class AiNsfwSettings {
   );
 }
 
+/// 快照里的一张示例图 / 画廊产物图。
+///
+/// 卡片示例可能有多张（按卡片里挂的顺序）；画廊产物是单张。每张都带真实宽高，
+/// 界面按它算容器比例，不把图片压进 1:1 方块裁掉。
+class AiAskCardExample {
+  final int id;
+  final String kind;
+  final String title;
+  final String? thumbUrl;
+  final String? fileUrl;
+  final int? width;
+  final int? height;
+  final bool nsfw;
+
+  const AiAskCardExample({
+    this.id = 0,
+    this.kind = 'IMAGE',
+    this.title = '',
+    this.thumbUrl,
+    this.fileUrl,
+    this.width,
+    this.height,
+    this.nsfw = false,
+  });
+
+  factory AiAskCardExample.fromJson(Map<String, dynamic> json) {
+    String text(Object? value) => value?.toString().trim() ?? '';
+    final thumb = text(json['thumbUrl']);
+    final file = text(json['fileUrl']);
+    final kind = text(json['kind']).toUpperCase();
+    return AiAskCardExample(
+      id: (json['id'] as num?)?.toInt() ?? 0,
+      kind: kind.isEmpty ? 'IMAGE' : kind,
+      title: text(json['title']),
+      thumbUrl: thumb.isEmpty ? null : thumb,
+      fileUrl: file.isEmpty ? null : file,
+      width: (json['width'] as num?)?.toInt(),
+      height: (json['height'] as num?)?.toInt(),
+      nsfw: json['nsfw'] == true,
+    );
+  }
+}
+
+/// 提问选项指向的一条库记录的**只读快照**（后端在提问那一刻现查本机库生成）。
+///
+/// 形状由后端 [`tools/ask_cards.rs`] 统一给出：`kind / id / title / preview`
+/// 用于选项上那张小卡片，`examples` 是示例图 / 画廊产物图（含真实宽高），
+/// `sections` 是点开后的详情段（正面 / 负面提示词、参数、工作流结构等，均不截断）。
+/// 文案与字段都由后端定，前端不再按 kind 另写一套取数逻辑。
+class AiAskCardSnapshot {
+  /// character_card / style_card / regular_preset / workflow / gallery_media
+  final String kind;
+  final int id;
+  final String title;
+
+  /// 选项行里的一句话摘要。
+  final String preview;
+
+  /// 可选的缩略图（相对后端根的地址，例如 `/api/media/42/thumb`）。
+  ///
+  /// 兼容老快照的首图镜像；新快照以 [examples] 为准。
+  final String? thumbUrl;
+
+  /// 缩略图对应的媒体类型（IMAGE / VIDEO / AUDIO）；只用于图标兜底。
+  final String? thumbKind;
+
+  /// 缩略图是否为成人内容（走 [NsfwBlur] 同一套打码）。
+  final bool nsfw;
+
+  /// 卡片示例图 / 画廊产物图（按库里顺序，可能多张）。
+  final List<AiAskCardExample> examples;
+
+  /// 详情弹窗的只读分段。
+  final List<AiAskCardSection> sections;
+
+  const AiAskCardSnapshot({
+    required this.kind,
+    required this.id,
+    required this.title,
+    this.preview = '',
+    this.thumbUrl,
+    this.thumbKind,
+    this.nsfw = false,
+    this.examples = const [],
+    this.sections = const [],
+  });
+
+  factory AiAskCardSnapshot.fromJson(Map<String, dynamic> json) {
+    String raw(Object? value) => value?.toString() ?? '';
+    final thumb = raw(json['thumbUrl']).trim();
+    final thumbKind = raw(json['thumbKind']).trim();
+    final width = (json['width'] as num?)?.toInt();
+    final height = (json['height'] as num?)?.toInt();
+    final nsfw = json['nsfw'] == true;
+    final examples = <AiAskCardExample>[];
+    final rawExamples = json['examples'];
+    if (rawExamples is List) {
+      for (final item in rawExamples) {
+        if (item is Map) {
+          examples.add(
+            AiAskCardExample.fromJson(Map<String, dynamic>.from(item)),
+          );
+        }
+      }
+    }
+    if (examples.isEmpty && thumb.isNotEmpty) {
+      // 老快照只有一张缩略图：合成一项，界面仍能画示例图。
+      examples.add(
+        AiAskCardExample(
+          kind: thumbKind.isEmpty ? 'IMAGE' : thumbKind.toUpperCase(),
+          thumbUrl: thumb,
+          width: width,
+          height: height,
+          nsfw: nsfw,
+        ),
+      );
+    }
+    final sections = <AiAskCardSection>[];
+    final rawSections = json['sections'];
+    if (rawSections is List) {
+      for (final item in rawSections) {
+        if (item is! Map) continue;
+        final label = raw(item['label']).trim();
+        final value = raw(item['value']);
+        if (label.isEmpty && value.trim().isEmpty) continue;
+        sections.add(AiAskCardSection(label: label, value: value));
+      }
+    }
+    return AiAskCardSnapshot(
+      kind: raw(json['kind']).trim(),
+      id: (json['id'] as num?)?.toInt() ?? 0,
+      title: raw(json['title']).trim(),
+      preview: raw(json['preview']).trim(),
+      thumbUrl: thumb.isEmpty ? null : thumb,
+      thumbKind: thumbKind.isEmpty ? null : thumbKind,
+      nsfw: nsfw,
+      examples: examples,
+      sections: sections,
+    );
+  }
+
+  /// 卡片种类的人话名（与 `@` 提及 / 后端 `CardKind` 同一套叫法）。
+  String get kindLabel => switch (kind) {
+    'character_card' => '角色卡',
+    'style_card' => '画风卡',
+    'regular_preset' => '常规预设',
+    'workflow' => '工作流',
+    'gallery_media' => '画廊产物',
+    _ => '卡片',
+  };
+}
+
+/// 快照详情里的一段（标签 + 正文）。
+class AiAskCardSection {
+  final String label;
+  final String value;
+
+  const AiAskCardSection({required this.label, required this.value});
+}
+
 /// AI 提出的一个问题（支持提问功能，回答结束后不中断当前对话）。
 ///
 /// 它与「需要批准的工具」语义不同：批准是"允不允许"，提问是"缺少哪条信息"；
@@ -2447,6 +2810,12 @@ class AiQuestion {
   /// 候选款式有可靠示例图时贴在**选项文字前面**。长度可能比 [options] 短
   /// （旧数据 / 手机回的），读之前先按下标判空。
   final List<String> optionImages;
+
+  /// 与 [options] 一一对应的库记录快照（`null` = 这一项没有卡片）。
+  ///
+  /// 选项 `i` 指向库里某条记录时（角色卡 / 画风卡 / 常规预设 / 工作流配方 / 画廊产物），
+  /// 后端会在提问那一刻把记录做成只读快照放这里；回答选项后历史里仍显示当时那一版。
+  final List<AiAskCardSnapshot?> optionCards;
 
   /// 题目配图（相对后端根的地址；界面补 baseUrl 之后显示）。
   ///
@@ -2495,6 +2864,12 @@ class AiQuestion {
     return url.isEmpty ? null : url;
   }
 
+  /// 第 [index] 个选项指向的库记录快照（没有 / 越界都回 null）。
+  AiAskCardSnapshot? cardAt(int index) {
+    if (index < 0 || index >= optionCards.length) return null;
+    return optionCards[index];
+  }
+
   const AiQuestion({
     required this.questionId,
     this.runId = '',
@@ -2503,6 +2878,7 @@ class AiQuestion {
     this.callId,
     this.options = const [],
     this.optionImages = const [],
+    this.optionCards = const [],
     this.imageUrl,
     this.allowFreeText = true,
     this.header,
@@ -2527,6 +2903,15 @@ class AiQuestion {
         const [],
     optionImages:
         (json['optionImages'] as List?)?.map((e) => e.toString()).toList() ??
+        const [],
+    optionCards:
+        (json['optionCards'] as List?)
+            ?.map(
+              (e) => e is Map
+                  ? AiAskCardSnapshot.fromJson(Map<String, dynamic>.from(e))
+                  : null,
+            )
+            .toList() ??
         const [],
     imageUrl: (json['imageUrl']?.toString().trim().isEmpty ?? true)
         ? null
@@ -2562,6 +2947,7 @@ class AiQuestion {
     callId: callId ?? this.callId,
     options: options,
     optionImages: optionImages,
+    optionCards: optionCards,
     imageUrl: imageUrl,
     allowFreeText: allowFreeText,
     header: header,

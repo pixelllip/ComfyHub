@@ -132,10 +132,68 @@ impl ToolOutcome {
 /// 工具结果回给模型前的截断上限（Kotlin `ToolRegistry.MAX_RESULT_CHARS`）。
 pub const MAX_RESULT_CHARS: usize = 32_000;
 
+/// `read_file` 单次默认读取的字节数（2026-12-20 从 2MB 收紧）。
+///
+/// 2MB 是策略允许的**上限**，不是正常调用该一次拿的数量：读完再被 32k 字符截断，
+/// 白读的字节不会进模型上下文，却让工具结果显得"很长"。默认 64KB，不够时按
+/// 返回里的 `offset` 分段读（schema 仍允许显式传更大的 maxBytes，上限不变）。
+pub const DEFAULT_READ_FILE_BYTES: i64 = 64 * 1024;
+
+/// 列表 / 搜索类工具回给模型的上限（2026-12-20）。
+///
+/// 默认的 3.2 万字符对列表太宽：一次卡片搜索就能用 5 张卡吃满，下一次请求要重读
+/// 3 万多字符。列表本来就有 `limit`，这里再留 8000 字符（与「大工具结果收起」同一档），
+/// 超了要如实说明，让模型缩小 `limit` 或 `query` 再查。
+pub const LIST_RESULT_CHARS: usize = 8_000;
+
+/// 哪些工具属于列表 / 搜索类（按名字判断，避免每个 handler 各写一份上限）。
+pub fn result_limit_for(name: &str) -> usize {
+    if name.contains("list_")
+        || name.contains("search")
+        || name.contains("recent")
+        || name.contains("find_")
+        || matches!(
+            name,
+            "recall_memory"
+                | "find_model"
+                | "nodes"
+                | "system_stats"
+                | "project"
+                | "which"
+                | "job"
+                | "discover"
+                | "comfy_describe_node"
+                | "comfy_workflow_notes"
+                | "comfy_env_report"
+                | "comfy_view_outputs"
+        )
+    {
+        LIST_RESULT_CHARS
+    } else {
+        MAX_RESULT_CHARS
+    }
+}
+
 /// 每轮最多写几次会话状态（`session_state` 的节流额度）。
 ///
 /// 状态是给"当前任务 / 计划"用的，不是便签本；写太多次通常说明模型在原地打转。
 pub const MAX_STATE_WRITES_PER_RUN: i64 = 20;
+
+/// 连续调用 `session_state`（update）的上限。
+///
+/// 现场（2026-12-20）：模型把 `session_state` 当便签本，连续写了 17 次，
+/// 而真正要用的 `comfy_submit` 一次都没调。状态只应在内容真的变化时写一次。
+pub const MAX_CONSECUTIVE_STATE_WRITES: i64 = 3;
+
+/// 同一工具 + 完全相同参数连续调用的上限（达到即拒）。
+///
+/// 重复同一次只读查询会命中缓存 / 拿到同样的数据；重复写调用则可能重复产生副作用。
+pub const MAX_IDENTICAL_CALLS: i64 = 3;
+
+/// 任意工具连续调用同一名字的硬上限（换过工具就归零）。
+///
+/// 给批量读取留足空间（默认远高于正常使用），拦的是模型在原地刷同一个工具。
+pub const MAX_CONSECUTIVE_SAME_TOOL: i64 = 12;
 
 /// [`ToolOutcome::keep_whole`] 的工具仍然要遵守的保险丝（Kotlin `ToolResults.MAX_WHOLE_CHARS`）。
 ///
@@ -145,7 +203,7 @@ pub const MAX_UNTRUNCATED_RESULT_CHARS: usize = 200_000;
 /// 资料库类工具一次最多回几条（Kotlin `MAX_LIBRARY_RESULTS`）。
 pub const MAX_LIBRARY_RESULTS: i64 = 20;
 /// 资料库类工具里"提示词正文"每一段的截断上限（Kotlin `MAX_PROMPT_CHARS`）。
-pub const MAX_PROMPT_CHARS: usize = 1500;
+pub const MAX_PROMPT_CHARS: usize = 500;
 /// 按 **id 取单条**时正面提示词的返回上限（列表仍按 [`MAX_PROMPT_CHARS`] 截）。
 ///
 /// 2026-12-06：画风卡的示例产物现在同时是**提示词底稿** —— 用户要"照这张的感觉再画
@@ -192,6 +250,15 @@ pub fn truncate_for_tool(text: &str, keep_whole: bool) -> (String, bool) {
         truncate_at(text, MAX_UNTRUNCATED_RESULT_CHARS)
     } else {
         truncate_result(text)
+    }
+}
+
+/// [`truncate_for_tool`] 的按工具名版本：列表 / 搜索类走 [`LIST_RESULT_CHARS`]。
+pub fn truncate_for_tool_named(name: &str, text: &str, keep_whole: bool) -> (String, bool) {
+    if keep_whole {
+        truncate_at(text, MAX_UNTRUNCATED_RESULT_CHARS)
+    } else {
+        truncate_at(text, result_limit_for(name))
     }
 }
 
@@ -254,6 +321,8 @@ pub fn budget_exceeded_note(limit: i64, resettable: bool) -> String {
 #[derive(Debug, Default)]
 pub struct ToolSession {
     loaded_skills: HashSet<String>,
+    /// 本 Run 里由 `load_tool_group` 展开的工具组（`core` 永远可用，不在集合里）。
+    pub loaded_tool_groups: HashSet<String>,
     /// 本轮已新增几条长期记忆（`remember` 的节流额度）
     pub memory_writes: i64,
     /// 本轮**成功调用过几次** `remember`（含判重命中的"又说了一遍"）。
@@ -264,6 +333,12 @@ pub struct ToolSession {
     pub memory_calls: i64,
     /// 本轮已写了几次会话状态（防模型把 `session_state` 当便签刷屏）
     pub state_writes: i64,
+    /// 连续调用同一个工具的名字与次数（换工具归零，失败也算一次尝试）
+    pub last_tool: String,
+    pub same_tool_streak: i64,
+    /// 同一工具 + 相同参数的连续调用（判"完全重复"用）
+    pub last_call_signature: String,
+    pub identical_streak: i64,
     /// 本 Run 的工具调用计数（**只增不减**，硬天花板见 [`ABSOLUTE_CALL_CAP`]）
     pub calls: i64,
     /// **当前这一窗**（一次回复）的调用数 —— 回答提问时归零（Kotlin `resetBudget`）
@@ -303,10 +378,39 @@ pub struct ToolSession {
 }
 
 impl ToolSession {
-    /// 把显式调用的 skill 记为"本轮已加载"（正文已在系统提示中预加载）。
+    /// 记一次工具调用尝试（在任何闸门 / 执行之前调用；失败也计数）。
+    ///
+    /// 只记"模型连续要了什么"：中间换过工具就归零；不需要等执行成功 ——
+    /// 现场那 3 次 `INVALID_ARGUMENT` 也是在原地打转，不能因为失败就不算循环。
+    pub fn note_call(&mut self, name: &str, signature: &str) {
+        if self.last_tool == name {
+            self.same_tool_streak += 1;
+        } else {
+            self.last_tool = name.to_string();
+            self.same_tool_streak = 1;
+        }
+        if self.last_call_signature == signature {
+            self.identical_streak += 1;
+        } else {
+            self.last_call_signature = signature.to_string();
+            self.identical_streak = 1;
+        }
+    }
+
+    /// 这个工具在当前 Run 是否已随 tools[] 下发（核心工具，或所在组已展开）。
+    pub fn is_tool_active(&self, name: &str) -> bool {
+        crate::tools::tool_groups::is_active(name, &self.loaded_tool_groups)
+    }
+
+    /// 把显式调用的 skill 记为"本轮已加载"（正文已在历史后的本轮指令消息里预加载）。
     pub fn mark_explicit_skill(&mut self, name: &str) {
         self.explicit_skills.insert(name.to_string());
         self.loaded_skills.insert(name.to_string());
+    }
+
+    /// 本轮是否已经通过 `load_skill` 或用户显式调用拿到过这份 skill 正文。
+    pub fn has_loaded_skill(&self, name: &str) -> bool {
+        self.loaded_skills.contains(name)
     }
 
     /// 还能不能再动一次工具（窗内额度与绝对天花板都没到）。
@@ -634,6 +738,14 @@ pub fn implemented() -> Vec<ToolView<'static>> {
     // 同名工具只留一条：`save_character_card` 这类「两端都能做」的工具在手机清单与
     // 桌面清单各声明了一份，设置页 / `/api/ai/tools` 不该看到重复行。
     out.dedup_by_key(|tool| tool.name);
+    if is_implemented(crate::tools::tool_groups::LOAD_TOOL_GROUP)
+        && !out
+            .iter()
+            .any(|tool| tool.name == crate::tools::tool_groups::LOAD_TOOL_GROUP)
+    {
+        out.push(crate::tools::tool_groups::load_tool_group_view());
+        out.sort_by_key(|tool| tool.name);
+    }
     out
 }
 
@@ -669,7 +781,7 @@ pub fn implemented() -> Vec<ToolView<'static>> {
 /// + **配方三件**（`comfy_learn_workflow` / `comfy_list_recipes` / `comfy_bind_recipe`，
 ///   见 [`crate::workflow::workflow_recipe`]，P4 第 67 步；学与绑都与
 ///   `POST /api/ai/workflow-recipes*` 共用一份实现）。
-pub const IMPLEMENTED: [&str; 56] = [
+pub const IMPLEMENTED: [&str; 57] = [
     "ask_follow_up",
     "ask_user_question",
     "civitai_search",
@@ -707,6 +819,7 @@ pub const IMPLEMENTED: [&str; 56] = [
     "list_dir",
     "list_skills",
     "load_skill",
+    "load_tool_group",
     "read_file",
     "read_skill_file",
     "recall_memory",
@@ -749,6 +862,9 @@ pub fn default_access(name: &str) -> &'static str {
 
 /// 在两个来源里找一条（找不到 → `None`，调用方按"没这个工具"处理）。
 fn spec_of(name: &str) -> Option<ToolView<'static>> {
+    if name == crate::tools::tool_groups::LOAD_TOOL_GROUP {
+        return Some(crate::tools::tool_groups::load_tool_group_view());
+    }
     crate::tools::mobile_tools::MOBILE_TOOLS
         .iter()
         .find(|tool| tool.name == name)
@@ -809,6 +925,19 @@ pub fn specs_with(
         .collect()
 }
 
+/// 只把当前 Run 已展开的工具组下发给上游（`core` 永远在内，其他组按 `loaded` 放行）。
+pub fn specs_for_session(
+    policy: &crate::tools::policy::ToolPolicy,
+    extra: &[ToolView<'static>],
+    loaded: &HashSet<String>,
+) -> Vec<crate::provider::protocol::ToolSpec> {
+    catalog_with(policy, extra)
+        .into_iter()
+        .filter(|tool| crate::tools::tool_groups::is_active(tool.name, loaded))
+        .map(|tool| spec_of_view(&tool))
+        .collect()
+}
+
 /// 执行一次工具调用。
 ///
 /// `arguments` 是模型给的那份 JSON（**当不可信数据**：每个字段都要自己校验，
@@ -831,6 +960,9 @@ pub async fn execute(
 ) -> Result<ToolOutcome, ToolFailure> {
     match name {
         "list_skills" => list_skills(state),
+        "load_tool_group" => {
+            crate::tools::tool_groups::load_tool_group(arguments, &mut session.loaded_tool_groups)
+        }
         "load_skill" => load_skill(state, conversation_id, arguments, session).await,
         "remember" => remember(state, arguments, session),
         // 长期记忆的**读侧**：提示词里只放最新一截，更早的按关键词 / 翻页在这里查
@@ -1858,23 +1990,44 @@ async fn session_state_tool(
             let arguments_for_write = arguments.clone();
             // **锁里**从磁盘重读再合并写（2026-12-11 审计 P1-1）：并发写入互相看不见对方的改动，
             // 后写的会整篇覆盖先写的。合并逻辑原样搬进闭包，失败仍然回到 `before`。
+            // 无变化也在这里拒：写一份与磁盘完全相同的状态没有任何进展，只会让模型
+            // 以为推进了一步、再写一遍（2026-12-20 的 17 连写）。
             let written =
                 crate::ai::session_state::mutate(&dir, conversation_id, true, move |current| {
-                    crate::ai::session_state::apply_update(current, &arguments_for_write)
+                    let previous = current.clone();
+                    crate::ai::session_state::apply_update(current, &arguments_for_write)?;
+                    if crate::ai::session_state::same_content(&previous, current) {
+                        return Err(crate::ai::session_state::StateFailure::new(
+                            "STATE_UNCHANGED",
+                            "这次 update 与磁盘上的状态完全相同，没有产生任何变化，因此没有写入。\
+                             如果只是要看当前状态，用 action:\"read\"；\
+                             不要再提交同一份状态，下一步直接调用完成任务所需的工具或回答用户。",
+                        ));
+                    }
+                    Ok(previous)
                 })
                 .await;
-            let current = match written {
-                Ok(((), saved)) => saved,
+            let (previous, current) = match written {
+                Ok((previous, saved)) => (previous, saved),
+                Err(failure) if failure.code == "STATE_UNCHANGED" => {
+                    return Err(ToolFailure::new(failure.code, failure.message));
+                }
                 Err(failure) => return Err(state_write_failure(failure, &before)),
             };
             session.state_writes += 1;
-            let body = crate::ai::session_state::render_for_tool(&current);
+            let delta = crate::ai::session_state::render_update_delta(&previous, &current);
             Ok(ToolOutcome::new(
-                format!("已更新会话状态。下一次回复会把它注入系统提示。\n\n{body}"),
+                format!(
+                    "已更新会话状态（已生效）。\n{delta}\n\n\
+                     本 Run 的系统提示只在 Run 开始时生成，不会因这次写入重写；\
+                     后续工具结果会带计划进度。需要完整状态用 session_state(action:\"read\")。\
+                     下一步直接继续任务，不要为了确认写入再写一次。"
+                ),
                 json!({
                     "action": "update",
                     "steps": current.plan.len(),
                     "facts": current.facts.len(),
+                    "changed": true,
                 }),
             ))
         }
@@ -2046,7 +2199,7 @@ fn read_file(
         ));
     }
     let limit = int_arg(arguments, "maxBytes")
-        .unwrap_or(crate::tools::policy::DEFAULT_MAX_READ_BYTES)
+        .unwrap_or(DEFAULT_READ_FILE_BYTES)
         .clamp(1, crate::tools::policy::DEFAULT_MAX_READ_BYTES);
     let size = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
     let start = int_arg(arguments, "offset")
@@ -2426,7 +2579,7 @@ fn example_media_of(state: &AppState, prompt_id: i64) -> Vec<(i64, String)> {
 fn search_prompts(state: &AppState, arguments: &Value) -> Result<ToolOutcome, ToolFailure> {
     let id = int_arg(arguments, "id");
     let limit = int_arg(arguments, "limit")
-        .unwrap_or(5)
+        .unwrap_or(3)
         .clamp(1, MAX_LIBRARY_RESULTS);
     // Kotlin：`includePrompt` 缺席或不是 "false" 都算 true（只显式写 false 才省掉正文）
     let include_prompt = arguments.get("includePrompt").and_then(Value::as_str) != Some("false");
@@ -3198,7 +3351,7 @@ fn comfy_list_templates(state: &AppState, arguments: &Value) -> Result<ToolOutco
 /// 模型会照着描述去数。端点 `/api/capture/status` 仍是 20 条（那是与 Kotlin 的**形状**对齐，
 /// 别一起裁）。
 async fn comfy_get_status(state: &AppState, arguments: &Value) -> Result<ToolOutcome, ToolFailure> {
-    let limit = int_arg(arguments, "recentLimit").unwrap_or(5).clamp(0, 20);
+    let limit = int_arg(arguments, "recentLimit").unwrap_or(3).clamp(0, 20);
     let include_recent = arguments
         .get("includeRecent")
         .and_then(Value::as_bool)
@@ -3338,6 +3491,8 @@ struct AskSpec {
     options: Vec<String>,
     /// 与 `options` 一一对应：空串 = 这一项没有示意图。
     option_images: Vec<String>,
+    /// 与 `options` 一一对应的库记录只读快照（`None` = 这一项没有卡片）。
+    option_cards: Vec<Option<Value>>,
     /// 题目配图（设定图上裁下来的那一块）。
     image_url: Option<String>,
     multi_select: bool,
@@ -3497,20 +3652,39 @@ fn image_url_of_spec(
     Ok(None)
 }
 
-/// 一条选项：字符串，或带图的 `{text, …}` 对象。
+/// 一条解析后的选项：文字、示意图地址、指向库记录的只读快照。
+struct AskOptionSpec {
+    text: String,
+    image: String,
+    card: Option<Value>,
+}
+
+/// 一条选项：字符串，或带图 / 带 `card` 引用的 `{text, …}` 对象。
+///
+/// `card` 只认 `{kind, id}`：快照由 [`crate::tools::ask_cards::resolve`] 现查本机库得到，
+/// 不采信模型传来的正文。给了 `card` 时 `text` 可省（用记录名作选项文字）。
 fn option_of_spec(
     state: &AppState,
     raw: &Value,
     index: usize,
-) -> Result<Option<(String, String)>, ToolFailure> {
+) -> Result<Option<AskOptionSpec>, ToolFailure> {
     if let Some(text) = raw.as_str() {
         let text = text.trim();
-        return Ok((!text.is_empty()).then(|| (text.to_string(), String::new())));
+        return Ok((!text.is_empty()).then(|| AskOptionSpec {
+            text: text.to_string(),
+            image: String::new(),
+            card: None,
+        }));
     }
     let Some(obj) = raw.as_object() else {
         return Ok(None);
     };
-    let text = obj
+    let label = format!("第 {} 个选项", index + 1);
+    let card = match obj.get("card") {
+        None | Some(Value::Null) => None,
+        Some(raw_card) => Some(crate::tools::ask_cards::resolve(state, raw_card, &label)?),
+    };
+    let mut text = obj
         .get("text")
         .or_else(|| obj.get("label"))
         .and_then(Value::as_str)
@@ -3518,11 +3692,20 @@ fn option_of_spec(
         .trim()
         .to_string();
     if text.is_empty() {
+        if let Some(snapshot) = &card {
+            text = snapshot
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+        }
+    }
+    if text.is_empty() {
         return Ok(None);
     }
-    let image =
-        image_url_of_spec(state, obj, &format!("第 {} 个选项", index + 1))?.unwrap_or_default();
-    Ok(Some((text, image)))
+    let image = image_url_of_spec(state, obj, &label)?.unwrap_or_default();
+    Ok(Some(AskOptionSpec { text, image, card }))
 }
 
 /// 把参数解析成提问规格列表（Kotlin `ToolRegistry.questionSpecs`）。
@@ -3537,21 +3720,23 @@ fn question_specs(state: &AppState, arguments: &Value) -> Result<Vec<AskSpec>, T
     fn options_of(
         state: &AppState,
         raw: Option<&Value>,
-    ) -> Result<(Vec<String>, Vec<String>), ToolFailure> {
+    ) -> Result<(Vec<String>, Vec<String>, Vec<Option<Value>>), ToolFailure> {
         let mut texts = Vec::new();
         let mut images = Vec::new();
+        let mut cards = Vec::new();
         if let Some(items) = raw.and_then(Value::as_array) {
             for (index, item) in items.iter().enumerate() {
                 if texts.len() >= 5 {
                     break;
                 }
-                if let Some((text, image)) = option_of_spec(state, item, index)? {
-                    texts.push(text);
-                    images.push(image);
+                if let Some(option) = option_of_spec(state, item, index)? {
+                    texts.push(option.text);
+                    images.push(option.image);
+                    cards.push(option.card);
                 }
             }
         }
-        Ok((texts, images))
+        Ok((texts, images, cards))
     }
 
     let many: Vec<AskSpec> = match arguments.get("questions").and_then(Value::as_array) {
@@ -3570,12 +3755,13 @@ fn question_specs(state: &AppState, arguments: &Value) -> Result<Vec<AskSpec>, T
                 if question.is_empty() {
                     continue;
                 }
-                let (options, option_images) = options_of(state, q.get("options"))?;
+                let (options, option_images, option_cards) = options_of(state, q.get("options"))?;
                 let image_url = image_url_of_spec(state, q, &format!("问题「{question}」"))?;
                 out.push(AskSpec {
                     question,
                     options,
                     option_images,
+                    option_cards,
                     image_url,
                     multi_select: q
                         .get("multiSelect")
@@ -3606,13 +3792,14 @@ fn question_specs(state: &AppState, arguments: &Value) -> Result<Vec<AskSpec>, T
     if single.is_empty() {
         return Ok(Vec::new());
     }
-    let (options, option_images) = options_of(state, arguments.get("options"))?;
+    let (options, option_images, option_cards) = options_of(state, arguments.get("options"))?;
     let empty = serde_json::Map::new();
     let image_url = image_url_of_spec(state, arguments.as_object().unwrap_or(&empty), "问题")?;
     Ok(vec![AskSpec {
         question: single,
         options,
         option_images,
+        option_cards,
         image_url,
         multi_select: arguments
             .get("multiSelect")
@@ -3722,6 +3909,7 @@ fn create_question_card(
                 question: spec.question.clone(),
                 options: spec.options.clone(),
                 option_images: spec.option_images.clone(),
+                option_cards: spec.option_cards.clone(),
                 image_url: spec.image_url.clone(),
                 multi_select: spec.multi_select,
                 header: spec.header.clone(),
