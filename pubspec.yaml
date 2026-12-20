@@ -19,22 +19,22 @@ dependencies:
   cupertino_icons: ^2.0.0
 
   # --- 网络 / 状态 / 本地设置 ---
-  http: ^1.6.0
-  provider: ^6.1.5
+  http: ^1.7.0
+  provider: ^6.1.6
   shared_preferences: ^2.5.5
   # shared_preferences_windows 的 pathProvider 字段类型就是它；
   # portable_paths.dart 要 subclass 它把偏好落盘位置搬进项目内（受限会话加固）。
-  path_provider_windows: ^2.3.0
+  path_provider_windows: ^2.3.1
   # SharedPreferencesStorePlatform 在这里（shared_preferences 只 export types.dart）。
   shared_preferences_platform_interface: ^2.4.2
   # 直接 import 它拿 SharedPreferencesWindows（换掉 pathProvider 注入缝）。
   shared_preferences_windows: ^2.4.1
 
   # --- 选择本地文件上传 ---
-  file_picker: ^13.3.2
+  file_picker: ^13.6.3
   # 手机端产物缓存目录（`<app-support>/media-cache`）。桌面端只有
   # `path_provider_windows`，跨平台入口要这一个。
-  path_provider: ^2.1.5
+  path_provider: ^2.1.7
 
   # --- 时间格式化 ---
   intl: ^0.20.3
@@ -49,7 +49,7 @@ dependencies:
   # --- 用系统默认播放器打开（兜底） ---
   url_launcher: ^6.3.2
   qr_flutter: ^4.1.0
-  mobile_scanner: ^7.5.0
+  mobile_scanner: ^7.5.1
   # 训练台内嵌 WebUI（Windows / Android 都要）。**刻意不用 flutter_inappwebview**：
   # 它的 Windows 端（flutter_inappwebview_windows 0.6.0）在**插件注册时**就创建
   # Windows.UI.Composition.Compositor + DispatcherQueue（InAppWebViewManager 构造
@@ -60,8 +60,8 @@ dependencies:
   # ⚠ Windows 端的 <experimental/coroutine> 逃生宏**仍然要留**（1.4.12 也没躲开），
   # 见 windows/CMakeLists.txt。**升级前必须跑 Windows 关窗回归**（AGENTS §9.1）；
   # 1.4.12 已在本机跑过：WM_CLOSE 后 System 日志 0 条 Application Popup（ID 26）。
-  webview_all: ^1.5.0
-  material_ui: ^1.11.0
+  webview_all: ^1.5.5
+  material_ui: ^1.14.0
 
   # --- AI 回复的系统通知 ---
   # Windows 用 `local_notifier`（WinToast）发真正的系统 toast：点通知的
