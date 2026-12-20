@@ -4139,7 +4139,7 @@ class _StepGroupState extends State<_StepGroup> {
 
 /// 思考过程：**默认折叠**。
 ///
-/// 收起时**不是简单藏起来** —— 显示模型思考的摘要（压成两行）：
+/// 收起时**不是简单藏起来** —— 显示模型思考的摘要（始终一行）：
 /// **生成中取末尾一行**（看"现在想到哪了"），**结束后取开头**（看"这段在讲什么"）。
 /// 展开后给完整正文，可滚动、可选中复制。
 /// 流式生成中也**不自动展开**：思考是过程，正文才是结果，
@@ -4163,7 +4163,7 @@ class _ReasoningPanelState extends State<_ReasoningPanel> {
 
   /// 收起时的摘要：压掉换行，取**开头**一段；末尾还有内容就加省略号。
   ///
-  /// **只扫一小段**：思考正文可能是几万字，而收起时最多显示两行 ——
+  /// **只扫一小段**：思考正文可能是几万字，而收起时只显示一行 ——
   /// 全文过一遍正则（还每帧一次）纯属白花钱，流式期间这就是"卡顿"的一部分。
   ///
   /// [fromEnd] = true 时取**末尾一行**（流式生成中显示当前进度）；
@@ -4273,7 +4273,9 @@ class _ReasoningPanelState extends State<_ReasoningPanel> {
                       padding: const EdgeInsets.only(left: 20, top: 2),
                       child: Text(
                         summary,
-                        maxLines: 2,
+                        // 固定一行：流式时摘要长短一直在变，两行会在一 /
+                        // 两行之间跳，气泡高度也跟着每次刷新起伏。
+                        maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.labelSmall?.copyWith(
                           color: theme.colorScheme.outline.withValues(

@@ -1378,11 +1378,18 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
     await tester.pump();
 
-    Finder summary() => find.byWidgetPredicate(
-      (w) => w is Text && (w.data ?? '').isNotEmpty && w.maxLines == 1,
+    // 按摘要内容定位：不能按"任意 maxLines == 1 的 Text"找，否则别的
+    // 单行文字会让用例在摘要仍折两行时也假绿。
+    final summary = find.textContaining('先看需求');
+    expect(summary, findsOneWidget, reason: '前提：收起时有一条摘要');
+    final summaryText = tester.widget<Text>(summary);
+    expect(summaryText.maxLines, 1, reason: '收起时摘要固定只显示一行');
+    expect(
+      summaryText.overflow,
+      TextOverflow.ellipsis,
+      reason: '装不下的部分用省略号收尾',
     );
-    expect(summary(), findsWidgets, reason: '前提：收起时有一行摘要');
-    final before = tester.getRect(summary().first).height;
+    final before = tester.getRect(summary).height;
     expect(before, lessThan(40), reason: '摘要容器只占一行');
 
     // 内容变长变短，摘要高度都不变：它永远是一行。
@@ -1401,7 +1408,12 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
     await tester.pump();
     expect(
-      tester.getRect(summary().first).height,
+      tester.widget<Text>(summary).maxLines,
+      1,
+      reason: '摘要增量刷新后，收起时仍固定只显示一行',
+    );
+    expect(
+      tester.getRect(summary).height,
       closeTo(before, 0.5),
       reason: '内容长短变化时，摘要仍然只占一行（两行会让气泡高度跟着刷新一起跳）',
     );
