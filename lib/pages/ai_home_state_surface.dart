@@ -652,7 +652,7 @@ final List<Map<String, Object?>> _stateSurfaceComponents = [
 ///
 /// 初始化或校验失败时直接退回 [fallback]（同一份 `AiSessionState` 的原生渲染），
 /// 不把空卡片留给用户，也不再尝试用出错的 surface。
-class _A2uiStateContent extends StatefulWidget {
+class _A2uiStateContent extends StatelessWidget {
   final Map<String, Object?> data;
   final Widget fallback;
 
@@ -663,88 +663,13 @@ class _A2uiStateContent extends StatefulWidget {
   });
 
   @override
-  State<_A2uiStateContent> createState() => _A2uiStateContentState();
-}
-
-class _A2uiStateContentState extends State<_A2uiStateContent> {
-  a2ui.MessageProcessor<a2ui_flutter.ComponentImplementation>? _processor;
-  a2ui.SurfaceModel<a2ui_flutter.ComponentImplementation>? _surface;
-  String? _lastData;
-  bool _failed = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _start();
-  }
-
-  void _start() {
-    a2ui.MessageProcessor<a2ui_flutter.ComponentImplementation>? processor;
-    try {
-      processor = a2ui.MessageProcessor<a2ui_flutter.ComponentImplementation>(
-        catalogs: [_stateSurfaceCatalog],
-        defaultVersion: a2ui.A2uiProtocolVersion.v1_0,
-      );
-      processor.processMessages([
-        {
-          'version': '1.0',
-          'createSurface': {
-            'surfaceId': _stateSurfaceId,
-            'catalogId': _stateSurfaceCatalogId,
-            'components': _stateSurfaceComponents,
-            'dataModel': widget.data,
-          },
-        },
-      ]);
-      final surface = processor.model.getSurface(_stateSurfaceId);
-      if (surface == null) throw StateError('状态卡片 surface 没有创建成功');
-      _processor = processor;
-      _surface = surface;
-      _lastData = jsonEncode(widget.data);
-    } catch (error) {
-      processor?.dispose();
-      _failed = true;
-      debugPrint('[state-a2ui] 初始化失败，退回原生状态卡：$error');
-    }
-  }
-
-  @override
-  void didUpdateWidget(covariant _A2uiStateContent oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (_failed || _processor == null) return;
-    final next = jsonEncode(widget.data);
-    if (next == _lastData) return;
-    try {
-      _processor!.processMessages([
-        {
-          'version': '1.0',
-          'updateDataModel': {
-            'surfaceId': _stateSurfaceId,
-            'path': '/',
-            'value': widget.data,
-          },
-        },
-      ]);
-      _lastData = next;
-    } catch (error) {
-      debugPrint('[state-a2ui] 更新失败，退回原生状态卡：$error');
-      setState(() => _failed = true);
-    }
-  }
-
-  @override
-  void dispose() {
-    _processor?.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final surface = _surface;
-    if (_failed || surface == null) return widget.fallback;
-    return a2ui_flutter.A2uiSurface(
-      key: const Key('ai-session-state-a2ui-surface'),
-      surface: surface,
-    );
-  }
+  Widget build(BuildContext context) => _A2uiHost(
+    surfaceId: _stateSurfaceId,
+    catalog: _stateSurfaceCatalog,
+    components: _stateSurfaceComponents,
+    data: data,
+    fallback: fallback,
+    debugLabel: 'state-a2ui',
+    surfaceKey: const Key('ai-session-state-a2ui-surface'),
+  );
 }

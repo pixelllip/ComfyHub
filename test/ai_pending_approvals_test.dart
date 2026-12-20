@@ -260,6 +260,11 @@ void main() {
     expect(find.textContaining('设备排队的提交 ·'), findsOneWidget);
     // 参数按后端给的原文显示（不解析、不猜）
     expect(find.textContaining('promptId'), findsOneWidget);
+    expect(
+      find.byKey(const Key('ai-pending-approvals-a2ui-surface')),
+      findsOneWidget,
+      reason: '待审批卡正文要走 A2UI 受控目录',
+    );
     // 卡片上写明既定规则
     expect(find.textContaining('设备上点「提交」只是排队'), findsOneWidget);
     expect(rec.calls, contains('GET /api/ai/pending'));

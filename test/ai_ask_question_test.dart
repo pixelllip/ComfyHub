@@ -484,6 +484,16 @@ void main() {
 
     // 选项与末尾固定项都在**底部被接管的输入区**里（气泡里那张卡是折叠的）
     expect(find.text(_question), findsWidgets, reason: '问题要显示出来');
+    expect(
+      find.byKey(const Key('ai-ask-composer-a2ui-surface')),
+      findsOneWidget,
+      reason: '提问接管输入区的答题卡要走 A2UI 受控目录',
+    );
+    expect(
+      find.byKey(const Key('ai-ask-card-a2ui-surface')),
+      findsOneWidget,
+      reason: '气泡里的提问记录卡要走 A2UI 受控目录',
+    );
     expect(find.byKey(const Key('ask-composer-option-0')), findsOneWidget);
     expect(find.byKey(const Key('ask-composer-option-1')), findsOneWidget);
     expect(find.byKey(const Key('ask-answer-field')), findsOneWidget);

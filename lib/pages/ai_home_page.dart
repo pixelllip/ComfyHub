@@ -9,7 +9,7 @@ import 'package:a2ui_flutter/a2ui_flutter.dart' as a2ui_flutter;
 import 'package:a2ui_flutter/basic_catalog.dart' show BasicComponents;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform;
+    show TargetPlatform, defaultTargetPlatform, visibleForTesting;
 import 'package:flutter/rendering.dart' show RenderAbstractViewport, RenderBox;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -64,11 +64,15 @@ export 'skill_detail_dialog.dart'
         skillBodyFor,
         skillBodyOf;
 
+part 'ai_a2ui_host.dart';
 part 'ai_home_ask_card.dart';
+part 'ai_home_ask_surface.dart';
 part 'ai_home_context_panel.dart';
 part 'ai_home_media_examples.dart';
+part 'ai_home_panel_surface.dart';
 part 'ai_home_model_picker.dart';
 part 'ai_home_state_surface.dart';
+part 'ai_home_tool_surface.dart';
 
 /// 后端给的相对地址（`/api/ai/attachments/...`）→ 可直接给 `Image.network` 的绝对地址。
 ///
@@ -273,6 +277,7 @@ Future<void> showGalleryMediaMentionDialog(
                       : () => showImagePreview(
                           ctx,
                           url: preview.fullUrl ?? preview.imageUrl!,
+                          imageSize: preview.pixelSize,
                           headers: attachmentPreviewHeaders(),
                         ),
                 ),
@@ -396,6 +401,7 @@ class AiHomePage extends StatefulWidget {
 class _AiHomePageState extends State<AiHomePage> {
   final _input = TextEditingController();
   final _inputFocus = FocusNode();
+
   /// 窄屏 Scaffold 的 key：边缘手势要从 State 里调 `openDrawer()`。
   final _scaffoldKey = GlobalKey<ScaffoldState>();
   // 懒构建下也保持滑块稳定：见 `_StickyScrollController` 的注释。
@@ -3354,6 +3360,7 @@ class _ToolCallCardState extends State<_ToolCallCard> {
       AiToolCallStatus.running => theme.colorScheme.outline,
     };
 
+    final nativeBody = _buildToolBody(context, theme, call, color);
     return Container(
       margin: const EdgeInsets.only(bottom: 6),
       padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
@@ -3363,8 +3370,22 @@ class _ToolCallCardState extends State<_ToolCallCard> {
       ),
       child: call.hasSkillSnapshot
           ? _buildSkillSnapshotBody(context, theme, call, color)
-          : _buildToolBody(context, theme, call, color),
+          : _toolCardA2uiBody(
+              call: call,
+              category: widget.category,
+              expanded: _expanded,
+              busy: _busy,
+              onToggle: _toggleDetail,
+              onApprove: () => unawaited(_resolve(approve: true)),
+              onDeny: () => unawaited(_resolve(approve: false)),
+              fallback: nativeBody,
+            ),
     );
+  }
+
+  void _toggleDetail() {
+    if (!widget.call.hasDetail) return;
+    setState(() => _expanded = !_expanded);
   }
 
   /// 点快照卡 → **只读**详情弹窗：说明、规模、附带文件、这次加载的整段正文。
@@ -3674,6 +3695,7 @@ class _ToolCallCardState extends State<_ToolCallCard> {
   }
 
   Future<void> _resolve({required bool approve}) async {
+    if (_busy) return;
     setState(() => _busy = true);
     try {
       await (approve
@@ -5767,58 +5789,39 @@ class _ComposerState extends State<_Composer> {
             //      放在这一块的最底部单独一行（见 [\_composerFooterSummary]）。
             //
             // 三档文字密度（按钮过小时难以点击，且不显示关键信息）：
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                // 操作组自己折行（宽裕时只占一行，不会把右边的发送顶出去）
-                Expanded(
-                  // ⚠ `LayoutBuilder` 必须放在 `Expanded` **里面**：它量到的才是
-                  // 操作组真正能用的那一截宽度。以前包在整行外面，量到的是
-                  // 整行（右侧「停止 / 发送」也算进来了），于是判据比实际宽 90~190：
-                  // 1440 默认窗口整行 900 判成"放得下全称"，实际只剩 675，
-                  // 「+ / 权限档 / 模型 / 思考强度」当场折成两行（2026-11-19 用户截图，
-                  // 生成中那枚「停止」就是压垮它的最后一枚）。
-                  child: LayoutBuilder(
-                    builder: (context, constraints) {
-                      //   ① ≥ [_fullLabelWidth]：控件带**全称**（"自动允许（无需批准）"、
-                      //      模型名 + 能力徽标 —— 徽标还要够宽才画，见下）
-                      //   ② [_shortLabelWidth] ~ [_fullLabelWidth]：控件带**短标签**
-                      //      （"自动"/"询问"、"默认"/"高"）+ 模型名 —— 关键信息都还在，只是压掉了长文案
-                      //   ③ < [_shortLabelWidth]：控件退成**图标按钮**（信息进 tooltip，一个都不丢）
-                      //
-                      // 为什么以前会难看：老版只有"全称 / 图标"两档，而四枚控件的**固有宽度差一个
-                      // 数量级**（44 / 187 / 296 / 70），于是中等宽度下 `Wrap` 一折就是
-                      // **两行 + 每行右边一大片空白 + 权限档孤零零挂一行**。
-                      // 短标签把四枚压到 ~530px 以内，一档就能和发送挤在一排 —— 折行那件事不发生。
-                      //
-                      // ⚠ 折行仍然保留（`FilterChipRow` 是 `Wrap`）：那是**最后一道保险**，
-                      // 不是主要排版手段；真折了也不会被裁掉任何控件。
-                      //
-                      // 徽标数取**当前模型声明的**：全称档每枚徽标占 40，
-                      // 位置不够时先让徽标（能力清单在 tooltip 里一条不少），
-                      // 保住"自动允许（无需批准）"这种**文字**（见 [_composerDensities]）。
-                      final available = constraints.maxWidth;
-                      final badges =
-                          store.selectedModel?.modalities.length ?? 0;
-                      final densities = _composerDensities(
-                        available,
-                        badges: badges,
-                        modelName: store.selectedModel?.displayName ?? '未选择模型',
-                      );
-                      return FilterChipRow(
-                        key: const Key('ai-composer-actions'),
-                        alignment: WrapAlignment.start,
-                        // 四枚按钮的间距**只由这一个值决定**（各按钮自己不再带
-                        // 左右 padding，见 `_PermissionPicker` 与 "+" 的注释）。
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: _composerActions(densities),
-                      );
-                    },
-                  ),
-                ),
-                _sendButton(store),
-              ],
+            LayoutBuilder(
+              builder: (context, rowConstraints) {
+                final sending = store.sending;
+                // 判档必须拿**整行**的宽度一起算：生成中右侧「停止 / 排队发送」
+                // 也要按同一套压缩顺序参与（排在模型选择之后），不能先按文字
+                // 宽度把它们摆上再让左侧挤到折行。
+                final densities = _composerDensities(
+                  rowConstraints.maxWidth,
+                  badges: store.selectedModel?.modalities.length ?? 0,
+                  modelName: store.selectedModel?.displayName ?? '未选择模型',
+                  sending: sending,
+                );
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    // 操作组自己折行（宽裕时只占一行，不会把右边的发送顶出去）
+                    Expanded(
+                      child: sending
+                          ? _composerSendingActions(densities)
+                          : FilterChipRow(
+                              key: const Key('ai-composer-actions'),
+                              alignment: WrapAlignment.start,
+                              // 四枚按钮的间距**只由这一个值决定**（各按钮自己不再带
+                              // 左右 padding，见 `_PermissionPicker` 与 "+" 的注释）。
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: _composerActions(densities),
+                            ),
+                    ),
+                    _sendButton(store, densities: densities),
+                  ],
+                );
+              },
             ),
             // 本对话的 token 汇总：输入区**最底部**单独一行、贴右（见上面 ⑤）。
             ..._composerFooterSummary(store),
@@ -5828,21 +5831,25 @@ class _ComposerState extends State<_Composer> {
     );
   }
 
-  /// 按**操作组自己的可用宽度**（[Expanded] 扣掉右侧「停止 / 发送」之后的那一截），
-  /// 给三枚可压控件**各自**选档位；附件是固定的 44×44 方块，永远不压。
+  /// 按**整行可用宽度**给底行各控件逐枚选档位；附件是固定的 44×44 方块，永远不压。
   ///
   /// # 为什么逐控件判、不再整组降一档
   ///
-  /// 以前是**整组同时降档**：一个门限（645）卡住就把三枚一起从全称压到短标签，
-  /// 再窄一点一起退成图标。问题在于三枚的宽度差一个数量级 —— 权限档 189、
+  /// 以前是**整组同时降档**：一个门限（645）卡住就把可压控件一起从全称压到短标签，
+  /// 再窄一点一起退成图标。问题在于三枚操作控件的宽度差一个数量级 —— 权限档 189、
   /// 模型项 310、思考强度 70 —— 整组降档等于让最宽的那枚替其余两枚做决定：
   /// 窗口只是模型名那几十像素放不下，权限档就跟着丢了"（无需批准）"这半句，
   /// 思考强度也从"默认"变成一枚不带字的图标。
   ///
-  /// 现在按**压缩顺序**逐枚判：**先压权限项，再压思考强度，模型项最后压**。
+  /// 现在按**压缩顺序**逐枚判：
+  ///
+  ///   **权限项 → 思考强度 → 模型选择 → 排队发送 → 停止**
+  ///
   /// 顺序的依据是"压掉之后还看得懂多少"：权限档的两档在 tooltip 与图标颜色里
-  /// 还分得清；模型项一旦压成图标，界面上就再也看不出现在用的是哪个模型 ——
-  /// 它是这一排里唯一"不看 tooltip 就猜不到"的信息，所以最后压。
+  /// 还分得清；模型项一旦压成图标，界面上就再也看不出现在用的是哪个模型，
+  /// 所以排在发送组之前。生成中的两枚发送按钮也参与同一套循环：
+  /// 「排队发送」先走 `排队发送 → 排队 → 图标`，然后才轮到「停止」走 `停止 → 图标`；
+  /// 它们都排在模型选择后面，信息能留则留。
   ///
   /// # 宽度怎么估
   ///
@@ -5851,44 +5858,47 @@ class _ComposerState extends State<_Composer> {
   /// 拿 Ahem 当判据会让"放不下"提前半个窗口出现 —— 960 宽就判成放不下，
   /// 而用户屏幕上明明还空着一大截。
   ///
-  /// 1440×920 默认窗口（操作组 806，生成中 675）下，全称那套约 564：
-  ///   · 不生成：564 ≤ 743（806 − 附件与间距）→ 三枚全称 + 两枚徽标；
-  ///   · 生成中：564 ≤ 613（675 − 62）→ 仍然全称，不用撤徽标。
-  ///
-  /// ⚠ 判据必须是**操作组的宽度**：拿整行宽度比，右侧两枚按钮占的地方会被当成
-  /// 可用空间 —— 1440 默认窗口整行 900 判成"放得下全称"，实际只有 675，
-  /// 生成中当场折成两行（2026-11-19 用户截图）。
+  /// 判档用**整行**的宽度：生成中右侧「停止 / 排队发送」也是变量，
+  /// 必须先和左侧一起算完再摆，否则一侧收窄只会把另一侧挤到折行。
+  /// 固定占位（附件、操作组内间距、未生成时的「发送」按钮 / 生成中发送组内的间距）
+  /// 先扣掉，剩下的宽度由各步骤按压缩顺序分。
   /// ⚠ 常量要跟着**实测**走：判据错一点，表现就是"某个宽度下界面突然换了个样子"，
   /// 而单测只看一个宽度时抓不到。
   static _ComposerDensities _composerDensities(
-    double available, {
+    double rowWidth, {
     required int badges,
     required String modelName,
+    bool sending = false,
   }) {
-    // 三枚各自的"三种密度 → 宽度"，按**压缩顺序**排：先压权限项，其次思考强度，
-    // 模型项最后压。
+    // 各控件"三种密度 → 宽度"，按**压缩顺序**排：权限 → 思考 → 模型 →
+    // 排队发送 → 停止。后两枚只在生成中出现。
     final modelShort = _modelShortWidth(modelName);
-    final steps = [
-      (_permissionFullWidth, _permissionShortWidth),
-      (_effortFullWidth, _effortShortWidth),
-      (modelShort + _badgeWidth * badges, modelShort),
+    final steps = <(double, double, double)>[
+      (_permissionFullWidth, _permissionShortWidth, _iconOnlyWidth),
+      (_effortFullWidth, _effortShortWidth, _iconOnlyWidth),
+      (modelShort + _badgeWidth * badges, modelShort, _iconOnlyWidth),
+      if (sending)
+        (_queueSendFullWidth, _queueSendShortWidth, _sendIconOnlyWidth),
+      if (sending) (_stopFullWidth, _stopFullWidth, _sendIconOnlyWidth),
     ];
     final densities = <_ComposerDensity>[
       for (var i = 0; i < steps.length; i++) _ComposerDensity.full,
     ];
-    // 附件 + 三枚的左右内边距 + 按钮之间的间距都先扣掉，剩下的才是三枚内容能分的。
-    final budget = available - _composerFixedWidth;
+    // 固定占位先扣掉，剩下的才是各步骤能分的。
+    final fixed =
+        _composerFixedWidth + (sending ? _sendGroupGap : _idleSendButtonWidth);
+    final budget = rowWidth - fixed;
 
     // 从第一枚开始，逐枚问"现在这排整体放得下吗"。放不下就把**当前最靠前还能降的
     // 那一枚**降一档，然后整体重算 —— 它一降，后面几枚可能又放得下了（连锁效应）。
-    // 一直降到某一刻整体放得下，或三枚都到了图标档（那就折行，`Wrap` 兜底）。
+    // 一直降到某一刻整体放得下，或所有步骤都到了图标档（那就折行，`Wrap` 兜底）。
     // 降档只会变窄，所以一定收敛。
-    double usedBy(_ComposerDensity density, (double, double) step) =>
+    double usedBy(_ComposerDensity density, (double, double, double) step) =>
         density == _ComposerDensity.full
         ? step.$1
         : density == _ComposerDensity.short
         ? step.$2
-        : _iconOnlyWidth;
+        : step.$3;
     while (true) {
       var total = 0.0;
       for (var j = 0; j < steps.length; j++) {
@@ -5896,7 +5906,7 @@ class _ComposerState extends State<_Composer> {
       }
       if (total <= budget) break;
       final demotable = densities.indexWhere((d) => d != _ComposerDensity.icon);
-      if (demotable < 0) break; // 三枚都到图标档了：只能折行
+      if (demotable < 0) break; // 所有步骤都到图标档了：只能折行
       densities[demotable] = densities[demotable] == _ComposerDensity.full
           ? _ComposerDensity.short
           : _ComposerDensity.icon;
@@ -5905,6 +5915,8 @@ class _ComposerState extends State<_Composer> {
       permission: densities[0],
       effort: densities[1],
       model: densities[2],
+      queueSend: sending ? densities[3] : _ComposerDensity.icon,
+      stop: sending ? densities[4] : _ComposerDensity.icon,
     );
   }
 
@@ -5915,14 +5927,32 @@ class _ComposerState extends State<_Composer> {
   /// 这一档本来就是"窗口已经窄到不能再窄"的形态，估宽宁可偏大。
   static const double _iconOnlyWidth = 48;
 
-  /// 底行里**不随密度变**的那一截：附件 44 + 三枚之间的间距 3×6 = 18。
+  /// 底行里**不随左右控件密度变**的固定占位：附件 44 + 操作组内三枚之间的间距
+  /// 3×6 = 18。未生成时的「发送」按钮宽度、生成中发送组里的间距在判档时另外扣。
   ///
-  /// 判密度时先把它从可用宽度里扣掉，剩下的才是三枚控件**文字本身**能分的。
+  /// 判密度时先把它从可用宽度里扣掉，剩下的才是各步骤**文字本身**能分的。
   /// 以前按"三枚内容的总宽"直接比可用宽度，等于把间距与附件当成空气：
   /// 320 宽时可用只有 201，却判成"放得下 189 的全称"，四枚当场挤成两行
   /// （2026-12-12 改逐控件判宽时测出来的）。余量不在这里加，各自加在
   /// 对应的 `_*Width` 里 —— 混在一处就分不清是谁把那一行撑出去的。
   static const double _composerFixedWidth = 44 + 6 * 3;
+
+  /// 未生成时右侧「发送」按钮的估算宽度（与「停止」同为两个字 + 图标）。
+  static const double _idleSendButtonWidth = 94;
+
+  /// 生成中「停止」与「排队发送」之间的间距。
+  static const double _sendGroupGap = 8;
+
+  /// 发送组纯图标档（44×44）的宽度。
+  static const double _sendIconOnlyWidth = 44;
+
+  /// 「排队发送」全称 /「排队」短标签的估算宽度：
+  /// 内边距约 40 + 图标 18 + 间距 8 + 四个 / 两个汉字。
+  static const double _queueSendFullWidth = 122;
+  static const double _queueSendShortWidth = 94;
+
+  /// 「停止」的宽度（两个字；再压就只剩图标，没有更短的词）。
+  static const double _stopFullWidth = 94;
 
   /// 权限档全称「自动允许（无需批准）」。
   ///
@@ -6014,8 +6044,11 @@ class _ComposerState extends State<_Composer> {
   /// 顺序：附件 → 权限档 → 模型选择 → 思考强度。
   ///
   /// [densities] 是**每枚控件各自的**文字密度（见 [_composerDensities]）：
-  /// 窗口变窄时先从权限项开始压，模型项最后压。
-  List<Widget> _composerActions(_ComposerDensities densities) {
+  /// 窗口变窄时按 权限 → 思考 → 模型 → 排队发送 → 停止 的顺序压。
+  List<Widget> _composerActions(
+    _ComposerDensities densities, {
+    bool shrinkModel = false,
+  }) {
     return [
       // 附件 + 卡片合并为一个 "+" 菜单（320~720 宽时底行已有 4 个状态控件 + 发送，
       // 增加第 5 个会导致折行 / 挤压）。
@@ -6103,15 +6136,39 @@ class _ComposerState extends State<_Composer> {
       ),
       // 权限档：位于附件按钮与模型选择之间
       _PermissionPicker(store: widget.store, density: densities.permission),
-      // 模型项是**最后被压**的那一枚：它给全称档时才画能力徽标
-      // （见 [_composerDensities] 的压缩顺序）。
+      // 模型项是操作控件里**最后被压**的那一枚：它给全称档时才画能力徽标；
+      // 生成中的「排队发送 / 停止」排在它后面（见 [_composerDensities] 的压缩顺序）。
       _ModelPicker(
         store: widget.store,
         density: densities.model,
         showBadges: densities.model == _ComposerDensity.full,
+        shrinkToFit: shrinkModel,
       ),
       _EffortPicker(store: widget.store, density: densities.effort),
     ];
+  }
+
+  /// 生成中底行操作组：**固定一行，不再使用 `Wrap`**。
+  ///
+  /// 密度由 [_composerDensities] 按整行宽度统一判好；但如果运行时字体的模型名
+  /// 比估算略宽，`Wrap` 会先折成两行。这里把模型选择设为可收缩的一枚：
+  /// 放不下时先省略模型名的后半段（仍比「排队 / 停止」先让位），保证整排不折行。
+  Widget _composerSendingActions(_ComposerDensities densities) {
+    final actions = _composerActions(densities, shrinkModel: true);
+    const gap = SizedBox(width: 6);
+    return Row(
+      key: const Key('ai-composer-actions'),
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        actions[0],
+        gap,
+        actions[1],
+        gap,
+        Flexible(child: actions[2]),
+        gap,
+        actions[3],
+      ],
+    );
   }
 
   /// 卡片面板：搜索 + 角色卡 / 画风卡 / 常规预设 / 画廊产物页签 + 列表。
@@ -6446,31 +6503,20 @@ class _ComposerState extends State<_Composer> {
           if (original.isNotEmpty) original,
         ].join(' · ');
         final preview = _exampleFromMediaAsset(media, widget.store);
-        return ListTile(
-          dense: true,
-          visualDensity: VisualDensity.compact,
-          leading: _AiMediaExampleTile(
-            key: ValueKey('gallery-preview-${media.id}'),
-            frameKey: ValueKey('gallery-preview-frame-${media.id}'),
-            data: preview,
-            maxWidth: 88,
-            maxHeight: 44,
-          ),
-          title: Text(
-            galleryMediaMentionName(media),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.labelMedium,
-          ),
-          subtitle: Text(
-            subtitle,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.labelSmall,
-          ),
-          trailing: selected
-              ? Icon(Icons.check, size: 18, color: theme.colorScheme.primary)
-              : null,
+        return _AiPickerListRow(
+          title: galleryMediaMentionName(media),
+          subtitle: subtitle,
+          titleStyle: theme.textTheme.labelMedium,
+          subtitleStyle: theme.textTheme.labelSmall,
+          examples: [preview],
+          examplesKey: 'gallery-preview-${media.id}',
+          previewKeyOf: (data, _) => ValueKey('gallery-preview-${data.id}'),
+          previewFrameKeyOf: (data, _) =>
+              ValueKey('gallery-preview-frame-${data.id}'),
+          previewMaxWidth: 88,
+          previewMaxHeight: 44,
+          padding: const EdgeInsets.fromLTRB(16, 4, 12, 4),
+          selected: selected,
           onTap: () => _chooseGallery(media),
         );
       },
@@ -6545,56 +6591,20 @@ class _ComposerState extends State<_Composer> {
         );
         if (examples.isNotEmpty) {
           // 有示例图的卡：列表项本身就把示例图铺出来（不是只有点进详情才看得到）。
-          return InkWell(
+          return _AiPickerListRow(
             key: ValueKey('card-picker-row-${card.id}'),
+            leading: icon,
+            title: card.name,
+            subtitle: (card.prompt ?? '（正面提示词还空着）').replaceAll('\n', ' '),
+            titleStyle: theme.textTheme.labelMedium,
+            subtitleStyle: theme.textTheme.labelSmall,
+            examples: examples,
+            examplesKey: 'card-example-${card.id}',
+            selected: selected,
             onTap: () => _chooseCard(card),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 6, 12, 6),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Padding(padding: const EdgeInsets.only(top: 2), child: icon),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          card.name,
-                          style: theme.textTheme.labelMedium,
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          (card.prompt ?? '（正面提示词还空着）').replaceAll(
-                            '\n',
-                            ' ',
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.labelSmall,
-                        ),
-                        const SizedBox(height: 6),
-                        _AiMediaExampleWrap(
-                          examples: examples,
-                          maxWidth: 140,
-                          maxHeight: 56,
-                          keyPrefix: 'card-example-${card.id}',
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (selected)
-                    Padding(
-                      padding: const EdgeInsets.only(left: 6),
-                      child: Icon(
-                        Icons.check,
-                        size: 18,
-                        color: theme.colorScheme.primary,
-                      ),
-                    ),
-                ],
-              ),
-            ),
+            padding: const EdgeInsets.fromLTRB(16, 6, 12, 6),
+            previewMaxWidth: 120,
+            previewMaxHeight: 56,
           );
         }
         return ListTile(
@@ -6976,35 +6986,80 @@ class _ComposerState extends State<_Composer> {
     );
   }
 
-  Widget _sendButton(AiWorkspaceStore store) => Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      // 生成中也保留「停止」：它与「发送」是两件事，以前合并成一个按钮，
-      // 于是"边生成边把新问题排上队"根本没有入口。
-      //
-      // ⚠ 判据是**当前这条会话**在不在跑（`store.sending` 只看当前会话）：
-      // 别的会话在跑时，这一条会话照样能直接发送，不该把发送按钮变成"排队发送"。
-      if (store.sending) ...[
-        OutlinedButton.icon(
-          key: const Key('ai-composer-stop'),
-          onPressed: () => store.stop(),
-          icon: const Icon(Icons.stop, size: 18),
-          label: const Text('停止'),
-        ),
-        const SizedBox(width: 8),
-      ],
-      Tooltip(
-        message: store.sending ? '这条会话正在回答：按发送会把它排进队列，等这一轮结束再发' : '发送这条提问',
-        child: FilledButton.icon(
-          // 组字（拼音还没上屏）期间不给发：这时候发出去的是半截拼音，
-          // 而且"清空输入框"正好踩在 Windows 输入法回灌旧文本的触发点上。
-          onPressed: (store.canSend && !_wasComposing) ? _submit : null,
-          icon: Icon(store.sending ? Icons.playlist_add : Icons.send, size: 18),
-          label: Text(store.sending ? '排队发送' : '发送'),
-        ),
-      ),
-    ],
+  static ButtonStyle _compactSendButtonStyle() => ButtonStyle(
+    minimumSize: const WidgetStatePropertyAll(Size(44, 44)),
+    maximumSize: const WidgetStatePropertyAll(Size(44, 44)),
+    padding: const WidgetStatePropertyAll(EdgeInsets.zero),
+    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
   );
+
+  Widget _sendButton(
+    AiWorkspaceStore store, {
+    required _ComposerDensities densities,
+  }) {
+    final sending = store.sending;
+    final stopIconOnly = sending && densities.stop == _ComposerDensity.icon;
+    final queueIconOnly =
+        sending && densities.queueSend == _ComposerDensity.icon;
+    // 短标签档：`排队发送` → `排队`；`停止` 没有更短的词（下一档就是图标）。
+    final queueLabel = densities.queueSend == _ComposerDensity.full
+        ? '排队发送'
+        : '排队';
+    final submitOnPressed = (store.canSend && !_wasComposing) ? _submit : null;
+    final submitIcon = Icon(
+      sending ? Icons.playlist_add : Icons.send,
+      size: 18,
+    );
+    final submitLabel = queueIconOnly
+        ? const SizedBox.shrink()
+        : Text(sending ? queueLabel : '发送');
+    // 组字（拼音还没上屏）期间不给发：这时候发出去的是半截拼音，
+    // 而且"清空输入框"正好踩在 Windows 输入法回灌旧文本的触发点上。
+    final submitTooltip = Tooltip(
+      message: sending ? '这条会话正在回答：按发送会把它排进队列，等这一轮结束再发' : '发送这条提问',
+      child: sending
+          ? OutlinedButton.icon(
+              key: const Key('ai-composer-submit'),
+              onPressed: submitOnPressed,
+              style: queueIconOnly ? _compactSendButtonStyle() : null,
+              icon: submitIcon,
+              label: submitLabel,
+            )
+          : FilledButton.icon(
+              key: const Key('ai-composer-submit'),
+              onPressed: submitOnPressed,
+              icon: submitIcon,
+              label: submitLabel,
+            ),
+    );
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        // 生成中从左到右：排队发送（描边，次要动作）→ 停止（实心主色）。
+        // 颜色与位置由用户 2026-12-20 定稿：两枚按钮交换位置的同时交换颜色。
+        if (sending) ...[
+          // 生成中也保留发送入口：它与「停止」是两件事，以前合并成一个按钮，
+          // 于是"边生成边把新问题排上队"根本没有入口。
+          //
+          // ⚠ 判据是**当前这条会话**在不在跑（`store.sending` 只看当前会话）：
+          // 别的会话在跑时，这一条会话照样能直接发送，不该把发送按钮变成"排队发送"。
+          submitTooltip,
+          const SizedBox(width: _sendGroupGap),
+          Tooltip(
+            message: '停止这一轮回答',
+            child: FilledButton.icon(
+              key: const Key('ai-composer-stop'),
+              onPressed: () => store.stop(),
+              style: stopIconOnly ? _compactSendButtonStyle() : null,
+              icon: const Icon(Icons.stop, size: 18),
+              label: stopIconOnly ? const SizedBox.shrink() : const Text('停止'),
+            ),
+          ),
+        ] else
+          submitTooltip,
+      ],
+    );
+  }
 
   void _submit() {
     // 组字（拼音还没上屏）期间的回车是"选词 / 上屏"，不是发送（AIH-053）；
@@ -7374,7 +7429,8 @@ class _Banner extends StatelessWidget {
 /// 关键信息（权限档、思考强度、模型）**在任何宽度都可见**。
 ///
 /// ⚠ 密度是**每枚控件各自**算的，不是整排一个值：压缩顺序见 [_composerDensities]
-/// —— 窗口变窄时先压权限项，模型项最后压。
+/// —— 窗口变窄时先压权限项、再思考强度、再模型选择，生成中最后才轮到
+/// 排队发送与停止（排队发送先于停止）。
 enum _ComposerDensity {
   /// 全称：`自动允许（无需批准）`、模型名 + 能力徽标、思考强度全名。
   full,
@@ -7386,16 +7442,22 @@ enum _ComposerDensity {
   icon,
 }
 
-/// 底行三枚可压控件的**各自密度**（附件固定 44×44，不参与压缩）。
+/// 底行各可压控件的**各自密度**（附件固定 44×44，不参与压缩）。
 class _ComposerDensities {
   final _ComposerDensity permission;
   final _ComposerDensity model;
   final _ComposerDensity effort;
 
+  /// 生成中两枚发送按钮的密度（不生成时不会渲染，取 icon 占位）。
+  final _ComposerDensity queueSend;
+  final _ComposerDensity stop;
+
   const _ComposerDensities({
     required this.permission,
     required this.model,
     required this.effort,
+    required this.queueSend,
+    required this.stop,
   });
 }
 
@@ -8072,6 +8134,34 @@ class _ComfyProgress extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final jobs = store.comfyJobs;
+    final recent = jobs.submissions.where((s) => !s.isActive).take(2);
+    if (!jobs.hasActivity &&
+        recent.isEmpty &&
+        jobs.comfyReachable &&
+        store.comfyJobsError == null) {
+      return const SizedBox.shrink();
+    }
+    return _comfyProgressA2uiBody(
+      store: store,
+      onInterrupt: () => unawaited(_interrupt(context)),
+      fallback: _buildNative(context),
+    );
+  }
+
+  Future<void> _interrupt(BuildContext context) async {
+    final result = await store.interruptComfyJob();
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(result.message),
+        duration: const Duration(milliseconds: 3200),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  Widget _buildNative(BuildContext context) {
     final theme = Theme.of(context);
     final jobs = store.comfyJobs;
     final jobsError = store.comfyJobsError;
@@ -8188,17 +8278,7 @@ class _ComfyProgress extends StatelessWidget {
       key: const Key('comfy-stop-button'),
       onPressed: store.comfyInterrupting
           ? null
-          : () async {
-              final result = await store.interruptComfyJob();
-              if (!context.mounted) return;
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(result.message),
-                  duration: const Duration(milliseconds: 3200),
-                  behavior: SnackBarBehavior.floating,
-                ),
-              );
-            },
+          : () => unawaited(_interrupt(context)),
       style: TextButton.styleFrom(
         visualDensity: VisualDensity.compact,
         padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -8396,13 +8476,8 @@ class _PendingApprovalsState extends State<_PendingApprovals> {
     });
   }
 
-  /// 参数按后端给的原文显示（**不解析、不猜**），压成一行免得把窄栏撑开。
-  static String _oneLineArgs(String raw) =>
-      raw.replaceAll(RegExp(r'\s+'), ' ').trim();
-
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final approvals = widget.store.pendingOverview.approvals;
     final error = widget.store.pendingError;
 
@@ -8411,6 +8486,7 @@ class _PendingApprovalsState extends State<_PendingApprovals> {
 
     final visible = approvals.take(_PendingApprovals.maxVisible).toList();
     final hidden = approvals.length - visible.length;
+    final fallback = _buildNative(context, visible, hidden, error);
 
     return Padding(
       // 间距放在这里面：空的时候整块（含间距）一起消失
@@ -8424,108 +8500,96 @@ class _PendingApprovalsState extends State<_PendingApprovals> {
           detail: approvals.isEmpty ? null : '${approvals.length} 项待批',
         ),
         children: [
-          if (error != null)
-            Text(
-              '待审批列表取不到，$error',
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: theme.colorScheme.error,
-              ),
-            ),
-          for (final a in visible) _row(theme, a),
-          if (hidden > 0)
-            Padding(
-              padding: const EdgeInsets.only(top: 2),
-              child: Text(
-                '还有 $hidden 条（先处理上面这几条）',
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: theme.colorScheme.outline,
-                ),
-              ),
-            ),
-          if (visible.any((a) => a.isQueuedSubmit))
-            Padding(
-              padding: const EdgeInsets.only(top: 2),
-              child: Text(
-                // 卡片说明：手机点过提交**不算**批准
-                '设备上点「提交」只是排队，真正提交要在这里点「批准」。',
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: theme.colorScheme.outline,
-                ),
-              ),
-            ),
-          if (_message != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 2),
-              child: Text(
-                _message!,
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: _failed
-                      ? theme.colorScheme.error
-                      // 回执与工具卡同一条：成功固定用语义绿，不跟强调色走
-                      : AppColors.ofTheme(theme).success,
-                ),
-              ),
-            ),
+          _pendingApprovalsA2uiBody(
+            error: error,
+            approvals: visible,
+            hidden: hidden,
+            message: _message,
+            failed: _failed,
+            busyCallId: _busyCallId,
+            onResolve: _resolveFromA2ui,
+            fallback: fallback,
+          ),
         ],
       ),
     );
   }
 
-  /// 一行 = 固定行高的"这是什么 + 批准 / 拒绝"。
-  ///
-  /// 行高是常数（AGENTS §6）：右侧栏是懒构建的滚动区，行自己撑高会让滚动条越滚越短。
-  Widget _row(ThemeData theme, AiPendingApproval a) {
-    final label = a.isQueuedSubmit
-        ? '设备排队的提交'
-        : (a.name.isEmpty ? '未知工具' : a.name);
-    final detail = _oneLineArgs(a.argumentsJson);
-    final busy = _busyCallId != null;
-    const padding = EdgeInsets.symmetric(horizontal: 10);
-    const minSize = Size(0, 28);
-    const tapTarget = MaterialTapTargetSize.shrinkWrap;
-    return SizedBox(
-      height: 38,
-      child: Row(
-        children: [
-          Expanded(
+  Widget _buildNative(
+    BuildContext context,
+    List<AiPendingApproval> visible,
+    int hidden,
+    String? error,
+  ) {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (error != null)
+          Text(
+            '待审批列表取不到，$error',
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: theme.colorScheme.error,
+            ),
+          ),
+        for (final a in visible)
+          _pendingApprovalRow(
+            theme,
+            a,
+            busy: _busyCallId != null,
+            onResolve: (approve) => unawaited(_resolve(a, approve: approve)),
+          ),
+        if (hidden > 0)
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
             child: Text(
-              detail.isEmpty ? label : '$label · $detail',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.labelSmall,
+              '还有 $hidden 条（先处理上面这几条）',
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: theme.colorScheme.outline,
+              ),
             ),
           ),
-          const SizedBox(width: 4),
-          FilledButton(
-            key: Key('ai-pending-approve-${a.callId}'),
-            onPressed: busy ? null : () => _resolve(a, approve: true),
-            style: FilledButton.styleFrom(
-              padding: padding,
-              minimumSize: minSize,
-              tapTargetSize: tapTarget,
+        if (visible.any((a) => a.isQueuedSubmit))
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Text(
+              // 卡片说明：手机点过提交**不算**批准
+              '设备上点「提交」只是排队，真正提交要在这里点「批准」。',
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: theme.colorScheme.outline,
+              ),
             ),
-            child: const Text('批准'),
           ),
-          const SizedBox(width: 4),
-          OutlinedButton(
-            key: Key('ai-pending-deny-${a.callId}'),
-            onPressed: busy ? null : () => _resolve(a, approve: false),
-            style: OutlinedButton.styleFrom(
-              padding: padding,
-              minimumSize: minSize,
-              tapTargetSize: tapTarget,
+        if (_message != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Text(
+              _message!,
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: _failed
+                    ? theme.colorScheme.error
+                    // 回执与工具卡同一条：成功固定用语义绿，不跟强调色走
+                    : AppColors.ofTheme(theme).success,
+              ),
             ),
-            child: const Text('拒绝'),
           ),
-        ],
-      ),
+      ],
     );
+  }
+
+  void _resolveFromA2ui(String callId, bool approve) {
+    final approvals = widget.store.pendingOverview.approvals;
+    final index = approvals.indexWhere((a) => a.callId == callId);
+    if (index < 0) return;
+    unawaited(_resolve(approvals[index], approve: approve));
   }
 
   /// 点「批准 / 拒绝」：立刻发出去，**按返回值如实更新界面**。
   Future<void> _resolve(AiPendingApproval a, {required bool approve}) async {
+    if (_busyCallId != null) return;
     setState(() {
       _busyCallId = a.callId;
       _message = null;
@@ -8964,28 +9028,19 @@ class _CardPickerSheetState extends State<_CardPickerSheet> {
           if (original.isNotEmpty) original,
         ].join(' · ');
         final preview = _exampleFromMediaAsset(media, widget.store);
-        return ListTile(
-          leading: _AiMediaExampleTile(
-            key: ValueKey('gallery-preview-${media.id}'),
-            frameKey: ValueKey('gallery-preview-frame-${media.id}'),
-            data: preview,
-            maxWidth: 88,
-            maxHeight: 48,
-          ),
-          title: Text(
-            galleryMediaMentionName(media),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          subtitle: Text(
-            subtitle,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.bodySmall,
-          ),
-          trailing: widget.selectedGalleryIds.contains(media.id)
-              ? Icon(Icons.check, color: theme.colorScheme.primary)
-              : null,
+        return _AiPickerListRow(
+          title: galleryMediaMentionName(media),
+          subtitle: subtitle,
+          titleStyle: theme.textTheme.bodyLarge,
+          subtitleStyle: theme.textTheme.bodySmall,
+          examples: [preview],
+          examplesKey: 'gallery-preview-${media.id}',
+          previewKeyOf: (data, _) => ValueKey('gallery-preview-${data.id}'),
+          previewFrameKeyOf: (data, _) =>
+              ValueKey('gallery-preview-frame-${data.id}'),
+          previewMaxWidth: 88,
+          previewMaxHeight: 48,
+          selected: widget.selectedGalleryIds.contains(media.id),
           onTap: () => widget.onPickGallery(media),
         );
       },
@@ -9002,6 +9057,21 @@ class _CardPickerSheetState extends State<_CardPickerSheet> {
     String examplesKey = 'card-example',
     required VoidCallback onTap,
   }) {
+    if (examples.isNotEmpty) {
+      return _AiPickerListRow(
+        leading: Icon(icon, size: 20),
+        title: name,
+        subtitle: subtitle,
+        titleStyle: theme.textTheme.bodyLarge,
+        subtitleStyle: theme.textTheme.bodySmall,
+        examples: examples,
+        examplesKey: examplesKey,
+        selected: selected,
+        onTap: onTap,
+        previewMaxWidth: 104,
+        previewMaxHeight: 52,
+      );
+    }
     final subtitleText = Text(
       subtitle,
       maxLines: 1,
@@ -9011,22 +9081,7 @@ class _CardPickerSheetState extends State<_CardPickerSheet> {
     return ListTile(
       leading: Icon(icon, size: 20),
       title: Text(name),
-      subtitle: examples.isEmpty
-          ? subtitleText
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                subtitleText,
-                const SizedBox(height: 4),
-                _AiMediaExampleWrap(
-                  examples: examples,
-                  maxWidth: 120,
-                  maxHeight: 52,
-                  keyPrefix: examplesKey,
-                ),
-              ],
-            ),
+      subtitle: subtitleText,
       trailing: selected
           ? Icon(Icons.check, color: theme.colorScheme.primary)
           : null,

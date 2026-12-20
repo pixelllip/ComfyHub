@@ -480,6 +480,14 @@ void main() {
     ]) {
       expect(find.byKey(Key(key)), findsOneWidget, reason: '$key 这块要有自己的容器');
     }
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('ai-panel-card-comfy')),
+        matching: find.byKey(const Key('ai-comfy-status-a2ui-surface')),
+      ),
+      findsOneWidget,
+      reason: 'ComfyUI 状态正文要走 A2UI 受控目录',
+    );
 
     // 三张能取到矩形的卡自上而下依次排开、互不重叠
     final comfy = tester.getRect(find.byKey(const Key('ai-panel-card-comfy')));
@@ -1123,6 +1131,44 @@ void main() {
       findsOneWidget,
       reason: '刷新状态不能把用户已经展开的视图收起',
     );
+  });
+
+  testWidgets('A2UI 初始化失败时工作台退回原生卡片，内容不丢', (tester) async {
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    debugForceA2uiFailure = true;
+    addTearDown(() => debugForceA2uiFailure = false);
+
+    await tester.pumpWidget(
+      await buildAiHomePage(
+        sessionState: {
+          'task': '断网也能显示',
+          'plan': [
+            {'step': '第一步', 'status': 'done'},
+          ],
+          'facts': const [],
+          'loadedSkills': const [],
+          'openQuestions': const [],
+          'doneSteps': 1,
+          'updatedAt': '2026-12-08T00:00:00Z',
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const Key('ai-session-state-a2ui-surface')),
+      findsNothing,
+      reason: 'A2UI 初始化失败时不能再留着空 surface',
+    );
+    expect(
+      find.byKey(const Key('ai-comfy-status-a2ui-surface')),
+      findsNothing,
+      reason: '侧栏卡片也必须退回原生内容',
+    );
+    expect(find.text('ComfyUI'), findsOneWidget);
+    expect(find.text('断网也能显示'), findsOneWidget, reason: '退回原生后同一份状态仍要完整可见');
   });
 
   // 聊天主体与两侧边栏之间存在大片空白，空间利用率低；
@@ -2053,17 +2099,24 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, '发送'));
     await tester.pump();
     expect(
-      find.widgetWithText(OutlinedButton, '停止'),
+      find.widgetWithText(FilledButton, '停止'),
       findsOneWidget,
       reason: '这一轮还没结束，要能停下',
     );
 
-    final send = find.widgetWithText(FilledButton, '排队发送');
-    // ⚠ 不再断言"四枚 + 发送在像素上排在一行"：那件事取决于**运行时字体**，
-    //    `flutter test` 用的是 Ahem（每个汉字 1em，比真实字体宽近一半），
-    //    真实字体下的排版在这里量不准。判档那一步（谁退、谁不退）才是这条用例
-    //    要守的定义 —— 它由 `_composerDensities` 按真实字形估出来，上面几条已经钉住。
-    expect(rectOf(send).top, greaterThanOrEqualTo(rectOf(attach).bottom - 1));
+    expect(
+      find.widgetWithText(OutlinedButton, '排队发送'),
+      findsOneWidget,
+      reason: '生成中排队发送改为描边的次要动作',
+    );
+    final send = find.widgetWithText(OutlinedButton, '排队发送');
+    // 生成中的底行也不再折行：Ahem 下模型名即使更宽，也由模型项先收缩省略，
+    // 「停止 / 排队发送」保留到更窄的宽度才收成图标（2026-12-20 用户要求）。
+    expect(
+      (rectOf(send).center.dy - rectOf(attach).center.dy).abs(),
+      lessThan(8),
+      reason: '默认窗口生成中：停止 / 排队发送与左侧操作控件仍在同一行',
+    );
     expect(
       find.text(AiToolPolicy.modeFullLabel),
       findsOneWidget,
@@ -2092,9 +2145,12 @@ void main() {
       findsOneWidget,
       reason: '模型名必须还留在底行上（右侧状态栏里那处不算）',
     );
-    // 发送始终贴右（这一排的右边界就是输入框的右边界）
+    // 生成中「停止」在最右（这一排的右边界就是输入框的右边界）。
     final input = tester.getRect(find.byType(TextField).first);
-    expect(rectOf(send).right, closeTo(input.right, 1));
+    expect(
+      rectOf(find.widgetWithText(FilledButton, '停止')).right,
+      closeTo(input.right, 1),
+    );
     expect(tester.takeException(), isNull, reason: '默认分辨率下不许 overflow');
   });
 

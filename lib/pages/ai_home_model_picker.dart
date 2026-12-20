@@ -17,14 +17,19 @@ class _ModelPicker extends StatelessWidget {
 
   /// 全称档要不要画能力徽标。
   ///
-  /// 由 [`AiHomePage._composerDensities`] 一起给出：模型项是**最后被压**的那一枚，
-  /// 它落到短标签或图标档时徽标本来就不画（能力清单在 tooltip 里一条不少）。
+  /// 由 [`AiHomePage._composerDensities`] 一起给出：模型项是操作控件里最后被压的
+  /// 那一枚（生成中的发送组排在它后面），它落到短标签或图标档时徽标本来就不画
+  /// （能力清单在 tooltip 里一条不少）。
   final bool showBadges;
+
+  /// 生成中的底行不折行：模型名这一项允许被压缩省略（先于发送按钮让位）。
+  final bool shrinkToFit;
 
   const _ModelPicker({
     required this.store,
     this.density = _ComposerDensity.full,
     this.showBadges = true,
+    this.shrinkToFit = false,
   });
 
   /// 模型名的宽度上限。
@@ -76,15 +81,28 @@ class _ModelPicker extends StatelessWidget {
               // 模型名可能很长（内置目录里就有 "…-preview-2026-01" 这种）：
               // 输入区底部这一行还要塞下附件 / 权限 / 思考强度 / 发送，
               // 所以这里**必须**能压缩，不能把整行撑溢出。
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: maxNameWidth),
-                child: Text(
-                  name,
-                  style: theme.textTheme.labelMedium,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+              if (shrinkToFit)
+                Flexible(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: maxNameWidth),
+                    child: Text(
+                      name,
+                      style: theme.textTheme.labelMedium,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                )
+              else
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: maxNameWidth),
+                  child: Text(
+                    name,
+                    style: theme.textTheme.labelMedium,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
-              ),
               // 能力徽标只在**全称**档给、而且位置够时才给：短标签档的空间要留给
               // 模型名本身（模型名比"文本/图片"两个小徽标更关键）。
               if (density == _ComposerDensity.full && showBadges) ...[

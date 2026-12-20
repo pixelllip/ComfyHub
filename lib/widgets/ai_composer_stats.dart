@@ -99,6 +99,12 @@ class _AiComposerStatsState extends State<AiComposerStats> {
           // DSH 在窄列里把药丸收成只剩图标（详情面板里仍然有完整文字），
           // 避免 320/360 宽时读数被挤成省略号或把上下文环顶出屏幕。
           final compact = constraints.maxWidth < 480;
+          // 手机 / 窄屏上统计条的按钮不能只有 30px 高的视觉命中区：
+          // 这里把可点区域和图标一并放大到接近 Material 的 44 可达标尺寸。
+          final touchPlatform =
+              theme.platform == TargetPlatform.android ||
+              theme.platform == TargetPlatform.iOS;
+          final large = compact || touchPlatform;
           final counts = _countsLabel(summary);
           final speed = summary.tokensPerSecond;
           final activityText = speed == null
@@ -132,6 +138,7 @@ class _AiComposerStatsState extends State<AiComposerStats> {
                             label: compact ? null : activityText,
                             fullText: activityText,
                             compact: compact,
+                            large: large,
                           ),
                         ),
                       ),
@@ -147,6 +154,7 @@ class _AiComposerStatsState extends State<AiComposerStats> {
                               label: compact ? null : usageText,
                               fullText: usageText,
                               compact: compact,
+                              large: large,
                             ),
                           ),
                         ),
@@ -164,9 +172,11 @@ class _AiComposerStatsState extends State<AiComposerStats> {
                       fullText:
                           '上下文已用 $percent% · ~${AiTokenUsage.compact(summary.contextTokens ?? 0)} / ${AiTokenUsage.compact(summary.contextWindow ?? 0)}',
                       compact: compact,
+                      large: large,
                       label: '$percent%',
                       leading: _ContextRing(
                         fraction: percent / 100,
+                        size: large ? 20 : 14,
                         color: _restingColor(
                           theme,
                           _panel == _StatsPanel.context,
@@ -190,6 +200,7 @@ class _AiComposerStatsState extends State<AiComposerStats> {
     required String? label,
     required String fullText,
     required bool compact,
+    required bool large,
   }) {
     final theme = Theme.of(context);
     return _control(
@@ -197,10 +208,11 @@ class _AiComposerStatsState extends State<AiComposerStats> {
       panel: panel,
       fullText: fullText,
       compact: compact,
+      large: large,
       label: label,
       leading: Icon(
         icon,
-        size: 15,
+        size: large ? 19 : 15,
         color: _restingColor(theme, _panel == panel),
       ),
     );
@@ -214,6 +226,7 @@ class _AiComposerStatsState extends State<AiComposerStats> {
     required _StatsPanel panel,
     required String fullText,
     required bool compact,
+    required bool large,
     required String? label,
     required Widget leading,
   }) {
@@ -222,7 +235,7 @@ class _AiComposerStatsState extends State<AiComposerStats> {
     final color = _restingColor(theme, open);
     final style = theme.textTheme.labelSmall?.copyWith(
       color: color,
-      fontSize: 12,
+      fontSize: large ? 13 : 12,
       height: 1.25,
       fontFeatures: const [FontFeature.tabularFigures()],
     );
@@ -237,13 +250,14 @@ class _AiComposerStatsState extends State<AiComposerStats> {
         highlightColor: theme.colorScheme.onSurface.withValues(alpha: 0.06),
         child: ConstrainedBox(
           constraints: BoxConstraints(
-            minHeight: 30,
-            minWidth: compact ? 30 : 0,
+            minHeight: large ? 44 : 30,
+            minWidth: large ? 44 : 0,
           ),
           child: Padding(
-            padding: EdgeInsets.symmetric(horizontal: compact ? 7 : 8),
+            padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 8),
             child: Row(
               mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 leading,
                 if (label != null) ...[
@@ -488,15 +502,20 @@ class _ContextBar extends StatelessWidget {
 }
 
 class _ContextRing extends StatelessWidget {
-  const _ContextRing({required this.fraction, required this.color});
+  const _ContextRing({
+    required this.fraction,
+    required this.color,
+    this.size = 14,
+  });
 
   final double fraction;
   final Color color;
+  final double size;
 
   @override
   Widget build(BuildContext context) {
     return CustomPaint(
-      size: const Size(14, 14),
+      size: Size(size, size),
       painter: _ContextRingPainter(
         fraction: fraction,
         color: color,

@@ -1,4 +1,6 @@
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -295,6 +297,63 @@ void main() {
     expect(find.text('1轮5步'), findsOneWidget);
     expect(find.text('181 tok/s'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('手机 / 窄屏统计条按钮放大：命中区 ≥44，图标也更大', (tester) async {
+    tester.view.physicalSize = const Size(320, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(_host(_summary(), width: 320));
+    await tester.pumpAndSettle();
+
+    final targets = <Finder>[
+      find.byWidgetPredicate(
+        (w) => w is Tooltip && w.message == '1轮5步 · 181 tok/s',
+      ),
+      find.byWidgetPredicate(
+        (w) => w is Tooltip && w.message == '868K tok · 缓存命中 84%',
+      ),
+      find.byWidgetPredicate(
+        (w) => w is Tooltip && (w.message ?? '').startsWith('上下文已用 12%'),
+      ),
+    ];
+    for (final target in targets) {
+      expect(target, findsOneWidget);
+      final rect = tester.getRect(target);
+      expect(rect.height, greaterThanOrEqualTo(44), reason: '窄屏按钮太小难点');
+      expect(rect.width, greaterThanOrEqualTo(44));
+    }
+    expect(
+      tester.getSize(find.byIcon(Icons.speed_rounded)).width,
+      greaterThanOrEqualTo(18),
+      reason: '不能只放大命中区，图标本身也要跟着看得清',
+    );
+    expect(
+      tester.getSize(find.byIcon(Icons.storage_rounded)).width,
+      greaterThanOrEqualTo(18),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('手机宽列也保留放大的统计条按钮', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await tester.pumpWidget(_host(_summary(), width: 760));
+    await tester.pumpAndSettle();
+
+    expect(find.text('1轮5步 · 181 tok/s'), findsOneWidget);
+    final activityTip = find.byWidgetPredicate(
+      (w) => w is Tooltip && w.message == '1轮5步 · 181 tok/s',
+    );
+    final rect = tester.getRect(activityTip);
+    expect(rect.height, greaterThanOrEqualTo(44));
+    expect(
+      tester.getSize(find.byIcon(Icons.speed_rounded)).width,
+      greaterThanOrEqualTo(18),
+    );
+    await tester.tap(find.text('1轮5步 · 181 tok/s'));
+    await tester.pumpAndSettle();
+    expect(find.text('会话统计'), findsOneWidget);
   });
 
   testWidgets('浅色主题也按角色取色，面板有边框', (tester) async {

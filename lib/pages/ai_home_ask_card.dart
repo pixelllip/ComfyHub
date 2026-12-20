@@ -92,74 +92,15 @@ class _AskCardState extends State<_AskCard> {
   /// 裁图只在**展开**时贴：一卡 5 题时各贴一张图会把气泡撑成一整屏；
   /// 等待回答时看底部当前题的图即可，答完之后展开再连着答案一起看。
   List<Widget> _questionRecords(ThemeData theme, {required bool paged}) {
-    final out = <Widget>[];
-    for (var i = 0; i < widget.questions.length; i++) {
-      if (i > 0) out.add(const SizedBox(height: 6));
-      if (paged) {
-        out.add(
-          Text(
-            '第 ${i + 1} 题',
-            style: theme.textTheme.labelSmall?.copyWith(
-              color: theme.colorScheme.outline,
-            ),
-          ),
-        );
-        out.add(const SizedBox(height: 2));
-      }
-      final q = widget.questions[i];
-      out.add(
-        _AskQuestionHead(
-          question: q.question,
-          imageUrl: _expanded && q.imageUrl != null
-              ? absoluteBackendUrl(widget.apiBase, q.imageUrl!)
-              : null,
-          imageKey: Key('ask-question-image-$i'),
-        ),
-      );
-      if (q.answered) {
-        out.add(const SizedBox(height: 2));
-        out.add(
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(
-                Icons.subdirectory_arrow_right,
-                size: 15,
-                color: theme.colorScheme.outline,
-              ),
-              const SizedBox(width: 4),
-              Expanded(
-                child: Text(
-                  (q.answer ?? '').isEmpty ? '（已跳过，没有回答）' : q.answer!,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.outline,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        );
-        // 答的是指向库记录的选项：历史里连当时那张快照一起回看（只读，点开看详情）。
-        final chosen = <int>{
-          if (q.optionIndex != null) q.optionIndex!,
-          ...q.optionIndexes,
-        }.toList()..sort();
-        for (final index in chosen) {
-          final card = q.cardAt(index);
-          if (card == null) continue;
-          out.add(
-            Padding(
-              padding: const EdgeInsets.only(left: 19),
-              child: _AskCardSnapshotPreview(
-                snapshot: card,
-                apiBase: widget.apiBase,
-              ),
-            ),
-          );
-        }
-      }
-    }
-    return out;
+    return _askCardRecordWidgets(
+      theme,
+      widget.questions,
+      widget.apiBase,
+      expanded: _expanded,
+      paged: paged,
+      deadOptionImages: _deadOptionImages,
+      onImageFailed: (url) => setState(() => _deadOptionImages.add(url)),
+    );
   }
 
   Future<void> _send({int? optionIndex, String? text}) async {
@@ -181,6 +122,22 @@ class _AskCardState extends State<_AskCard> {
 
   @override
   Widget build(BuildContext context) {
+    return _askCardA2uiBody(
+      questions: widget.questions,
+      apiBase: widget.apiBase,
+      deadOptionImages: _deadOptionImages,
+      expanded: _expanded,
+      busy: _busy,
+      onToggle: _toggle,
+      onPickOption: (index) => unawaited(_send(optionIndex: index)),
+      onSkip: () => unawaited(widget.onSkip(widget.question.questionId)),
+      onFocusAnswer: widget.onFocusAnswer,
+      onImageFailed: (url) => setState(() => _deadOptionImages.add(url)),
+      fallback: _buildNative(context),
+    );
+  }
+
+  Widget _buildNative(BuildContext context) {
     final theme = Theme.of(context);
     final q = widget.question;
     // 整张卡都答完了才算"已回答"（一卡多题时逐题答，只答一题还写着已回答会误导）
@@ -494,8 +451,72 @@ class _AskFollowUpCardState extends State<_AskFollowUpCard> {
     }
   }
 
+  void _pickOption(AiQuestion q, int index) {
+    setState(() {
+      if (q.multiSelect) {
+        final set = _multi.putIfAbsent(q.questionId, () => <int>{});
+        set.contains(index) ? set.remove(index) : set.add(index);
+      } else {
+        _single[q.questionId] = index;
+      }
+      // 两条路只能走一条：选了项就把手打的字清掉
+      _textOf(q).clear();
+    });
+  }
+
+  void _onAnswerTextChanged(AiQuestion q) {
+    setState(() {
+      // 手打答案与勾选项互斥
+      _single.remove(q.questionId);
+      _multi.remove(q.questionId);
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
+    final q = widget.questions[_pageIndex];
+    final controller = _textOf(q);
+    final picked = (_multi[q.questionId] ?? const <int>{}).toList()..sort();
+    return _askFollowUpA2uiBody(
+      questions: widget.questions,
+      apiBase: widget.apiBase,
+      pageIndex: _pageIndex,
+      collapsed: _collapsed,
+      recordOpen: _recordOpen,
+      allAnswered: _allAnswered,
+      busy: _busy,
+      enabled: widget.enabled,
+      picked: picked,
+      single: _single[q.questionId] ?? -1,
+      text: controller.text,
+      submitText: widget.submitText,
+      compact: MediaQuery.sizeOf(context).height < 700,
+      imageUrl: q.imageUrl == null
+          ? ''
+          : absoluteBackendUrl(widget.apiBase, q.imageUrl!),
+      answerController: controller,
+      supplement: _supplement,
+      deadOptionImages: _deadOptionImages,
+      onToggleCollapse: () => setState(() => _collapsed = !_collapsed),
+      onToggleRecord: () => setState(() => _recordOpen = !_recordOpen),
+      onPrevPage: () => _go(-1),
+      onSkipPage: _skipPage,
+      onNextOrSubmit: () {
+        if (_isLast) {
+          unawaited(_submit());
+        } else {
+          _go(1);
+        }
+      },
+      onPickOption: (index) => _pickOption(q, index),
+      onTextChanged: (_) => _onAnswerTextChanged(q),
+      onImageFailed: (url) =>
+          setState(() => _deadOptionImages.add(url)),
+      fallback: _buildNative(context),
+    );
+  }
+
+  Widget _buildNative(BuildContext context) {
     final theme = Theme.of(context);
     if (_allAnswered) return _recordCard(theme);
     final q = widget.questions[_pageIndex];
@@ -1830,8 +1851,110 @@ class _AskComposerState extends State<_AskComposer> {
     return KeyEventResult.handled;
   }
 
+  void _pickComposerOption(AiQuestion q, int index, bool paged) {
+    // 单问单选的老手感：点一下即答，不再要求按提交。
+    if (!paged && !q.multiSelect) {
+      unawaited(_answerNow(q, optionIndex: index));
+      return;
+    }
+    setState(() {
+      if (q.multiSelect) {
+        final set = _multi.putIfAbsent(q.questionId, () => <int>{});
+        set.contains(index) ? set.remove(index) : set.add(index);
+        _controllerOf(q).clear();
+      } else {
+        _single[q.questionId] = index;
+        _controllerOf(q).clear();
+      }
+    });
+  }
+
+  void _onComposerTextChanged() {
+    setState(() {});
+  }
+
   @override
   Widget build(BuildContext context) {
+    final store = widget.store;
+    final qs = widget.questions;
+    final page = _pageIndex;
+    final q = qs[page];
+    final total = qs.length;
+    final paged = total > 1;
+    final view = View.of(context);
+    final keyboardInset = view.devicePixelRatio > 0
+        ? view.viewInsets.bottom / view.devicePixelRatio
+        : 0.0;
+    final compact = MediaQuery.sizeOf(context).height - keyboardInset < 700;
+    final picked = (_multi[q.questionId] ?? const <int>{}).toList()..sort();
+    final single = _single[q.questionId];
+    final controller = _controllerOf(q);
+    final hasText = controller.text.trim().isNotEmpty;
+    final canSubmit = paged
+        ? true
+        : (hasText || (q.multiSelect && picked.isNotEmpty));
+    final focus = store.pendingQuestionFocus;
+    final imageUrl = q.imageUrl == null
+        ? ''
+        : absoluteBackendUrl(store.baseUrl, q.imageUrl!);
+    return _askComposerA2uiBody(
+      store: store,
+      questions: qs,
+      pageIndex: page,
+      busy: _busy,
+      focus: focus,
+      controller: controller,
+      deadOptionImages: _deadOptionImages,
+      data: {
+        'notice': store.notice ?? '',
+        'error': store.error ?? '',
+        'page': page,
+        'total': total,
+        'paged': paged,
+        'header': q.header?.isNotEmpty == true
+            ? q.header!
+            : 'AI 想确认一件事',
+        'question': q.question,
+        'imageUrl': imageUrl,
+        'compact': compact,
+        'answered': q.answered,
+        'answer': q.answer ?? '',
+        'multiSelect': q.multiSelect,
+        'picked': picked,
+        'single': single ?? -1,
+        'busy': _busy,
+        'isLast': _isLast,
+        'sending': store.sending,
+        'canSubmit': canSubmit,
+        'text': controller.text,
+        'signature': [
+          for (final item in qs)
+            '${item.questionId}|${item.answered}|${item.answer ?? ''}|'
+                '${item.optionIndex}|${item.optionIndexes.join(',')}',
+        ].join(';'),
+      },
+      onClearNotice: store.clearNotice,
+      onClearError: store.clearError,
+      onPrevPage: () => _go(-1),
+      onSkipCurrent: () => unawaited(_skipCurrent()),
+      onNextOrSubmit: () {
+        if (_busy || !canSubmit) return;
+        if (_isLast) {
+          unawaited(_submit());
+        } else {
+          _go(1);
+        }
+      },
+      onStop: () => store.stop(),
+      onPickOption: (index) => _pickComposerOption(q, index, paged),
+      onTextChanged: (_) => _onComposerTextChanged(),
+      onImageFailed: (url) => setState(() => _deadOptionImages.add(url)),
+      onKeyEvent: _onKey,
+      fallback: _buildNative(context),
+    );
+  }
+
+  Widget _buildNative(BuildContext context) {
     final theme = Theme.of(context);
     final store = widget.store;
     final qs = widget.questions;

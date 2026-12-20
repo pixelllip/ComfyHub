@@ -364,6 +364,11 @@ void main() {
     final store = await _open(tester, _Fake());
     // 非阻塞：不进入"等你回答"，底部仍是普通输入框
     expect(store.pendingQuestion, isNull, reason: '结尾提问不该接管输入区');
+    expect(
+      find.byKey(const Key('ai-ask-follow-up-a2ui-surface')),
+      findsOneWidget,
+      reason: '结尾提问卡要走 A2UI 受控目录',
+    );
     expect(find.byKey(const Key('ask-follow-up-submit')), findsOneWidget);
     expect(find.byKey(const Key('ask-answer-submit')), findsNothing);
     expect(find.text('第 1/2 题'), findsOneWidget);

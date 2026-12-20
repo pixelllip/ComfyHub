@@ -929,6 +929,11 @@ void main() {
 
     // 工具卡：**模型写的调用原因**当标题 + 状态 + 耗时；用途/机器名退到副标题。
     expect(find.text('先读一下 a.md'), findsOneWidget);
+    expect(
+      find.byKey(const Key('ai-tool-card-a2ui-surface')),
+      findsOneWidget,
+      reason: '普通工具卡正文要走 A2UI 受控目录',
+    );
     expect(find.textContaining('读取文件 · read_file'), findsOneWidget);
     expect(find.text('已完成'), findsOneWidget);
     // 状态色是**语义色**：完成固定用 `AppColors.success`（绿），不是主色 ——
@@ -1418,6 +1423,11 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('实时进度'), findsOneWidget);
+    expect(
+      find.byKey(const Key('ai-comfy-progress-a2ui-surface')),
+      findsOneWidget,
+      reason: '实时进度卡正文要走 A2UI 受控目录',
+    );
     expect(find.textContaining('正在生成「雨夜霓虹」'), findsOneWidget);
     expect(find.textContaining('赛博朋克少女'), findsWidgets);
     // ★ **当前步骤 + 百分比**均需可见，不只显示进行中
@@ -2384,7 +2394,8 @@ void main() {
       find.byType(TextField).first,
       '生成中排队的第二句，内容长一点，看看窄屏会不会把按钮挤出去。',
     );
-    await tester.tap(find.text('排队发送'));
+    // 384 宽下生成中的发送组已经按压缩顺序收成图标（只剩 tooltip），点按钮本体。
+    await tester.tap(find.byKey(const Key('ai-composer-submit')));
     await tester.pump();
 
     expect(find.textContaining('排队 1 条'), findsOneWidget);

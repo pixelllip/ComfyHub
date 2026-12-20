@@ -47,6 +47,14 @@ class _AiMediaExampleData {
     if (w != null && h != null && w > 0 && h > 0) return w / h;
     return 1.0;
   }
+
+  /// 给大图查看器用的原始像素尺寸；缺尺寸时交给查看器等解码回调。
+  Size? get pixelSize {
+    final w = width;
+    final h = height;
+    if (w == null || h == null || w <= 0 || h <= 0) return null;
+    return Size(w.toDouble(), h.toDouble());
+  }
 }
 
 String _mediaPosterPath(String thumbPath) {
@@ -57,10 +65,7 @@ String _mediaPosterPath(String thumbPath) {
 }
 
 /// 提问快照里的一项示例 → 渲染数据。
-_AiMediaExampleData _exampleFromAsk(
-  AiAskCardExample example,
-  String apiBase,
-) {
+_AiMediaExampleData _exampleFromAsk(AiAskCardExample example, String apiBase) {
   final kind = example.kind.trim().isEmpty
       ? 'IMAGE'
       : example.kind.trim().toUpperCase();
@@ -75,7 +80,9 @@ _AiMediaExampleData _exampleFromAsk(
   return _AiMediaExampleData(
     id: example.id,
     kind: kind,
-    imageUrl: previewPath.isEmpty ? null : absoluteBackendUrl(apiBase, previewPath),
+    imageUrl: previewPath.isEmpty
+        ? null
+        : absoluteBackendUrl(apiBase, previewPath),
     fullUrl: filePath.isEmpty ? null : absoluteBackendUrl(apiBase, filePath),
     title: example.title,
     width: example.width,
@@ -117,9 +124,24 @@ _AiMediaExampleData _exampleFromMediaAsset(
 List<_AiMediaExampleData> _examplesFromCard(
   List<MediaAsset> examples,
   AiWorkspaceStore store,
-) => [
-  for (final media in examples) _exampleFromMediaAsset(media, store),
-];
+) => [for (final media in examples) _exampleFromMediaAsset(media, store)];
+
+/// 打开一条示例 / 画廊产物的完整图片（与工作台里聊天图片同一条查看器）。
+void _showAiMediaExamplePreview(
+  BuildContext context,
+  _AiMediaExampleData data,
+) {
+  final url = data.fullUrl ?? data.imageUrl;
+  if (url == null || url.isEmpty || data.isAudio || data.isVideo) return;
+  unawaited(
+    showImagePreview(
+      context,
+      url: url,
+      imageSize: data.pixelSize,
+      headers: attachmentPreviewHeaders(),
+    ),
+  );
+}
 
 /// 画廊产物 mention 快照（发送时 / 消息里存的只读 Map）→ 渲染数据。
 _AiMediaExampleData? _exampleFromGallerySnapshot(
@@ -226,9 +248,7 @@ class _AiMediaExampleTile extends StatelessWidget {
                 Icons.play_arrow_rounded,
                 color: Colors.white,
                 size: large ? 44 : 22,
-                shadows: const [
-                  Shadow(blurRadius: 3, color: Colors.black87),
-                ],
+                shadows: const [Shadow(blurRadius: 3, color: Colors.black87)],
               ),
             ),
           ),
@@ -243,9 +263,7 @@ class _AiMediaExampleTile extends StatelessWidget {
           color: AppSurfaces.fill(theme.colorScheme),
           borderRadius: radius,
           clipBehavior: Clip.antiAlias,
-          child: onTap == null
-              ? tile
-              : InkWell(onTap: onTap, child: tile),
+          child: onTap == null ? tile : InkWell(onTap: onTap, child: tile),
         ),
       ),
     );
@@ -298,16 +316,336 @@ class _AiMediaExampleWrap extends StatelessWidget {
                 maxHeight: maxHeight,
                 large: large,
                 onTap: canOpen && url != null
-                    ? () => showImagePreview(
-                        context,
-                        url: url,
-                        headers: attachmentPreviewHeaders(),
-                      )
+                    ? () => _showAiMediaExamplePreview(context, data)
                     : null,
               );
             },
           ),
       ],
+    );
+  }
+}
+
+/// 列表里的示例缩略图：默认并排展示，最多 3 张，超出的用 `+n` 提示放在右侧。
+///
+/// 每张仍按真实宽高比缩进 [maxWidth] × [maxHeight] 的格子，不裁切。
+class _AiListExampleStrip extends StatelessWidget {
+  final List<_AiMediaExampleData> examples;
+  final String keyPrefix;
+  final double maxWidth;
+  final double maxHeight;
+
+  /// true = 放进 `Wrap`（示例落到文字下方时用）；false = 固定一行放右边。
+  final bool wrap;
+
+  /// 个别调用点（画廊产物列表）沿用自己原来的 key；不传则用统一前缀。
+  final Key Function(_AiMediaExampleData data, int index)? tileKeyOf;
+  final Key Function(_AiMediaExampleData data, int index)? frameKeyOf;
+
+  const _AiListExampleStrip({
+    required this.examples,
+    required this.keyPrefix,
+    required this.maxWidth,
+    required this.maxHeight,
+    this.wrap = false,
+    this.tileKeyOf,
+    this.frameKeyOf,
+  });
+
+  static const double _spacing = 6;
+
+  /// `+n` 徽标大约占的宽度（判"放右边还是放下方"时预留，宁可估大）。
+  static const double _moreBadgeWidth = 34;
+
+  static double _tileWidth(
+    _AiMediaExampleData data,
+    double maxWidth,
+    double maxHeight,
+  ) => math.min(maxWidth, maxHeight * data.aspectRatio);
+
+  /// 这组示例（含 `+n`）一行排开需要多宽。
+  static double requiredWidth({
+    required List<_AiMediaExampleData> examples,
+    required double maxWidth,
+    required double maxHeight,
+  }) {
+    final visible = math.min(
+      examples.length,
+      _AiPickerListRow.maxVisiblePreviews,
+    );
+    var width = 0.0;
+    for (var i = 0; i < visible; i++) {
+      if (i > 0) width += _spacing;
+      width += _tileWidth(examples[i], maxWidth, maxHeight);
+    }
+    if (examples.length > visible) width += _spacing + _moreBadgeWidth;
+    return width;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (examples.isEmpty) return const SizedBox.shrink();
+    final visible = math.min(
+      examples.length,
+      _AiPickerListRow.maxVisiblePreviews,
+    );
+    final hidden = examples.length - visible;
+    final children = <Widget>[];
+    for (var i = 0; i < visible; i++) {
+      final data = examples[i];
+      final canOpen =
+          !data.isAudio &&
+          !data.isVideo &&
+          (data.fullUrl ?? data.imageUrl) != null &&
+          (data.fullUrl ?? data.imageUrl)!.isNotEmpty;
+      children.add(
+        _AiMediaExampleTile(
+          key: tileKeyOf?.call(data, i) ?? ValueKey('$keyPrefix-${data.id}-$i'),
+          frameKey:
+              frameKeyOf?.call(data, i) ??
+              ValueKey('$keyPrefix-frame-${data.id}-$i'),
+          data: data,
+          maxWidth: maxWidth,
+          maxHeight: maxHeight,
+          onTap: canOpen
+              ? () => _showAiMediaExamplePreview(context, data)
+              : null,
+        ),
+      );
+    }
+    if (hidden > 0) {
+      children.add(
+        _AiExampleMoreBadge(key: ValueKey('$keyPrefix-more'), count: hidden),
+      );
+    }
+    if (wrap) {
+      return Wrap(
+        spacing: _spacing,
+        runSpacing: _spacing,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: children,
+      );
+    }
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        for (var i = 0; i < children.length; i++) ...[
+          if (i > 0) const SizedBox(width: _spacing),
+          children[i],
+        ],
+      ],
+    );
+  }
+}
+
+/// 示例超过 3 张时，贴在第三张右侧的 `+n` 提示。
+class _AiExampleMoreBadge extends StatelessWidget {
+  final int count;
+
+  const _AiExampleMoreBadge({super.key, required this.count});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Tooltip(
+      message: '还有 $count 张示例',
+      child: Container(
+        height: 30,
+        constraints: const BoxConstraints(minWidth: 30),
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        decoration: BoxDecoration(
+          color: AppSurfaces.fill(theme.colorScheme),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: theme.colorScheme.outlineVariant.withValues(alpha: 0.65),
+          ),
+        ),
+        // ⚠ 不能用 Container.alignment：放在 Wrap（有界宽度）里它会撑满整行，
+        // 把 `+n` 挤到下一行去。widthFactor: 1 才会按文字宽度收缩。
+        child: Center(
+          widthFactor: 1,
+          heightFactor: 1,
+          child: Text(
+            '+$count',
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// `@` 菜单列表里的一行：图标 + 标题 / 摘要 + 示例缩略图。
+///
+/// 默认把缩略图放在这一行的**右侧**；只有分给正文的空间不足
+/// [minTextWidth]（典型是窄屏：预览占宽 + 文字最小宽度放不下）时才落到
+/// 文字下方。这样宽窗口里一行就能看完，窄窗口里文字也不会被挤没。
+class _AiPickerListRow extends StatelessWidget {
+  static const int maxVisiblePreviews = 3;
+
+  /// 右侧预览之外，正文至少还要留这么宽，否则把预览挪到下方。
+  static const double minTextWidth = 160;
+
+  static const double _leadingWidth = 24;
+  static const double _leadingGap = 14;
+  static const double _previewGap = 10;
+  static const double _selectedWidth = 24;
+
+  final Widget? leading;
+  final String title;
+  final String subtitle;
+  final TextStyle? titleStyle;
+  final TextStyle? subtitleStyle;
+  final List<_AiMediaExampleData> examples;
+  final String examplesKey;
+  final Key Function(_AiMediaExampleData data, int index)? previewKeyOf;
+  final Key Function(_AiMediaExampleData data, int index)? previewFrameKeyOf;
+  final bool selected;
+  final VoidCallback onTap;
+  final EdgeInsetsGeometry padding;
+  final double previewMaxWidth;
+  final double previewMaxHeight;
+
+  const _AiPickerListRow({
+    super.key,
+    required this.title,
+    required this.subtitle,
+    required this.examples,
+    required this.examplesKey,
+    required this.selected,
+    required this.onTap,
+    this.leading,
+    this.titleStyle,
+    this.subtitleStyle,
+    this.previewKeyOf,
+    this.previewFrameKeyOf,
+    this.padding = const EdgeInsets.fromLTRB(12, 6, 12, 6),
+    this.previewMaxWidth = 120,
+    this.previewMaxHeight = 56,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: padding,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final stripWidth = _AiListExampleStrip.requiredWidth(
+                examples: examples,
+                maxWidth: previewMaxWidth,
+                maxHeight: previewMaxHeight,
+              );
+              final leadingSpan = leading == null
+                  ? 0.0
+                  : _leadingWidth + _leadingGap;
+              final selectedSpan = selected ? _selectedWidth : 0.0;
+              final sideBySide =
+                  constraints.maxWidth -
+                      leadingSpan -
+                      selectedSpan -
+                      stripWidth -
+                      _previewGap >=
+                  minTextWidth;
+
+              final titleText = Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: titleStyle ?? theme.textTheme.labelMedium,
+              );
+              final subtitleText = Text(
+                subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: subtitleStyle ?? theme.textTheme.labelSmall,
+              );
+              final textColumn = Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [titleText, const SizedBox(height: 2), subtitleText],
+              );
+              final leadingBox = leading == null
+                  ? null
+                  : SizedBox(
+                      width: _leadingWidth,
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Align(
+                          alignment: Alignment.topCenter,
+                          child: leading,
+                        ),
+                      ),
+                    );
+              final check = selected
+                  ? Padding(
+                      padding: const EdgeInsets.only(left: 6),
+                      child: Icon(
+                        Icons.check,
+                        size: 18,
+                        color: theme.colorScheme.primary,
+                      ),
+                    )
+                  : null;
+
+              Widget strip({required bool wrap}) => _AiListExampleStrip(
+                examples: examples,
+                keyPrefix: examplesKey,
+                maxWidth: previewMaxWidth,
+                maxHeight: previewMaxHeight,
+                wrap: wrap,
+                tileKeyOf: previewKeyOf,
+                frameKeyOf: previewFrameKeyOf,
+              );
+
+              if (sideBySide) {
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (leadingBox != null) ...[
+                      leadingBox,
+                      const SizedBox(width: _leadingGap),
+                    ],
+                    Expanded(child: textColumn),
+                    const SizedBox(width: _previewGap),
+                    strip(wrap: false),
+                    ?check,
+                  ],
+                );
+              }
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (leadingBox != null) ...[
+                    leadingBox,
+                    const SizedBox(width: _leadingGap),
+                  ],
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        textColumn,
+                        const SizedBox(height: 6),
+                        strip(wrap: true),
+                      ],
+                    ),
+                  ),
+                  ?check,
+                ],
+              );
+            },
+          ),
+        ),
+      ),
     );
   }
 }

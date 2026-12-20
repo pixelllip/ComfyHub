@@ -137,26 +137,12 @@ class _ContextPanelState extends State<_ContextPanel> {
                   ),
                 ),
                 children: [
-                  if (_loading)
-                    const LinearProgressIndicator(minHeight: 2)
-                  else if (_error != null)
-                    Text('查询失败，$_error', style: theme.textTheme.bodySmall)
-                  else if (_status == null)
-                    Text('暂无数据', style: theme.textTheme.bodySmall)
-                  else ...[
-                    _KV('连通性', _status!.comfyReachable ? '可达' : '不可达'),
-                    _KV('运行中', '${_status!.queueRunning}'),
-                    _KV('等待中', '${_status!.queuePending}'),
-                    _KV(
-                      '已捕获',
-                      '${_status!.capturedRuns} 次 / ${_status!.capturedMedia} 个产物',
-                    ),
-                    if (_status!.lastError != null)
-                      Text(
-                        _status!.lastError!,
-                        style: theme.textTheme.labelSmall,
-                      ),
-                  ],
+                  _comfyStatusA2uiBody(
+                    loading: _loading,
+                    error: _error ?? '',
+                    status: _status,
+                    fallback: _buildComfyStatusNative(theme),
+                  ),
                 ],
               ),
               const SizedBox(height: 10),
@@ -230,6 +216,36 @@ class _ContextPanelState extends State<_ContextPanel> {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildComfyStatusNative(ThemeData theme) {
+    final status = _status;
+    return SizedBox(
+      width: double.infinity,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (_loading)
+            const LinearProgressIndicator(minHeight: 2)
+          else if (_error != null)
+            Text('查询失败，$_error', style: theme.textTheme.bodySmall)
+          else if (status == null)
+            Text('暂无数据', style: theme.textTheme.bodySmall)
+          else ...[
+            _KV('连通性', status.comfyReachable ? '可达' : '不可达'),
+            _KV('运行中', '${status.queueRunning}'),
+            _KV('等待中', '${status.queuePending}'),
+            _KV(
+              '已捕获',
+              '${status.capturedRuns} 次 / ${status.capturedMedia} 个产物',
+            ),
+            if (status.lastError != null)
+              Text(status.lastError!, style: theme.textTheme.labelSmall),
+          ],
+        ],
+      ),
     );
   }
 
