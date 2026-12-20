@@ -10,6 +10,7 @@ import '../core/file_drop.dart';
 import '../core/layout_constants.dart';
 import '../models/models.dart';
 import '../state/library_store.dart';
+import '../widgets/pressable.dart';
 import '../widgets/settings_switch_row.dart';
 import '../widgets/tag_editor.dart';
 import '../widgets/workflow_viewer.dart';
@@ -515,7 +516,7 @@ class _PromptEditPageState extends State<PromptEditPage> {
           ),
         if (hasSelection || keepExisting || _removeWorkflow)
           const SizedBox(height: 8),
-        InkWell(
+        AppPressable(
           onTap: _saving ? null : _pickWorkflow,
           borderRadius: BorderRadius.circular(12),
           child: Container(

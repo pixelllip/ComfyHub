@@ -1432,7 +1432,8 @@ class _NavArrow extends StatelessWidget {
         color: Colors.black.withValues(alpha: enabled ? 0.45 : 0.18),
         shape: const CircleBorder(),
         clipBehavior: Clip.antiAlias,
-        child: InkWell(
+        child: AppPressable(
+          borderRadius: BorderRadius.circular(24),
           onTap: onPressed,
           child: Padding(
             padding: const EdgeInsets.all(6),
@@ -1588,7 +1589,7 @@ class _InfoPanel extends StatelessWidget {
                     ),
                   )
                 else ...[
-                  InkWell(
+                  AppPressable(
                     borderRadius: BorderRadius.circular(8),
                     onTap: () async {
                       await Navigator.of(context).push(

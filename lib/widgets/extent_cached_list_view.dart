@@ -3,6 +3,24 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/message_extent_cache.dart';
 
+/// 给懒构建的 [ExtentCachedListView] 提供按条目跳转的入口。
+///
+/// 未测条目的高度只能估算，调用方跳到估算位置后可在目标条目建出来后用
+/// `Scrollable.ensureVisible` 再精确对齐；这里不持有任何业务状态。
+class ExtentCachedListViewController {
+  _ExtentCachedListViewState? _state;
+
+  bool get hasClients => _state != null;
+
+  /// 条目顶部（含列表 padding）在当前布局下的估算偏移。
+  double? offsetOfIndex(int index) => _state?._offsetForIndex(index);
+
+  /// 直接跳到估算位置；[viewportAlignment] 与 `Scrollable.ensureVisible` 的
+  /// alignment 同义（0 = 贴视口顶部，1 = 贴底部），用来给标题栏 / 顶部留一点空隙。
+  void jumpToIndex(int index, {double viewportAlignment = 0}) =>
+      _state?._jumpToIndex(index, viewportAlignment: viewportAlignment);
+}
+
 /// 带**外部高度缓存**的懒构建列表。
 ///
 /// Flutter 的 `ListView.builder` 不知道屏幕外子项的真实高度，`maxScrollExtent`
@@ -29,6 +47,7 @@ class ExtentCachedListView extends StatefulWidget {
     required this.itemBuilder,
     required this.cache,
     required this.layoutKey,
+    this.listController,
     this.padding = EdgeInsets.zero,
     this.scrollCacheExtent,
   });
@@ -40,6 +59,7 @@ class ExtentCachedListView extends StatefulWidget {
   final Widget Function(BuildContext context, int index) itemBuilder;
   final AiMessageExtentCache cache;
   final String layoutKey;
+  final ExtentCachedListViewController? listController;
   final EdgeInsetsGeometry padding;
   final ScrollCacheExtent? scrollCacheExtent;
 
@@ -51,6 +71,55 @@ class _ExtentCachedListViewState extends State<ExtentCachedListView> {
   final Map<String, _RenderExtentReporter> _reporters = {};
   final Map<String, double> _pendingCorrections = {};
   bool _correctionScheduled = false;
+  _ExtentChildDelegate? _delegate;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.listController?._state = this;
+  }
+
+  @override
+  void didUpdateWidget(covariant ExtentCachedListView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.listController != widget.listController) {
+      if (oldWidget.listController?._state == this) {
+        oldWidget.listController?._state = null;
+      }
+      widget.listController?._state = this;
+    }
+  }
+
+  @override
+  void dispose() {
+    if (widget.listController?._state == this) {
+      widget.listController?._state = null;
+    }
+    super.dispose();
+  }
+
+  double? _offsetForIndex(int index) {
+    final delegate = _delegate;
+    if (delegate == null || index < 0 || index >= widget.itemCount) return null;
+    final padding = widget.padding.resolve(Directionality.of(context));
+    final average = delegate._knownCount > 0
+        ? delegate._knownTotal / delegate._knownCount
+        : 160.0;
+    final prefix = delegate._sums.prefix(index);
+    final before = prefix.sum + (index - prefix.count) * average;
+    return padding.top + before;
+  }
+
+  void _jumpToIndex(int index, {double viewportAlignment = 0}) {
+    if (!widget.controller.hasClients) return;
+    final offset = _offsetForIndex(index);
+    if (offset == null) return;
+    final position = widget.controller.position;
+    final target = (offset - position.viewportDimension * viewportAlignment)
+        .clamp(position.minScrollExtent, position.maxScrollExtent)
+        .toDouble();
+    widget.controller.jumpTo(target);
+  }
 
   void _onChildHeightChanged(String id, double delta) {
     if (!delta.isFinite || delta.abs() < 0.5) return;
@@ -147,6 +216,7 @@ class _ExtentCachedListViewState extends State<ExtentCachedListView> {
         );
       },
     );
+    _delegate = delegate;
     return ListView.custom(
       controller: widget.controller,
       padding: widget.padding,

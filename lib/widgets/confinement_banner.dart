@@ -21,6 +21,7 @@ library;
 import 'package:material_ui/material_ui.dart';
 
 import '../models/models.dart';
+import 'pressable.dart';
 
 /// 受限时显示的那一条；`info` 为 null 或不受限时**什么都不显示**。
 class ConfinementBanner extends StatelessWidget {
@@ -43,8 +44,8 @@ class ConfinementBanner extends StatelessWidget {
     final remedy = info.remedy;
     return Material(
       color: scheme.errorContainer,
-      child: InkWell(
-        onTap: onOpenSettings,
+          child: AppPressable(
+            onTap: onOpenSettings,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
           child: Row(

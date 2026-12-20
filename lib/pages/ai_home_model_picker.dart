@@ -51,7 +51,8 @@ class _ModelPicker extends StatelessWidget {
     final modalities = (model?.modalities ?? const <AiModality>[])
         .map((m) => m.label)
         .join(' / ');
-    final button = InkWell(
+    final button = AppPressable(
+      key: const Key('ai-composer-model'),
       borderRadius: BorderRadius.circular(8),
       onTap: () => showDialog<void>(
         context: context,

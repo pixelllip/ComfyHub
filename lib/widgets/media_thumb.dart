@@ -69,7 +69,9 @@ class MediaThumb extends StatelessWidget {
       color: AppSurfaces.fill(theme.colorScheme),
       borderRadius: BorderRadius.circular(12),
       clipBehavior: Clip.antiAlias,
-      child: InkWell(
+      child: AppPressable(
+        foreground: true,
+        borderRadius: BorderRadius.circular(12),
         onTap: selectionMode ? (onToggleSelect ?? onTap) : onTap,
         child: Stack(
           fit: StackFit.expand,

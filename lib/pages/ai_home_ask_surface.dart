@@ -172,7 +172,7 @@ final a2ui_flutter.ComponentImplementation _askCardHeaderComponent =
         final color = answered
             ? theme.colorScheme.primary
             : theme.colorScheme.tertiary;
-        return InkWell(
+        return AppPressable(
           onTap: scope?.onToggle,
           borderRadius: BorderRadius.circular(8),
           child: Row(
@@ -549,7 +549,7 @@ final a2ui_flutter.ComponentImplementation _askFollowUpHeaderComponent =
           message: collapsed ? '展开提问' : '收起提问',
           child: Material(
             type: MaterialType.transparency,
-            child: InkWell(
+            child: AppPressable(
               key: const Key('ask-follow-up-toggle'),
               onTap: scope?.onToggleCollapse,
               borderRadius: BorderRadius.circular(10),
@@ -963,7 +963,7 @@ Widget _askFollowUpRecordView(
           message: open ? '收起选项' : '展开选项',
           child: Material(
             type: MaterialType.transparency,
-            child: InkWell(
+            child: AppPressable(
               key: const Key('ask-follow-up-record-toggle'),
               onTap: onToggle,
               borderRadius: BorderRadius.circular(10),

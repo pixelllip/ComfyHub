@@ -35,3 +35,31 @@ const double kAiEdgeSwipeZoneFraction = 0.16;
 
 /// 边缘起手后至少要向内横滑这么远（逻辑像素）才算唤出，防误触。
 const double kAiEdgeSwipeMinDistance = 32;
+
+/// 窄窗口里从左侧滑出的历史会话抽屉宽度上限（占窗口宽度的比例）。
+///
+/// 360 宽的最小窗口里抽屉最多 270，右侧留下 90 的遮罩区域供点击关闭；
+/// 否则 Material 默认的 304 宽抽屉只留下 56，手指很难准确点在外面。
+const double kAiHistoryDrawerMaxWidthFraction = 0.75;
+
+/// Material 3 `Drawer` 的默认宽度；窗口够宽时不超过它，不因比例上限反而加宽。
+const double kAiHistoryDrawerDefaultMaxWidth = 304;
+
+/// 窄窗口历史会话抽屉的现算宽度：不超过窗口的 75%，也不超过默认 304。
+double aiHistoryDrawerWidth(double windowWidth) {
+  final cap = windowWidth * kAiHistoryDrawerMaxWidthFraction;
+  return cap < kAiHistoryDrawerDefaultMaxWidth
+      ? cap
+      : kAiHistoryDrawerDefaultMaxWidth;
+}
+
+/// AI 会话主体两侧对称预留的导航留白（逻辑像素）。
+///
+/// 左侧放快速导航轨道，右侧保留同样宽度，消息与输入区始终左右对称；
+/// 44 = 12 边距 + 28 轨道命中区 + 4 与正文的间隔。
+const double kAiQuickNavGutter = 44;
+
+const double kAiQuickNavRailInset = 12;
+const double kAiQuickNavRailWidth = 28;
+const double kAiQuickNavRailMaxHeight = 420;
+const double kAiQuickNavPitch = 12;

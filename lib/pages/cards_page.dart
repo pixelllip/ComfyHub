@@ -467,7 +467,7 @@ class _CardTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Card(
-      child: InkWell(
+      child: AppPressable(
         borderRadius: BorderRadius.circular(14),
         // 点击卡片本体 = **编辑**，不是修改示例图片。示例缩略图与「管理示例」按钮
         // 有独立的点击区域，点击后分别为查看示例 / 管理示例。
@@ -680,7 +680,9 @@ class _ExampleThumb extends StatelessWidget {
         borderRadius: BorderRadius.circular(8),
         clipBehavior: Clip.antiAlias,
         color: AppSurfaces.fill(theme.colorScheme),
-        child: InkWell(
+        child: AppPressable(
+          foreground: true,
+          borderRadius: BorderRadius.circular(8),
           onTap: onTap,
           child: Stack(
             fit: StackFit.expand,
@@ -1105,7 +1107,9 @@ class _PickerTile extends StatelessWidget {
       color: AppSurfaces.fill(theme.colorScheme),
       borderRadius: BorderRadius.circular(10),
       clipBehavior: Clip.antiAlias,
-      child: InkWell(
+      child: AppPressable(
+        foreground: true,
+        borderRadius: BorderRadius.circular(10),
         onTap: onTap,
         child: Stack(
           fit: StackFit.expand,

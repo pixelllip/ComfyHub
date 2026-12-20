@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../widgets/export_dialog.dart';
+import '../widgets/pressable.dart';
 import '../widgets/settings_scaffold.dart';
 import 'ai_provider_settings_page.dart';
 import 'ai_tools_settings_page.dart';
@@ -546,7 +547,7 @@ class SettingsSearchBar extends StatelessWidget {
     final theme = Theme.of(context);
     return Card(
       clipBehavior: Clip.antiAlias,
-      child: InkWell(
+      child: AppPressable(
         onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),

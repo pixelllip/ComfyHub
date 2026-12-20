@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../core/theme.dart';
+import 'pressable.dart';
 import 'settings_scaffold.dart';
 
 /// 桌面设置左侧分类栏的宽度（逻辑像素）。
@@ -306,8 +307,8 @@ class SettingsDesktopShellState extends State<SettingsDesktopShell> {
         color: AppSurfaces.fill(scheme),
         shape: const StadiumBorder(),
         clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: _openSearch,
+          child: AppPressable(
+            onTap: _openSearch,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             child: Row(

@@ -1645,7 +1645,9 @@ class GalleryPageState extends State<GalleryPage> {
   Widget _folderMemberTile(ThemeData theme, MediaAsset media) {
     final store = context.read<LibraryStore>();
     final selected = _folderPicked.contains(media.id);
-    final tile = InkWell(
+    final tile = AppPressable(
+      foreground: true,
+      borderRadius: BorderRadius.circular(8),
       onTap: _folderSelection
           ? () => _toggleFolderPick(media.id)
           : () => _openDetail(media.id),

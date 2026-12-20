@@ -143,8 +143,8 @@ class LoraChip extends StatelessWidget {
         child: Material(
           color: color.withValues(alpha: 0.10),
           borderRadius: BorderRadius.circular(8),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(8),
+      child: AppPressable(
+        borderRadius: BorderRadius.circular(8),
             onTap: () => copyToClipboard(context, tag, label: 'LoRA 标签'),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),

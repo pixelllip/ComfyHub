@@ -120,7 +120,7 @@ List<Widget> _statePlanView(
     else ...[
       for (final step in visible) _statePlanRow(theme, step, stale),
       if (total > 3)
-        InkWell(
+        AppPressable(
           key: const Key('ai-session-state-plan-more'),
           borderRadius: BorderRadius.circular(6),
           onTap: onToggle,

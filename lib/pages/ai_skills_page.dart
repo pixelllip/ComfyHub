@@ -387,7 +387,7 @@ class _SkillCard extends StatelessWidget {
     return Card(
       key: ValueKey('skill-card-${skill.name}'),
       clipBehavior: Clip.antiAlias,
-      child: InkWell(
+      child: AppPressable(
         onTap: onOpen,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),

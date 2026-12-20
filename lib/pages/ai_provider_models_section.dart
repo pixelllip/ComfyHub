@@ -6,6 +6,7 @@ import '../core/provider_store.dart';
 import '../core/theme.dart';
 import '../models/ai_models.dart';
 import '../state/ai_workspace_store.dart';
+import '../widgets/pressable.dart';
 import 'ai_model_capability_card.dart';
 import 'ai_provider_dialogs.dart';
 
@@ -335,7 +336,7 @@ class _AiProviderModelsSectionState extends State<AiProviderModelsSection> {
   /// 一行模型 = **固定高度**（[kModelRowHeight]），能力概览用图标表达。
   Widget _modelRow(ThemeData theme, int index) {
     final m = _models[index];
-    return InkWell(
+    return AppPressable(
       onTap: _busy ? null : () => _editModel(index),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16),

@@ -23,6 +23,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:viewer/core/ai_api_client.dart';
 import 'package:viewer/core/api_client.dart';
+import 'package:viewer/core/layout_constants.dart';
 import 'package:viewer/core/settings_store.dart';
 import 'package:viewer/core/theme.dart';
 import 'package:viewer/models/ai_models.dart';
@@ -1805,14 +1806,14 @@ void main() {
     final bubble = tester.getRect(
       find.byKey(const ValueKey('ai-bubble-a1')).first,
     );
-    // 消息区左右各留 24（`_itemPadding`）→ 气泡该占满剩下那一行。
+    // 消息区左右各留快速导航的对称留白 → 气泡该占满剩下那一行。
     // 旧行为实测只有 160 宽（缩成摘要最后一行那么宽）。
     expect(
       bubble.width,
-      closeTo(list.width - 48, 0.5),
+      closeTo(list.width - kAiQuickNavGutter * 2, 0.5),
       reason: '气泡宽度不许跟着折叠摘要最后一行长短变（旧行为：缩成「好。」那么宽）',
     );
-    expect(bubble.left, closeTo(list.left + 24, 0.5));
+    expect(bubble.left, closeTo(list.left + kAiQuickNavGutter, 0.5));
 
     // 展开也不许变宽 —— 展开/收起是同一个面板的两种形态，气泡得留在原地。
     await tester.tap(find.text('思考过程'));

@@ -6,11 +6,13 @@ import '../core/theme.dart';
 import '../models/models.dart';
 import 'app_menu.dart';
 import 'context_menu.dart';
+import 'pressable.dart';
 
 // 菜单相关的东西（MenuOption / AppMenuButton / ContextMenuScope）与 common.dart 里
 // 的通用组件是一套，统一从这里转出去，调用点不用多写一行 import。
 export 'app_menu.dart';
 export 'context_menu.dart';
+export 'pressable.dart';
 
 /// 标签小胶囊。可用于展示、筛选、删除。
 ///
@@ -268,7 +270,8 @@ class FilterMenuButton<T> extends StatelessWidget {
       options: options,
       onSelected: onSelected,
       closeOnSelect: closeOnSelect,
-      button: (context, controller, isOpen) => InkWell(
+      button: (context, controller, isOpen) => AppPressable(
+        foreground: true,
         borderRadius: BorderRadius.circular(8),
         onTap: () => controller.isOpen ? controller.close() : controller.open(),
         child: Chip(

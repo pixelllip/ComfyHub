@@ -8,6 +8,7 @@ import '../core/theme.dart';
 import '../models/ai_models.dart';
 import '../state/ai_workspace_store.dart';
 import '../widgets/m3.dart';
+import '../widgets/pressable.dart';
 
 // ---------------------------------------------------------------------------
 //  默认 Skill 组合：编辑器 + 「将启用的 skill」预览（2026-12-12）
@@ -154,7 +155,7 @@ class _SkillBundleEditorDialogState extends State<SkillBundleEditorDialog> {
                   ? AppSurfaces.fill(theme.colorScheme)
                   : const Color(0x00000000),
               borderRadius: AppShapes.of(context).mediumRadius,
-              child: InkWell(
+              child: AppPressable(
                 key: ValueKey('bundle-pick-${bundle.name}'),
                 borderRadius: AppShapes.of(context).mediumRadius,
                 onTap: () => setState(() => _selected = bundle.name),
@@ -297,7 +298,7 @@ class _SkillBundleEditorDialogState extends State<SkillBundleEditorDialog> {
     // 名字带通配的（`anima-*`）本身就是"装了的都算"，不能按名字对"本机没有"：
     // 它装没装由后端的 `missingRequired` 决定（`item.installed` 对通配恒为假）。
     final missing = !item.isPattern && !item.installed;
-    return InkWell(
+    return AppPressable(
       key: ValueKey('bundle-item-${bundle.name}-${item.name}'),
       borderRadius: AppShapes.of(context).smallRadius,
       onTap: removable

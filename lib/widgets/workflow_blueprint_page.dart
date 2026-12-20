@@ -15,6 +15,7 @@ import '../core/workflow_blueprint.dart';
 import '../pages/detail_window_manager.dart';
 import 'app_menu.dart';
 import 'markdown_view.dart';
+import 'pressable.dart';
 import 'workflow_blueprint_painter.dart';
 
 /// 蓝图取数的两个入口（详情页把 `store.api` 的两个方法包一下传进来）。
@@ -1199,7 +1200,7 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
         : theme.colorScheme.primary;
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
-      child: InkWell(
+      child: AppPressable(
         onTap: issue.nodes.isEmpty
             ? null
             : () => setState(() {
@@ -1724,7 +1725,7 @@ class _WorkflowBlueprintPageState extends State<WorkflowBlueprintPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        InkWell(
+        AppPressable(
           borderRadius: BorderRadius.circular(8),
           onTap: canExpand
               ? () => setState(
@@ -2205,7 +2206,7 @@ class _ChoiceFieldState extends State<_ChoiceField> {
       controller: _menu,
       style: appMenuStyle(theme),
       menuChildren: _menuItems(context),
-      builder: (context, controller, _) => InkWell(
+      builder: (context, controller, _) => AppPressable(
         borderRadius: BorderRadius.circular(widget.inline ? 3 : 6),
         onTap: () => controller.isOpen ? controller.close() : controller.open(),
         child: button,

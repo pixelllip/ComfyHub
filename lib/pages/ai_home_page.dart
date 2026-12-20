@@ -43,6 +43,7 @@ import '../widgets/m3.dart';
 import '../widgets/markdown.dart' show MdImage;
 import '../widgets/markdown_view.dart';
 import '../widgets/nsfw_blur.dart';
+import '../widgets/pressable.dart';
 import '../widgets/submit_result_card.dart';
 import '../widgets/workflow_blueprint_page.dart';
 import '../widgets/workflow_picker.dart';
@@ -1022,7 +1023,11 @@ class _AiHomePageState extends State<AiHomePage> {
 
     return Scaffold(
       key: _scaffoldKey,
-      drawer: Drawer(child: SafeArea(child: conversationList)),
+      drawer: Drawer(
+        key: const Key('ai-conversation-drawer'),
+        width: aiHistoryDrawerWidth(MediaQuery.sizeOf(context).width),
+        child: SafeArea(child: conversationList),
+      ),
       body: EdgeSwipeDetector(
         onSwipeFromLeft: _openConversationDrawer,
         onSwipeFromRight: () => _showContextSheet(context),
@@ -1436,6 +1441,10 @@ class _MessageAreaState extends State<_MessageArea> {
   List<AiMessage>? _cachedMessages;
   bool? _cachedAtBottom;
   String? _cachedStreamingId;
+  final ExtentCachedListViewController _listController =
+      ExtentCachedListViewController();
+  final Map<String, GlobalKey> _turnKeys = {};
+  int _jumpEpoch = 0;
 
   @override
   void initState() {
@@ -1455,6 +1464,99 @@ class _MessageAreaState extends State<_MessageArea> {
     if (mounted) setState(() => _cached = null);
   }
 
+  /// 快速导航按「一条用户消息开启一轮」切分；开头若直接是助手消息，
+  /// 把最前面的助手段也作为第 1 轮，避免它没有入口。
+  List<_AiTurn> _turnsOf(List<AiMessage> messages) {
+    if (messages.isEmpty) return const [];
+    final starts = <int>[
+      for (var i = 0; i < messages.length; i++)
+        if (messages[i].isUser) i,
+    ];
+    if (starts.isEmpty) {
+      starts.add(0);
+    } else if (starts.first > 0) {
+      starts.insert(0, 0);
+    }
+    final out = <_AiTurn>[];
+    for (var t = 0; t < starts.length; t++) {
+      final start = starts[t];
+      final end = t + 1 < starts.length ? starts[t + 1] : messages.length;
+      final prompt = StringBuffer();
+      final response = StringBuffer();
+      for (var i = start; i < end; i++) {
+        final m = messages[i];
+        final text = _messageNavigationText(m);
+        if (text.isEmpty) continue;
+        if (m.isUser) {
+          if (prompt.isNotEmpty) prompt.write(' ');
+          prompt.write(text);
+        } else {
+          if (response.isNotEmpty) response.write('\n');
+          response.write(text);
+        }
+      }
+      out.add(
+        _AiTurn(
+          number: t + 1,
+          startIndex: start,
+          startMessageId: messages[start].id,
+          prompt: _oneLineNavigationText(prompt.toString(), 140),
+          response: _oneLineNavigationText(response.toString(), 220),
+        ),
+      );
+    }
+    return out;
+  }
+
+  String _messageNavigationText(AiMessage m) {
+    final partText = m.parts
+        .where((p) => p.type == 'text' && (p.text ?? '').trim().isNotEmpty)
+        .map((p) => p.text!.trim())
+        .join('\n');
+    final raw = partText.isNotEmpty ? partText : m.text.trim();
+    if (raw.isEmpty) return '';
+    return m.isUser ? raw : stripStepMarkers(raw).trim();
+  }
+
+  static String _oneLineNavigationText(String raw, int maxRunes) {
+    final flat = raw.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (flat.isEmpty) return '';
+    final runes = flat.runes.toList(growable: false);
+    if (runes.length <= maxRunes) return flat;
+    return '${String.fromCharCodes(runes.take(maxRunes))}…';
+  }
+
+  /// 跳到某一轮：先按高度缓存估算偏移直接跳，懒列表把目标条目建出来后
+  /// 再用 `ensureVisible` 对齐。未测条目较多时估算会逐帧随实测收敛。
+  Future<void> _jumpToTurn(_AiTurn turn) async {
+    final epoch = ++_jumpEpoch;
+    for (var attempt = 0; attempt < 16; attempt++) {
+      if (!mounted || epoch != _jumpEpoch) return;
+      final target = _turnKeys[turn.startMessageId]?.currentContext;
+      if (target != null && target.mounted) {
+        await Scrollable.ensureVisible(
+          target,
+          alignment: 0.05,
+          duration: AppMotion.medium,
+          curve: AppMotion.emphasized,
+        );
+        return;
+      }
+      _listController.jumpToIndex(turn.startIndex, viewportAlignment: 0.05);
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || epoch != _jumpEpoch) return;
+    }
+    final target = _turnKeys[turn.startMessageId]?.currentContext;
+    if (target != null && target.mounted) {
+      await Scrollable.ensureVisible(
+        target,
+        alignment: 0.05,
+        duration: AppMotion.medium,
+        curve: AppMotion.emphasized,
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final messages = _store.messages;
@@ -1469,13 +1571,35 @@ class _MessageAreaState extends State<_MessageArea> {
     _cachedMessages = messages;
     _cachedAtBottom = widget.atBottom;
     _cachedStreamingId = streamingId;
+    final turns = _turnsOf(messages);
+    final liveTurnIds = {for (final turn in turns) turn.startMessageId};
+    _turnKeys.removeWhere((id, _) => !liveTurnIds.contains(id));
+    final turnKeys = <int, GlobalKey>{
+      for (final turn in turns)
+        turn.startIndex: _turnKeys.putIfAbsent(
+          turn.startMessageId,
+          () => GlobalKey(debugLabel: 'ai-turn-${turn.startMessageId}'),
+        ),
+    };
     _cached = Stack(
       children: [
         _MessageList(
           store: _store,
           controller: widget.controller,
           extentCache: widget.extentCache,
+          listController: _listController,
+          turnKeys: turnKeys,
         ),
+        if (turns.length >= 2)
+          Positioned.fill(
+            child: _MessageQuickNavigator(
+              key: const Key('ai-quick-nav'),
+              turns: turns,
+              controller: widget.controller,
+              listController: _listController,
+              onJump: _jumpToTurn,
+            ),
+          ),
         // 回到聊天底部：**仅在向上滚动之后**才出现，
         // 贴在对话主体右下角，不挡输入区。
         if (!widget.atBottom)
@@ -1494,6 +1618,359 @@ class _MessageAreaState extends State<_MessageArea> {
       ],
     );
     return _cached!;
+  }
+}
+
+class _AiTurn {
+  final int number;
+  final int startIndex;
+  final String startMessageId;
+  final String prompt;
+  final String response;
+
+  const _AiTurn({
+    required this.number,
+    required this.startIndex,
+    required this.startMessageId,
+    required this.prompt,
+    required this.response,
+  });
+}
+
+/// 会话主体的快速轮次导航：固定间距的刻度轨道 + 悬停 / 聚焦预览。
+///
+/// 轨道只占左侧留白里的 28 宽命中区；消息区左右各留 [kAiQuickNavGutter]，
+/// 左右对称。少于两轮时不画轨道，但留白保留，避免第二条消息出现时正文宽度跳动。
+class _MessageQuickNavigator extends StatefulWidget {
+  final List<_AiTurn> turns;
+  final ScrollController controller;
+  final ExtentCachedListViewController listController;
+  final Future<void> Function(_AiTurn turn) onJump;
+
+  const _MessageQuickNavigator({
+    super.key,
+    required this.turns,
+    required this.controller,
+    required this.listController,
+    required this.onJump,
+  });
+
+  @override
+  State<_MessageQuickNavigator> createState() => _MessageQuickNavigatorState();
+}
+
+class _MessageQuickNavigatorState extends State<_MessageQuickNavigator> {
+  final _railScroll = ScrollController();
+  int _active = 0;
+  int? _preview;
+  int? _focused;
+
+  @override
+  void initState() {
+    super.initState();
+    _active = widget.turns.length - 1;
+    widget.controller.addListener(_onScroll);
+    _railScroll.addListener(_onRailScroll);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _syncActive());
+  }
+
+  @override
+  void didUpdateWidget(covariant _MessageQuickNavigator oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_onScroll);
+      widget.controller.addListener(_onScroll);
+    }
+    if (_active >= widget.turns.length) _active = widget.turns.length - 1;
+    if (_preview != null && _preview! >= widget.turns.length) _preview = null;
+    if (_focused != null && _focused! >= widget.turns.length) _focused = null;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _syncActive());
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onScroll);
+    _railScroll.removeListener(_onRailScroll);
+    _railScroll.dispose();
+    super.dispose();
+  }
+
+  void _onRailScroll() {
+    if (_preview != null || _focused != null) setState(() {});
+  }
+
+  void _onScroll() => _syncActive();
+
+  void _syncActive() {
+    if (!mounted || !widget.controller.hasClients) return;
+    final position = widget.controller.position;
+    final turns = widget.turns;
+    if (turns.isEmpty) return;
+    var next = 0;
+    if (position.maxScrollExtent - position.pixels <= 1.5) {
+      next = turns.length - 1;
+    } else {
+      final threshold = position.pixels + position.viewportDimension * 0.22;
+      for (var i = 0; i < turns.length; i++) {
+        final offset = widget.listController.offsetOfIndex(turns[i].startIndex);
+        if (offset == null) continue;
+        if (offset > threshold) break;
+        next = i;
+      }
+    }
+    if (next != _active) setState(() => _active = next);
+  }
+
+  void _hoverMark(int index, bool hovering) {
+    if (hovering) {
+      if (_preview != index) setState(() => _preview = index);
+    } else if (_preview == index) {
+      setState(() => _preview = null);
+    }
+  }
+
+  void _focusMark(int index, bool focused) {
+    if (focused) {
+      if (_focused != index) setState(() => _focused = index);
+    } else if (_focused == index) {
+      setState(() => _focused = null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final turns = widget.turns;
+    if (turns.length < 2) return const SizedBox.shrink();
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxRailHeight = math.min(
+          kAiQuickNavRailMaxHeight,
+          math.max(0.0, constraints.maxHeight - 64),
+        );
+        if (maxRailHeight < kAiQuickNavPitch * 2 + 12) {
+          return const SizedBox.shrink();
+        }
+        final contentHeight = turns.length * kAiQuickNavPitch + 12;
+        final railHeight = math.min(maxRailHeight, contentHeight);
+        final scrollable = contentHeight > railHeight + 0.5;
+        final railTop = (constraints.maxHeight - railHeight) / 2;
+        final previewIndex = _preview ?? _focused;
+        final showPreview =
+            previewIndex != null &&
+            previewIndex >= 0 &&
+            previewIndex < turns.length;
+
+        Widget marks = ListView.builder(
+          key: const Key('ai-quick-nav-rail'),
+          controller: _railScroll,
+          primary: false,
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          physics: scrollable
+              ? const ClampingScrollPhysics()
+              : const NeverScrollableScrollPhysics(),
+          itemExtent: kAiQuickNavPitch,
+          itemCount: turns.length,
+          itemBuilder: (context, index) {
+            final turn = turns[index];
+            return _QuickNavMark(
+              key: ValueKey('ai-quick-nav-mark-${turn.number}'),
+              turn: turn,
+              active: index == _active,
+              previewed: index == previewIndex,
+              onTap: () => unawaited(widget.onJump(turn)),
+              onHover: (hovering) => _hoverMark(index, hovering),
+              onFocusChange: (focused) => _focusMark(index, focused),
+            );
+          },
+        );
+        if (scrollable) {
+          final fade = math.min(24.0, railHeight * 0.25);
+          marks = ShaderMask(
+            blendMode: BlendMode.dstIn,
+            shaderCallback: (rect) => LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: const [
+                Colors.transparent,
+                Colors.black,
+                Colors.black,
+                Colors.transparent,
+              ],
+              stops: [
+                0,
+                fade / railHeight,
+                1 - fade / railHeight,
+                1,
+              ],
+            ).createShader(rect),
+            child: marks,
+          );
+        }
+
+        final previewLeft =
+            kAiQuickNavRailInset + kAiQuickNavRailWidth + 6;
+        final previewWidth = math.max(
+          120.0,
+          math.min(300.0, constraints.maxWidth - previewLeft - 12),
+        );
+        const previewHeight = 96.0;
+        final railOffset = _railScroll.hasClients ? _railScroll.offset : 0.0;
+        final markCenterY = showPreview
+            ? railTop +
+                  6 -
+                  railOffset +
+                  previewIndex * kAiQuickNavPitch +
+                  kAiQuickNavPitch / 2
+            : railTop;
+        final previewTop = (markCenterY - previewHeight / 2)
+            .clamp(
+              8.0,
+              math.max(8.0, constraints.maxHeight - previewHeight - 8),
+            )
+            .toDouble();
+
+        return Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Positioned(
+              key: const Key('ai-quick-nav-rail-frame'),
+              left: kAiQuickNavRailInset,
+              top: railTop,
+              width: kAiQuickNavRailWidth,
+              height: railHeight,
+              child: marks,
+            ),
+            if (showPreview)
+              Positioned(
+                left: previewLeft,
+                top: previewTop,
+                width: previewWidth,
+                height: previewHeight,
+                child: IgnorePointer(
+                  child: _QuickNavPreview(
+                    key: const Key('ai-quick-nav-preview'),
+                    turn: turns[previewIndex],
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _QuickNavMark extends StatelessWidget {
+  final _AiTurn turn;
+  final bool active;
+  final bool previewed;
+  final VoidCallback onTap;
+  final ValueChanged<bool> onHover;
+  final ValueChanged<bool> onFocusChange;
+
+  const _QuickNavMark({
+    super.key,
+    required this.turn,
+    required this.active,
+    required this.previewed,
+    required this.onTap,
+    required this.onHover,
+    required this.onFocusChange,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final color = active
+        ? scheme.onSurface
+        : previewed
+        ? scheme.onSurfaceVariant
+        : scheme.outlineVariant;
+    final width = active ? 20.0 : (previewed ? 16.0 : 12.0);
+    final label = turn.prompt.isEmpty
+        ? '跳到第 ${turn.number} 轮'
+        : '跳到第 ${turn.number} 轮：${turn.prompt}';
+    return Semantics(
+      button: true,
+      selected: active,
+      label: label,
+      child: AppPressable(
+        onTap: onTap,
+        onHover: onHover,
+        onFocusChange: onFocusChange,
+        borderRadius: BorderRadius.circular(4),
+        child: SizedBox(
+          height: kAiQuickNavPitch,
+          width: double.infinity,
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 120),
+              curve: Curves.easeOut,
+              width: width,
+              height: 2,
+              decoration: BoxDecoration(
+                color: color,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 悬停 / 键盘聚焦某条刻度时显示的预览卡：用户提问 + 助手回复摘要。
+class _QuickNavPreview extends StatelessWidget {
+  final _AiTurn turn;
+
+  const _QuickNavPreview({super.key, required this.turn});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final prompt = turn.prompt.isEmpty ? '第 ${turn.number} 轮' : turn.prompt;
+    return Material(
+      color: AppSurfaces.raised(scheme),
+      elevation: 0,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(color: AppSurfaces.floatingBorder(scheme)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              '第 ${turn.number} 轮 · $prompt',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelMedium?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            if (turn.response.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                turn.response,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                  height: 1.3,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
   }
 }
 
@@ -1882,11 +2359,15 @@ class _MessageList extends StatelessWidget {
   final AiWorkspaceStore store;
   final ScrollController controller;
   final AiMessageExtentCache extentCache;
+  final ExtentCachedListViewController? listController;
+  final Map<int, GlobalKey> turnKeys;
 
   const _MessageList({
     required this.store,
     required this.controller,
     required this.extentCache,
+    this.listController,
+    this.turnKeys = const {},
   });
 
   /// 每一条气泡的外边距。
@@ -1894,7 +2375,7 @@ class _MessageList extends StatelessWidget {
   /// 取 24：气泡铺满整栏宽度（不再有 `maxWidth` 上限），左右各留 24 ——
   /// 请求气泡靠右栏、助手气泡靠左栏，中间为可读行宽。
   static const EdgeInsets itemPadding = EdgeInsets.symmetric(
-    horizontal: 24,
+    horizontal: kAiQuickNavGutter,
     vertical: 6,
   );
 
@@ -1927,6 +2408,7 @@ class _MessageList extends StatelessWidget {
           // 回归用例要能精确点到**这一个**（滚动跟随 / 贴底那几条断言都靠它）。
           key: const Key('ai-message-list'),
           controller: controller,
+          listController: listController,
           cache: extentCache,
           layoutKey: layoutKey,
           padding: const EdgeInsets.symmetric(vertical: 6),
@@ -1939,8 +2421,9 @@ class _MessageList extends StatelessWidget {
           itemSignatureAt: (i) => signatures[i],
           itemBuilder: (context, i) {
             final message = messages[i];
+            final itemKey = turnKeys[i] ?? ValueKey(message.id);
             return Padding(
-              key: ValueKey(message.id),
+              key: itemKey,
               padding: itemPadding,
               // RepaintBoundary / 重建闸门都在 `_MessageBubbleSlot` 里：见它的注释
               // （流式输出时只有**真的变了**的那一条会重建，历史气泡整棵跳过）。
@@ -3434,7 +3917,7 @@ class _ToolCallCardState extends State<_ToolCallCard> {
         // 整个标题块（两行）都是命中区：点了就打开详情。
         Material(
           type: MaterialType.transparency,
-          child: InkWell(
+          child: AppPressable(
             onTap: _openSnapshotDetail,
             borderRadius: BorderRadius.circular(6),
             child: Tooltip(
@@ -3651,7 +4134,7 @@ class _ToolCallCardState extends State<_ToolCallCard> {
     if (!widget.call.hasDetail) return child;
     return Material(
       type: MaterialType.transparency,
-      child: InkWell(
+      child: AppPressable(
         onTap: () => setState(() => _expanded = !_expanded),
         borderRadius: BorderRadius.circular(6),
         child: child,
@@ -3857,8 +4340,10 @@ class _ProducedMediaCard extends StatelessWidget {
                   final id = shown[i];
                   return Padding(
                     padding: const EdgeInsets.only(right: 6),
-                    child: InkWell(
+                    child: AppPressable(
                       key: ValueKey('produced-media-$id'),
+                      foreground: true,
+                      borderRadius: BorderRadius.circular(8),
                       onTap: () => _openDetail(context, id),
                       child: NsfwBlur(
                         nsfw: nsfwMediaIds.contains(id),
@@ -4210,7 +4695,8 @@ class _StepGroupState extends State<_StepGroup> {
           // 有东西等处理时**不给点**：点也只会立刻弹回来，反而让人以为按钮坏了
           _hasPendingWork
               ? Tooltip(message: '这一组里有等你处理的调用，不能折叠', child: header)
-              : InkWell(
+              : AppPressable(
+                  borderRadius: BorderRadius.circular(6),
                   onTap: () => setState(() => _userExpanded = !_userExpanded),
                   child: header,
                 ),
@@ -4331,7 +4817,8 @@ class _ReasoningPanelState extends State<_ReasoningPanel> {
         children: [
           // 整行可点：命中区从"思考过程 思考中…"这几个字扩大到整行 + 摘要。
           // 以前只有那一小截文字接手势，下面写着"点击展开完整思考过程"却点不动。
-          InkWell(
+          AppPressable(
+            key: const Key('ai-reasoning-toggle'),
             onTap: () => setState(() => _expanded = !_expanded),
             borderRadius: BorderRadius.circular(6),
             child: Padding(
@@ -6118,7 +6605,8 @@ class _ComposerState extends State<_Composer> {
         // `FilterChipRow.spacing` 一个值决定。
         button: (context, controller, isOpen) => Tooltip(
           message: '添加附件 / 插入卡片、预设或画廊产物（@）',
-          child: InkWell(
+          child: AppPressable(
+            key: const Key('ai-composer-attach'),
             borderRadius: BorderRadius.circular(8),
             onTap: () =>
                 controller.isOpen ? controller.close() : controller.open(),
@@ -7409,7 +7897,11 @@ class _Banner extends StatelessWidget {
             ),
           ),
           if (onClose != null)
-            InkWell(onTap: onClose, child: const Icon(Icons.close, size: 14)),
+            AppPressable(
+              onTap: onClose,
+              borderRadius: BorderRadius.circular(4),
+              child: const Icon(Icons.close, size: 14),
+            ),
         ],
       ),
     );
@@ -7523,7 +8015,8 @@ class _PermissionPicker extends StatelessWidget {
       // 两种档位的选择放在菜单里：按钮本身体积小，不会把输入区挤爆
       button: (context, controller, isOpen) => Opacity(
         opacity: store.permissionBusy ? 0.5 : 1,
-        child: InkWell(
+        child: AppPressable(
+          key: const Key('ai-composer-permission'),
           borderRadius: BorderRadius.circular(8),
           onTap: store.permissionBusy
               ? null
@@ -7644,7 +8137,8 @@ class _EffortPicker extends StatelessWidget {
       ],
       button: (context, controller, isOpen) => Opacity(
         opacity: enabled ? 1 : 0.6,
-        child: InkWell(
+        child: AppPressable(
+          key: const Key('ai-composer-effort'),
           borderRadius: BorderRadius.circular(8),
           onTap: enabled
               ? () => controller.isOpen ? controller.close() : controller.open()
@@ -7759,7 +8253,9 @@ class _AttachmentTile extends StatelessWidget {
                 child: Stack(
                   children: [
                     Positioned.fill(
-                      child: InkWell(
+                      child: AppPressable(
+                        foreground: true,
+                        borderRadius: BorderRadius.circular(8),
                         onTap: () {
                           final open = onOpenWorkflow;
                           if (open != null) {
@@ -8034,7 +8530,9 @@ class _MessageAttachment extends StatelessWidget {
         message: missingHere
             ? '$label\n${fromPhone ? '这个附件在本机，桌面没有它的文件' : '这台机器上找不到这个附件（可能已被删除）'}'
             : '$label\n点击在应用内预览（弹窗）\n右键复制文件 / 地址 / 文件名',
-        child: InkWell(
+        child: AppPressable(
+          foreground: true,
+          borderRadius: BorderRadius.circular(8),
           onTap: fileUrl == null
               ? null
               : () => showAttachmentPreview(

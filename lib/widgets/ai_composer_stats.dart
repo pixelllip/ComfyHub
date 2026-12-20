@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/theme.dart';
+import 'pressable.dart';
 import '../models/ai_models.dart';
 
 enum _StatsPanel { activity, usage, context }
@@ -240,40 +241,34 @@ class _AiComposerStatsState extends State<AiComposerStats> {
       fontFeatures: const [FontFeature.tabularFigures()],
     );
     final shapes = AppShapes.of(context);
-    final body = Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: () => _toggle(panel),
-        borderRadius: shapes.smallRadius,
-        hoverColor: theme.colorScheme.onSurface.withValues(alpha: 0.06),
-        splashFactory: NoSplash.splashFactory,
-        highlightColor: theme.colorScheme.onSurface.withValues(alpha: 0.06),
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            minHeight: large ? 44 : 30,
-            minWidth: large ? 44 : 0,
-          ),
-          child: Padding(
-            padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 8),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                leading,
-                if (label != null) ...[
-                  const SizedBox(width: 6),
-                  Flexible(
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      softWrap: false,
-                      style: style,
-                    ),
+    final body = AppPressable(
+      onTap: () => _toggle(panel),
+      borderRadius: shapes.smallRadius,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          minHeight: large ? 44 : 30,
+          minWidth: large ? 44 : 0,
+        ),
+        child: Padding(
+          padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 8),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              leading,
+              if (label != null) ...[
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    softWrap: false,
+                    style: style,
                   ),
-                ],
+                ),
               ],
-            ),
+            ],
           ),
         ),
       ),

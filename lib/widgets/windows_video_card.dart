@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'pressable.dart';
+
 /// Windows 的视频预览卡片：**封面图 + 播放按钮**，点击调系统播放器。
 ///
 /// 为什么不用内嵌播放（media_kit / libmpv）：
@@ -176,7 +178,9 @@ class _PlayButtonState extends State<_PlayButton>
         setState(() => _hovering = false);
         _scaleCtrl.reverse();
       },
-      child: GestureDetector(
+      child: AppPressable(
+        foreground: true,
+        borderRadius: BorderRadius.circular(40),
         onTap: widget.onTap,
         child: AnimatedBuilder(
           animation: _scaleCtrl,

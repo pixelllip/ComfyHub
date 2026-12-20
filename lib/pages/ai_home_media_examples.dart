@@ -263,7 +263,14 @@ class _AiMediaExampleTile extends StatelessWidget {
           color: AppSurfaces.fill(theme.colorScheme),
           borderRadius: radius,
           clipBehavior: Clip.antiAlias,
-          child: onTap == null ? tile : InkWell(onTap: onTap, child: tile),
+          child: onTap == null
+              ? tile
+              : AppPressable(
+                  foreground: true,
+                  borderRadius: radius,
+                  onTap: onTap,
+                  child: tile,
+                ),
         ),
       ),
     );
@@ -533,7 +540,7 @@ class _AiPickerListRow extends StatelessWidget {
     final theme = Theme.of(context);
     return Material(
       color: Colors.transparent,
-      child: InkWell(
+      child: AppPressable(
         onTap: onTap,
         child: Padding(
           padding: padding,

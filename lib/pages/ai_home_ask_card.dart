@@ -167,7 +167,7 @@ class _AskCardState extends State<_AskCard> {
         children: [
           // 头部整行可点 = 折叠 / 展开。刻意**不**用 InkWell 包整张卡：
           // 展开时选项行自己就是按钮，套在一起会互相抢点击。
-          InkWell(
+          AppPressable(
             onTap: _toggle,
             borderRadius: BorderRadius.circular(8),
             child: Row(
@@ -546,7 +546,7 @@ class _AskFollowUpCardState extends State<_AskFollowUpCard> {
             message: _collapsed ? '展开提问' : '收起提问',
             child: Material(
               type: MaterialType.transparency,
-              child: InkWell(
+              child: AppPressable(
                 key: const Key('ask-follow-up-toggle'),
                 onTap: () => setState(() => _collapsed = !_collapsed),
                 borderRadius: BorderRadius.circular(10),
@@ -812,7 +812,7 @@ class _AskFollowUpCardState extends State<_AskFollowUpCard> {
             message: _recordOpen ? '收起选项' : '展开选项',
             child: Material(
               type: MaterialType.transparency,
-              child: InkWell(
+              child: AppPressable(
                 key: const Key('ask-follow-up-record-toggle'),
                 onTap: () => setState(() => _recordOpen = !_recordOpen),
                 borderRadius: BorderRadius.circular(10),
@@ -1073,7 +1073,7 @@ class _AskCardSnapshotPreview extends StatelessWidget {
           side: BorderSide(color: theme.colorScheme.outlineVariant),
         ),
         clipBehavior: Clip.antiAlias,
-        child: InkWell(
+        child: AppPressable(
           key: ValueKey('ask-card-snapshot-${snapshot.kind}-${snapshot.id}'),
           onTap: () =>
               _showAskCardSnapshotDialog(context, snapshot, apiBase: apiBase),
@@ -1312,7 +1312,7 @@ class _AskOptionRow extends StatelessWidget {
           ),
         ),
         clipBehavior: Clip.antiAlias,
-        child: InkWell(
+        child: AppPressable(
           onTap: enabled ? onTap : null,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(8, 8, 10, 8),
@@ -1474,7 +1474,9 @@ class _AskQuestionImage extends StatelessWidget {
       color: AppSurfaces.fill(theme.colorScheme),
       borderRadius: BorderRadius.circular(8),
       clipBehavior: Clip.antiAlias,
-      child: InkWell(
+      child: AppPressable(
+        foreground: true,
+        borderRadius: BorderRadius.circular(8),
         onTap: () => showImagePreview(
           context,
           url: url,
@@ -1588,7 +1590,9 @@ class _AskOptionThumbState extends State<_AskOptionThumb> {
       color: AppSurfaces.fill(theme.colorScheme),
       borderRadius: BorderRadius.circular(6),
       clipBehavior: Clip.antiAlias,
-      child: InkWell(
+      child: AppPressable(
+        foreground: true,
+        borderRadius: BorderRadius.circular(6),
         onTap: () => showImagePreview(
           context,
           url: _url,

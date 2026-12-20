@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../core/theme.dart';
+import 'pressable.dart';
 
 /// **分页内容的左右滑动切换**（统一交互）。
 ///
@@ -838,7 +839,7 @@ class _PageNumberFieldState extends State<_PageNumberField> {
     if (!_editing) {
       return Tooltip(
         message: widget.showSwipeHint ? '左右拖动可翻页，点页码可跳到指定页' : '点页码可跳到指定页',
-        child: InkWell(
+        child: AppPressable(
           borderRadius: BorderRadius.circular(6),
           onTap: widget.enabled ? _beginEdit : null,
           child: Padding(

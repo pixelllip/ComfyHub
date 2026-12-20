@@ -697,7 +697,7 @@ class _StateFolder extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const SizedBox(height: 4),
-        InkWell(
+        AppPressable(
           key: toggleKey,
           borderRadius: BorderRadius.circular(6),
           onTap: onToggle,

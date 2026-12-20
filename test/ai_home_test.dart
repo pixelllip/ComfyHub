@@ -11,6 +11,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart'
     show debugDefaultTargetPlatformOverride;
 import 'package:clock/clock.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter/rendering.dart';
@@ -78,6 +79,8 @@ MockClient _fakeBackend({
   bool hangRuns = false,
   // 会话状态（S2）：右侧栏那张只读卡片的内容
   Map<String, dynamic>? sessionState,
+  // 指定历史消息：轮次导航 / 思考过程等用例需要多于一轮的记录。
+  List<Map<String, dynamic>>? historyMessages,
 }) {
   var runCount = 0;
   return MockClient((request) async {
@@ -202,7 +205,7 @@ MockClient _fakeBackend({
             'doneSteps': 0,
           };
     } else if (path == '/api/ai/conversations/$conversationId/messages') {
-      body = [
+      body = historyMessages ?? [
         {
           'id': 'u1',
           'conversationId': conversationId,
@@ -337,6 +340,7 @@ Future<Widget> buildAiHomePage({
   List<Map<String, dynamic>> galleryMedia = const [],
   bool hangRuns = false,
   Map<String, dynamic>? sessionState,
+  List<Map<String, dynamic>>? historyMessages,
 }) async {
   SharedPreferences.setMockInitialValues({});
   final settings = SettingsStore();
@@ -360,6 +364,7 @@ Future<Widget> buildAiHomePage({
         galleryMedia: galleryMedia,
         hangRuns: hangRuns,
         sessionState: sessionState,
+        historyMessages: historyMessages,
       ),
     ),
   );
@@ -371,6 +376,69 @@ Future<Widget> buildAiHomePage({
     child: MaterialApp(theme: theme, home: const AiHomePage()),
   );
 }
+
+/// 多轮历史消息夹具：每轮 = 一条用户提问 + 一条长回复，用于滚动 / 快速导航 /
+/// 思考过程反馈等需要真实高度的场景。
+List<Map<String, dynamic>> _historyTurns({
+  int turns = 3,
+  bool reasoningOnFirst = false,
+  int responseLines = 18,
+}) {
+  final out = <Map<String, dynamic>>[];
+  var seq = 1;
+  for (var i = 1; i <= turns; i++) {
+    out.add({
+      'id': 'u$i',
+      'conversationId': 'c1',
+      'seq': seq++,
+      'role': 'user',
+      'status': 'complete',
+      'text': '第$i轮提问',
+      'parts': <Object>[],
+    });
+    final body = List.generate(
+      responseLines,
+      (j) =>
+          '第$i轮回答第${j + 1}行：这里是一段用于撑长历史消息、验证快速导航与滚动定位的说明文字。',
+    ).join('\n');
+    out.add({
+      'id': 'a$i',
+      'conversationId': 'c1',
+      'seq': seq++,
+      'role': 'assistant',
+      'status': 'complete',
+      'text': body,
+      if (i == 1 && reasoningOnFirst)
+        'parts': [
+          {'type': 'reasoning', 'text': '先检查需求，再组织回答。'},
+          {'type': 'text', 'text': body},
+        ]
+      else
+        'parts': <Object>[],
+    });
+  }
+  return out;
+}
+
+Map<String, dynamic> _historyConversation(int messageCount) => {
+  'id': 'c1',
+  'title': '历史对话',
+  'messageCount': messageCount,
+  'updatedAt': DateTime.now().toUtc().toIso8601String(),
+};
+
+List<Map<String, dynamic>> _historyConversationChoices(int messageCount) => [
+  _historyConversation(messageCount),
+  {
+    'id': 'c2',
+    'title': '另一条',
+    'messageCount': 0,
+    'updatedAt': DateTime.now()
+        .toUtc()
+        .subtract(const Duration(minutes: 5))
+        .toIso8601String(),
+  },
+];
 
 void main() {
   setUp(() {
@@ -1172,7 +1240,7 @@ void main() {
   });
 
   // 聊天主体与两侧边栏之间存在大片空白，空间利用率低；
-  // 滚动条需贴边，气泡与边缘距离为 20 到 30 像素。
+  // 滚动条需贴边，左右留白对称（快速导航轨道占左侧留白）。
   //
   // 原因是两处**默认对齐**，仅调整主题中的 `crossAxisMargin` 无法解决：
   //   ① `_Thread` 的 Column 未设置 crossAxisAlignment（默认 center）→ 消息区缩至
@@ -1180,7 +1248,7 @@ void main() {
   //      滚动条画在 752 区域的右边缘，与右侧栏距离较远（未贴边）；
   //   ② `_MessageList` 的 Column 使用 start → 每条消息只有气泡宽度，
   //      `_MessageBubble` 中"请求消息靠右"（end）因此**没有生效**。
-  testWidgets('聊天主体铺满整栏：气泡距边缘 24、滚动条贴右侧边栏（用户建议）', (tester) async {
+  testWidgets('聊天主体铺满整栏：气泡距边缘对称且给导航留白、滚动条贴右侧边栏', (tester) async {
     tester.view.physicalSize = const Size(1600, 1000);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -1226,12 +1294,12 @@ void main() {
     );
     expect(
       assistantBubble.left,
-      closeTo(paneLeft + 24, 0.5),
-      reason: '助手气泡距左边栏 24',
+      closeTo(paneLeft + kAiQuickNavGutter, 0.5),
+      reason: '助手气泡与左侧栏之间留出快速导航轨道的对称留白',
     );
     expect(
       userBubble.right,
-      closeTo(paneRight - 24, 0.5),
+      closeTo(paneRight - kAiQuickNavGutter, 0.5),
       reason: '用户气泡要贴右（旧行为：item 缩成气泡那么宽，end 对齐等于没生效）',
     );
   });
@@ -3522,5 +3590,210 @@ void main() {
     );
     await tester.tap(find.text('关闭'));
     await tester.pumpAndSettle();
+  });
+
+  test('窄窗口历史抽屉按窗口 75% 限宽，不超过默认宽度', () {
+    expect(aiHistoryDrawerWidth(320), closeTo(240, 0.001));
+    expect(aiHistoryDrawerWidth(360), closeTo(270, 0.001));
+    expect(aiHistoryDrawerWidth(420), closeTo(304, 0.001));
+    expect(aiHistoryDrawerWidth(900), closeTo(304, 0.001));
+  });
+
+  testWidgets('360 宽历史抽屉最多 270，右侧留出的区域点一下就能关闭', (tester) async {
+    tester.view.physicalSize = const Size(360, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(await buildAiHomePage());
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(DrawerButton));
+    await tester.pumpAndSettle();
+
+    final scaffold = tester.state<ScaffoldState>(find.byType(Scaffold).first);
+    expect(scaffold.isDrawerOpen, isTrue);
+    final drawer = tester.getRect(
+      find.byKey(const Key('ai-conversation-drawer')),
+    );
+    expect(drawer.width, closeTo(360 * kAiHistoryDrawerMaxWidthFraction, 0.5));
+    expect(drawer.width, closeTo(270, 0.5));
+    expect(drawer.width, lessThanOrEqualTo(270.5));
+    expect(find.text('新建对话'), findsOneWidget);
+    expect(tester.takeException(), isNull, reason: '限宽后抽屉内容仍然完整显示');
+
+    // 点抽屉右边露出的遮罩即可退出；以前抽屉盖掉 304 宽，只剩 56。
+    await tester.tapAt(const Offset(345, 450));
+    await tester.pumpAndSettle();
+    expect(scaffold.isDrawerOpen, isFalse);
+  });
+
+  testWidgets('会话主体快速导航：左右留白对称、刻度可见且点击跳到对应轮次', (tester) async {
+    tester.view.physicalSize = const Size(1200, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      await buildAiHomePage(
+        conversations: _historyConversationChoices(6),
+        historyMessages: _historyTurns(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final store = tester
+        .element(find.byType(AiHomePage))
+        .read<AiWorkspaceStore>();
+    await store.openConversation('c2');
+    await tester.pumpAndSettle();
+    await store.openConversation('c1');
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('ai-quick-nav')), findsOneWidget);
+    for (final n in [1, 2, 3]) {
+      expect(find.byKey(ValueKey('ai-quick-nav-mark-$n')), findsOneWidget);
+    }
+    expect(find.byKey(const ValueKey('ai-quick-nav-mark-4')), findsNothing);
+
+    final listRect = tester.getRect(find.byKey(const Key('ai-message-list')));
+    final railRect = tester.getRect(find.byKey(const Key('ai-quick-nav-rail')));
+    expect(railRect.width, closeTo(kAiQuickNavRailWidth, 0.5));
+    expect(
+      railRect.left - listRect.left,
+      closeTo(kAiQuickNavRailInset, 0.5),
+      reason: '导航轨道位于会话主体左侧留白内',
+    );
+
+    // 助手气泡靠左 44；等跳到第 2 轮再核对用户气泡靠右同样的宽度
+    // （初始停在底部时第 3 轮提问在视口外，懒构建不会建它）。
+    final assistant = tester.getRect(
+      find.byKey(const ValueKey('ai-bubble-a3')).first,
+    );
+    expect(
+      assistant.left - listRect.left,
+      closeTo(kAiQuickNavGutter, 0.5),
+      reason: '助手气泡左侧留白 = 导航轨道预算',
+    );
+
+    // 最底下的第 3 轮是当前轮：刻度加粗到 20。
+    expect(
+      tester
+          .getSize(
+            find.descendant(
+              of: find.byKey(const ValueKey('ai-quick-nav-mark-3')),
+              matching: find.byType(AnimatedContainer),
+            ),
+          )
+          .width,
+      closeTo(20, 0.5),
+    );
+
+    // 点第 2 轮：跳过去并把第 2 轮对齐到视口上方，当前刻度跟着换。
+    await tester.tap(find.byKey(const ValueKey('ai-quick-nav-mark-2')));
+    await tester.pumpAndSettle();
+    final u2 = tester.getRect(
+      find.byKey(const ValueKey('ai-bubble-u2')).first,
+    );
+    expect(
+      listRect.right - u2.right,
+      closeTo(kAiQuickNavGutter, 0.5),
+      reason: '用户气泡右侧留白必须与左侧对称',
+    );
+    expect(
+      u2.top - listRect.top,
+      inInclusiveRange(0, listRect.height * 0.35),
+      reason: '第 2 轮提问要滚到视口上方',
+    );
+    expect(
+      tester
+          .getSize(
+            find.descendant(
+              of: find.byKey(const ValueKey('ai-quick-nav-mark-2')),
+              matching: find.byType(AnimatedContainer),
+            ),
+          )
+          .width,
+      closeTo(20, 0.5),
+    );
+
+    // 悬停刻度显示该轮提问 + 回复预览，移开即收起。
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.moveTo(
+      tester.getCenter(find.byKey(const ValueKey('ai-quick-nav-mark-3'))),
+    );
+    await tester.pump();
+    final preview = find.byKey(const Key('ai-quick-nav-preview'));
+    expect(preview, findsOneWidget);
+    expect(
+      find.descendant(
+        of: preview,
+        matching: find.textContaining('第 3 轮 · 第3轮提问'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: preview, matching: find.textContaining('第3轮回答')),
+      findsOneWidget,
+    );
+    await mouse.moveTo(const Offset(2, 2));
+    await tester.pump();
+    expect(preview, findsNothing);
+    await mouse.removePointer();
+  });
+
+  testWidgets('工作台底行与思考过程的可点区域都有本地透明 Material 按压反馈', (tester) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      await buildAiHomePage(
+        conversations: _historyConversationChoices(2),
+        historyMessages: _historyTurns(
+          turns: 1,
+          reasoningOnFirst: true,
+          responseLines: 1,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final store = tester
+        .element(find.byType(AiHomePage))
+        .read<AiWorkspaceStore>();
+    await store.openConversation('c2');
+    await tester.pumpAndSettle();
+    await store.openConversation('c1');
+    await tester.pumpAndSettle();
+
+    // 只有一轮：不画轨道，但对称留白不撤销。
+    expect(find.byKey(const Key('ai-quick-nav')), findsNothing);
+    for (final key in const [
+      'ai-composer-attach',
+      'ai-composer-permission',
+      'ai-composer-model',
+      'ai-composer-effort',
+      'ai-reasoning-toggle',
+    ]) {
+      final target = find.byKey(Key(key));
+      expect(target, findsOneWidget, reason: '$key 必须可定位');
+      final localMaterial = find.descendant(
+        of: target,
+        matching: find.byWidgetPredicate(
+          (w) => w is Material && w.type == MaterialType.transparency,
+        ),
+      );
+      expect(
+        localMaterial,
+        findsOneWidget,
+        reason: '$key 要自带透明 Material，否则水波纹会画在底色下面',
+      );
+      expect(
+        find.descendant(of: target, matching: find.byType(InkWell)),
+        findsOneWidget,
+        reason: '$key 必须保留统一按压反馈',
+      );
+    }
+
+    // 思考过程仍能点开完整内容。
+    await tester.tap(find.byKey(const Key('ai-reasoning-toggle')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('先检查需求，再组织回答。'), findsOneWidget);
   });
 }

@@ -1139,7 +1139,7 @@ class PromptCard extends StatelessWidget {
         MediaQuery.sizeOf(context).width >= kWideLayoutMinWidth;
 
     return Card(
-      child: InkWell(
+      child: AppPressable(
         borderRadius: BorderRadius.circular(14),
         // 点开详情再返回时，按下高亮 / 键盘焦点会**一直留在卡片上**（2026-11-15 用户报
         // "长期保持选中的 bug"：卡片整块比别的亮，怎么也消不掉）。按下高亮与焦点

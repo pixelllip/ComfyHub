@@ -226,7 +226,7 @@ final a2ui_flutter.ComponentImplementation _toolCardHeaderComponent =
         if (!hasDetail || scope == null) return header;
         return Material(
           type: MaterialType.transparency,
-          child: InkWell(
+          child: AppPressable(
             onTap: scope.onToggle,
             borderRadius: BorderRadius.circular(6),
             child: header,

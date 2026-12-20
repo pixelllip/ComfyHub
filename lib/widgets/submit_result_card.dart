@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/theme.dart';
 import '../models/ai_models.dart';
+import 'pressable.dart';
 
 /// 「手机排队提交」的回执卡。
 ///
@@ -166,12 +167,13 @@ class SubmitResultCard extends StatelessWidget {
                   final id = mediaIds[i];
                   return Padding(
                     padding: const EdgeInsets.only(right: 6),
-                    child: InkWell(
-                      key: ValueKey('submit-result-media-$id'),
+                      child: AppPressable(
+                        foreground: true,
+                        key: ValueKey('submit-result-media-$id'),
+                        borderRadius: BorderRadius.circular(8),
                       onTap: onOpenMedia == null
                           ? null
                           : () => onOpenMedia!(id, mediaIds),
-                      borderRadius: BorderRadius.circular(8),
                       child: ClipRRect(
                         borderRadius: BorderRadius.circular(8),
                         child: SizedBox(

@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'pressable.dart';
+
 /// 设置项里的开关行：标题 + 说明（左），开关（右）。
 ///
 /// ⚠ 2026-11-09 起**不再用 `SwitchListTile`**：`ListTile` 的固有高度
@@ -36,7 +38,7 @@ class SettingsSwitchRow extends StatelessWidget {
     final subtitleColor = enabled
         ? theme.colorScheme.onSurfaceVariant
         : theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.38);
-    return InkWell(
+    return AppPressable(
       onTap: enabled ? () => onChanged!(!value) : null,
       borderRadius: BorderRadius.circular(12),
       child: Padding(

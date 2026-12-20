@@ -27,6 +27,7 @@ import '../core/theme.dart';
 import '../models/ai_models.dart';
 import '../widgets/m3.dart';
 import '../widgets/markdown_view.dart';
+import '../widgets/pressable.dart';
 
 /// `load_skill` 回给模型的正文**去掉外层包裹**：`<skill_content …>` / `</skill_content>`。
 ///
@@ -512,7 +513,7 @@ class _MetaRow extends StatelessWidget {
               // 收起时得让人知道"这行点得开"，否则省略号会被当成内容本身就这么短
               message: expanded ? '点一下收起' : '点一下看全文',
               waitDuration: const Duration(milliseconds: 500),
-              child: InkWell(
+              child: AppPressable(
                 onTap: onToggle,
                 borderRadius: AppShapes.of(context).extraSmallRadius,
                 child: row,
@@ -688,7 +689,7 @@ class _SkillSectionViewState extends State<SkillSectionView> {
         children: [
           Material(
             type: MaterialType.transparency,
-            child: InkWell(
+            child: AppPressable(
               onTap: () => setState(() => _toggled = !expanded),
               borderRadius: AppShapes.of(context).smallRadius,
               child: header,

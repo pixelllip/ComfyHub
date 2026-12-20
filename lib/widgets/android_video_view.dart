@@ -3,6 +3,8 @@ import 'dart:io' show File, Platform;
 import 'package:material_ui/material_ui.dart';
 import 'package:video_player/video_player.dart';
 
+import 'pressable.dart';
+
 /// 安卓 / iOS 上的视频播放器（官方 `video_player`）。
 ///
 /// 为什么不复用 `WinVideoView`：那个走 Media Foundation，**只有 Windows 有实现**
@@ -163,9 +165,10 @@ class _AndroidVideoViewState extends State<AndroidVideoView> {
 
     final duration = c.value.duration;
     final position = c.value.position;
-    return GestureDetector(
+    return AppPressable(
+      foreground: true,
+      borderRadius: BorderRadius.zero,
       onTap: _toggle,
-      behavior: HitTestBehavior.opaque,
       child: Stack(
         alignment: Alignment.center,
         children: [

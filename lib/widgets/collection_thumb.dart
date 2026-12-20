@@ -60,7 +60,8 @@ class CollectionThumb extends StatelessWidget {
 
     return Material(
       color: Colors.transparent,
-      child: InkWell(
+      child: AppPressable(
+        foreground: true,
         borderRadius: BorderRadius.circular(12),
         onTap: selectionMode ? (onToggleSelect ?? onTap) : onTap,
         child: Stack(

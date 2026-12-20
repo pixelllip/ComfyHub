@@ -24,6 +24,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../core/theme.dart';
 import '../state/nsfw_store.dart';
 import 'markdown.dart';
+import 'pressable.dart';
 import 'zoomable_image_view.dart';
 
 /// Markdown 图片经过地址解析后的可加载信息。
@@ -631,8 +632,9 @@ class _MarkdownImageState extends State<_MarkdownImage> {
               cursor: _checkingNsfw
                   ? MouseCursor.defer
                   : SystemMouseCursors.click,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
+              child: AppPressable(
+                foreground: true,
+                borderRadius: borderRadius,
                 onTap: _checkingNsfw ? null : () => _open(context),
                 child: card,
               ),
