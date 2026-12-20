@@ -51,6 +51,11 @@ dependencies:
   qr_flutter: ^4.1.0
   mobile_scanner: ^7.5.0
   material_ui: ^1.11.0
+  # 受控生成式界面的协议与 Flutter 渲染器：会话状态卡先走受控目录，
+  # 未知组件 / 解析失败时退回原生卡片（见 `lib/pages/ai_home_state_surface.dart`）。
+  a2ui_core: ^0.11.0
+  a2ui_flutter: ^0.7.0
+  json_schema_builder: ^0.1.7
 
   # --- AI 回复的系统通知 ---
   # Windows 用 `local_notifier`（WinToast）发真正的系统 toast：点通知的

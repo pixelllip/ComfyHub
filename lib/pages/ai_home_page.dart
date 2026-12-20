@@ -4,12 +4,16 @@ import 'dart:io' show File;
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:a2ui_core/a2ui_core.dart' as a2ui;
+import 'package:a2ui_flutter/a2ui_flutter.dart' as a2ui_flutter;
+import 'package:a2ui_flutter/basic_catalog.dart' show BasicComponents;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/rendering.dart' show RenderAbstractViewport, RenderBox;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:json_schema_builder/json_schema_builder.dart' show Schema;
 import 'package:provider/provider.dart';
 
 import '../core/api_client.dart';
@@ -64,6 +68,7 @@ part 'ai_home_ask_card.dart';
 part 'ai_home_context_panel.dart';
 part 'ai_home_media_examples.dart';
 part 'ai_home_model_picker.dart';
+part 'ai_home_state_surface.dart';
 
 /// 后端给的相对地址（`/api/ai/attachments/...`）→ 可直接给 `Image.network` 的绝对地址。
 ///

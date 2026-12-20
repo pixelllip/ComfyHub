@@ -176,7 +176,9 @@ class _ContextPanelState extends State<_ContextPanel> {
               key: const Key('ai-panel-card-skills'),
               header: M3TitleRow(
                 title: 'Skills',
-                detail: store.skills.isEmpty ? null : '${store.skills.length} 个',
+                detail: store.skills.isEmpty
+                    ? null
+                    : '${store.skills.length} 个',
                 trailing: M3IconAction(
                   key: const Key('ai-skills-open'),
                   icon: Icons.open_in_new,
@@ -311,6 +313,10 @@ class _KV extends StatelessWidget {
 /// 以前只在 `build` 里算一次，而这张卡不会自己重建（右侧栏每 5 秒刷的只是 ComfyUI）——
 /// 页面静置跨过两小时，转圈照旧转、"1 小时前"也不会前进。所以这里带一个只在
 /// 有余量时才装上的一分钟重算定时器（计划里没有 `doing`、或已经过阈值时立即撤掉）。
+///
+/// 2026-12-20 改为「默认摘要 + 按区展开」：外壳的折叠状态、最大高度和滚动留在
+/// Flutter，正文通过受控目录交给 A2UI 渲染，状态更新只发 `updateDataModel`；
+/// A2UI 不可用时退回同一份数据的原生分区（见 `ai_home_state_surface.dart`）。
 class _SessionStatePanel extends StatefulWidget {
   final AiWorkspaceStore store;
 
@@ -332,6 +338,39 @@ class _SessionStatePanelState extends State<_SessionStatePanel> {
 
   Timer? _clock;
 
+  /// 状态正文的滚动位置。折叠时不挂载滚动视图，展开后才由 [_bodyScroll] 接管。
+  final ScrollController _bodyScroll = ScrollController();
+
+  /// 每个分区自己的展开状态。顺序固定：计划 / 事实 / 技能 / 未决问题。
+  final Map<String, bool> _expandedSections = <String, bool>{
+    'plan': false,
+    'facts': false,
+    'skills': false,
+    'questions': false,
+  };
+
+  /// 上一次看到的是哪个会话。切会话时收起，不把 A 会话的展开状态带到 B。
+  String? _conversationId;
+
+  bool get _allExpanded => _expandedSections.values.every((open) => open);
+
+  bool get _anyExpanded => _expandedSections.values.any((open) => open);
+
+  void _toggleSection(String name) {
+    setState(() {
+      _expandedSections[name] = !(_expandedSections[name] ?? false);
+    });
+  }
+
+  void _toggleAll() {
+    final expand = !_allExpanded;
+    setState(() {
+      for (final key in _expandedSections.keys) {
+        _expandedSections[key] = expand;
+      }
+    });
+  }
+
   bool _isStale(DateTime updated) =>
       DateTime.now().toUtc().difference(updated.toUtc()) > _staleAfter;
 
@@ -344,6 +383,7 @@ class _SessionStatePanelState extends State<_SessionStatePanel> {
   @override
   void dispose() {
     _clock?.cancel();
+    _bodyScroll.dispose();
     super.dispose();
   }
 
@@ -360,7 +400,8 @@ class _SessionStatePanelState extends State<_SessionStatePanel> {
   void _syncClock() {
     final state = store.sessionState;
     final updated = DateTime.tryParse(state.updatedAt);
-    final needsClock = !state.isEmpty &&
+    final needsClock =
+        !state.isEmpty &&
         updated != null &&
         !_isStale(updated) &&
         state.plan.any((step) => step.status == 'doing');
@@ -393,11 +434,27 @@ class _SessionStatePanelState extends State<_SessionStatePanel> {
     // 忘了改状态，界面上不能再装作"正在跑"（2026-12-11 审计 R5）。
     final updated = DateTime.tryParse(state.updatedAt);
     final stale = updated != null && _isStale(updated);
+    final conversationId = store.conversation?.id ?? '';
+    var resetScroll = false;
+    if (_conversationId != conversationId) {
+      _conversationId = conversationId;
+      for (final key in _expandedSections.keys) {
+        _expandedSections[key] = false;
+      }
+      resetScroll = true;
+    }
     // 数据在 build 之外变了（事件流 / 手动刷新后重新拉）也要对齐定时器；
     // build 里不能 setState，排到下一帧再做（幂等：判据没变就什么都不动）。
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _syncClock();
+      if (!mounted) return;
+      _syncClock();
+      if (resetScroll && _bodyScroll.hasClients) {
+        _bodyScroll.jumpTo(0);
+      }
     });
+    final maxBodyHeight = (MediaQuery.sizeOf(context).height * 0.48)
+        .clamp(200.0, 440.0)
+        .toDouble();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -439,17 +496,11 @@ class _SessionStatePanelState extends State<_SessionStatePanel> {
                 '会话状态不可用，${store.sessionStateError}',
                 style: theme.textTheme.bodySmall,
               ),
-              Text(
-                '这份状态这次没有被覆盖；处理好那个文件后点右上角刷新。',
-                style: muted,
-              ),
+              Text('这份状态这次没有被覆盖；处理好那个文件后点右上角刷新。', style: muted),
             ],
           )
         else if (state.isEmpty)
-          Text(
-            '还没开始记录。AI 开工后会把当前任务与计划写在这里，跨轮次保留。',
-            style: muted,
-          )
+          Text('还没开始记录。AI 开工后会把当前任务与计划写在这里，跨轮次保留。', style: muted)
         else ...[
           if (updated != null)
             Padding(
@@ -461,261 +512,162 @@ class _SessionStatePanelState extends State<_SessionStatePanel> {
                 style: muted,
               ),
             ),
-          _StateSection(
-            label: '任务',
-            empty: state.task.trim().isEmpty,
-            children: [
-              Text(state.task.trim(), style: theme.textTheme.bodyMedium),
-            ],
-          ),
-          _StateSection(
-            label: '计划',
-            empty: state.plan.isEmpty,
-            children: [
-              for (final step in state.plan) _planRow(theme, step, stale),
-            ],
-          ),
-          _StateSection(
-            label: '事实',
-            count: state.facts.length,
-            empty: state.facts.isEmpty,
-            children: [
-              for (final fact in state.facts.take(_maxFactsShown))
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 2),
-                  child: Text(
-                    // 来源与时间只在这条事实真的带的时候才拼上（旧状态文件没有）。
-                    '${fact.key}：${fact.value}'
-                    '${fact.metaLabel.isEmpty ? '' : '（${fact.metaLabel}）'}',
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: muted,
-                  ),
+          _buildStateBody(context, theme, state, muted, stale, maxBodyHeight),
+          const SizedBox(height: 6),
+          SizedBox(
+            width: double.infinity,
+            child: TextButton.icon(
+              key: const Key('ai-session-state-toggle-all'),
+              onPressed: _toggleAll,
+              icon: Icon(
+                _allExpanded ? Icons.unfold_less : Icons.unfold_more,
+                size: 16,
+              ),
+              label: Text(_allExpanded ? '收起全部' : '展开全部'),
+              style: TextButton.styleFrom(
+                foregroundColor: theme.colorScheme.onSurfaceVariant,
+                backgroundColor: AppSurfaces.fill(theme.colorScheme),
+                minimumSize: const Size(0, 32),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                visualDensity: VisualDensity.compact,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8),
                 ),
-              if (state.facts.length > _maxFactsShown)
-                Text(
-                  '还有 ${state.facts.length - _maxFactsShown} 条事实没有显示。',
-                  style: muted,
+                textStyle: theme.textTheme.labelSmall?.copyWith(
+                  fontWeight: FontWeight.w600,
                 ),
-            ],
-          ),
-          // 「本轮技能」：这一会话已经加载过的那几份（`load_skill` 成功时记的），
-          // 与「已加载 Skill」是同一份数据的两种读法 —— 后者是清单，这里是
-          // "这一轮任务上已经到手的是哪几份"：带着必载的组合如果还没全到，
-          // 这里要当场说缺的是哪一份，否则"读没读骨架"只能靠人翻工具卡去数。
-          _StateSection(
-            label: '本轮技能',
-            empty: state.loadedSkills.isEmpty,
-            children: _roundSkills(theme, state, muted),
-          ),
-          // 已加载 Skill 与累计计数是**辅助信息**：没有内容时整段不出现，
-          // 不像任务 / 计划 / 事实 / 未决问题那样各占一个"还没有记录"。
-          if (state.loadedSkills.isNotEmpty)
-            _StateSection(
-              label: '已加载 Skill',
-              count: state.loadedSkills.length,
-              empty: false,
-              children: [
-                for (final skill in state.loadedSkills.take(_maxSkillsShown))
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 2),
-                    child: Text(
-                      skill.shortDigest.isEmpty
-                          ? skill.name
-                          : '${skill.name}（${skill.shortDigest}）',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: muted,
-                    ),
-                  ),
-                if (state.loadedSkills.length > _maxSkillsShown)
-                  Text(
-                    '还有 ${state.loadedSkills.length - _maxSkillsShown} 份没有显示。',
-                    style: muted,
-                  ),
-              ],
+              ),
             ),
-          _StateSection(
-            label: '未决问题',
-            empty: state.openQuestions.isEmpty,
-            children: [
-              for (final question in state.openQuestions)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 2),
-                  child: Text(question, style: muted),
-                ),
-            ],
           ),
-          if (state.countersLabel.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Text('本会话累计：${state.countersLabel}。', style: muted),
-          ],
         ],
       ],
     );
   }
 
-  /// 事实最多画几条：值可达 500 字，50 条全画会把右侧栏顶到几百像素以外。
-  /// 截断必须**说出来**（上面那行"还有 N 条"），不许静默省略。
-  static const int _maxFactsShown = 6;
-
-  /// 「本轮技能」那一小段：这一轮任务上已经到手的 + 还没到手的。
+  /// 折叠态只露摘要，展开态再显示完整内容。
   ///
-  /// 与上面「已加载 Skill」分开，是因为两者回答的不是同一个问题：那一份是**清单**
-  /// （这个会话读过哪几版），这一份是**进度**（这一轮要用到的，还差哪几份）。
-  /// 所以这里只列"还没到手的"与"这一轮会用到几份"，不重复列已加载的名字 ——
-  /// 同一串名字在侧栏里出现两遍，读起来像是两批不同的 skill。
-  ///
-  /// 判据与「将启用的 skill」预览同源（`AiSkillBundle.enabledFor`）：同一个勾选
-  /// 在编辑器、预览和会话里必须给出同一份名单，否则"我明明勾了"无从核对。
-  List<Widget> _roundSkills(
+  /// 默认内容的高度有上限，展开后也只让正文在固定高度的滚动区里变长，
+  /// 不能把右栏上方的待审批与实时进度挤出屏幕。
+  Widget _buildStateBody(
+    BuildContext context,
     ThemeData theme,
     AiSessionState state,
     TextStyle? muted,
+    bool stale,
+    double maxBodyHeight,
   ) {
-    final loaded = state.loadedSkills.map((s) => s.name).toSet();
-    // 这一轮会启用的名单 = 按当前勾选算出来的 + 用户临时加载过的（可能不在这组里）。
-    final wanted = <String>[];
-    for (final bundle in store.skillBundles) {
-      for (final name in bundle
-          .enabledFor(store.chosenFor(bundle.name))
-          .followedBy(loaded)) {
-        if (!wanted.contains(name)) wanted.add(name);
-      }
-    }
-    final pending = [
-      for (final name in wanted)
-        if (!loaded.contains(name)) name,
+    final roundSkills = _stateRoundSkillPlan(store, state);
+    final facts = <String>[
+      for (final fact in state.facts) _stateFactLabel(fact),
     ];
-    final scheme = theme.colorScheme;
-    return [
-      Padding(
-        padding: const EdgeInsets.only(bottom: 2),
-        child: Row(
-          children: [
-            Icon(Icons.check_circle_outline, size: 12, color: scheme.primary),
-            const SizedBox(width: 4),
-            Expanded(
-              child: Text(
-                wanted.isEmpty
-                    ? '这一轮已经加载 ${loaded.length} 份。'
-                    : '这一轮要用 ${wanted.length} 份，已到手 ${wanted.length - pending.length} 份。',
-                maxLines: 2,
-                style: muted,
-              ),
-            ),
-          ],
-        ),
-      ),
-      // 还没到手的那几份**如实列出来**：必载的没到手是这一组跑不全，
-      // 不能显示成"这一轮没有要用的 skill"。
-      if (pending.isNotEmpty)
-        Padding(
-          padding: const EdgeInsets.only(left: 16, bottom: 2),
-          child: Text(
-            '还没加载：${pending.take(_maxRoundSkillsShown).join('、')}'
-            '${pending.length > _maxRoundSkillsShown ? ' 等 ${pending.length} 份' : ''}。'
-            '模型按任务判断要不要加载，读到正文才算到手。',
-            style: muted,
-          ),
-        ),
+    final loadedSkills = <String>[
+      for (final skill in state.loadedSkills)
+        skill.shortDigest.isEmpty
+            ? skill.name
+            : '${skill.name}（${skill.shortDigest}）',
     ];
-  }
-
-  /// 「本轮技能」最多列几份（与 `已加载 Skill` 同一档；截断照例说明）。
-  static const int _maxRoundSkillsShown = 6;
-
-  /// 已加载 Skill 最多画几条（同上：截断要说明）。
-  static const int _maxSkillsShown = 6;
-
-  Widget _planRow(ThemeData theme, AiSessionPlanStep step, bool stale) {
-    final done = step.status == 'done';
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 3),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // 图标槽固定 16×16：`doing` 是 12 的转圈，其余是 14 的图标，
-          // 不固定槽宽时每一行的文字起点会跟着状态左右跳。
-          SizedBox(
-            width: 16,
-            height: 16,
-            child: Center(child: _planStatusIcon(theme, step.status, stale)),
-          ),
-          const SizedBox(width: 4),
-          Expanded(
-            child: Text(
-              step.step,
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: done ? theme.colorScheme.outline : null,
-              ),
-            ),
-          ),
-        ],
+    final nativeContent = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _stateTaskView(theme, state.task, expanded: _allExpanded, muted: muted),
+        ..._statePlanView(
+          theme,
+          plan: state.plan,
+          doneSteps: state.doneSteps,
+          stale: stale,
+          expanded: _expandedSections['plan'] ?? false,
+          onToggle: () => _toggleSection('plan'),
+          muted: muted,
+        ),
+        _stateFactsView(
+          theme,
+          facts: facts,
+          expanded: _expandedSections['facts'] ?? false,
+          onToggle: () => _toggleSection('facts'),
+          muted: muted,
+        ),
+        _stateSkillsView(
+          theme,
+          loadedSkills: loadedSkills,
+          wanted: roundSkills.wanted,
+          pending: roundSkills.pending,
+          expanded: _expandedSections['skills'] ?? false,
+          onToggle: () => _toggleSection('skills'),
+          muted: muted,
+        ),
+        _stateQuestionsView(
+          theme,
+          questions: state.openQuestions,
+          expanded: _expandedSections['questions'] ?? false,
+          onToggle: () => _toggleSection('questions'),
+          muted: muted,
+        ),
+        _stateCountersView(theme, state.countersLabel, muted: muted),
+      ],
+    );
+    final content = _StateExpandScope(
+      expanded: Map<String, bool>.unmodifiable(_expandedSections),
+      allExpanded: _allExpanded,
+      onToggle: _toggleSection,
+      child: _A2uiStateContent(
+        key: ValueKey(
+          'ai-session-state-surface-${store.conversation?.id ?? ''}',
+        ),
+        data: _stateSurfaceData(
+          state: state,
+          stale: stale,
+          roundSkills: roundSkills,
+        ),
+        fallback: nativeContent,
       ),
     );
-  }
-
-  /// 计划状态的图标：已完成打勾、执行中**转圈**（整张卡里唯一会动的元素）、
-  /// 被卡住是错误标、待办是空心圈。
-  ///
-  /// `stale`（状态超过 [_staleAfter] 没更新）时，`doing` 不再转圈：一个两小时前
-  /// 的"进行中"多半是模型忘了改，转圈会让人以为它还在跑。
-  Widget _planStatusIcon(ThemeData theme, String status, bool stale) {
-    switch (status) {
-      case 'done':
-        return Icon(
-          Icons.check_circle,
-          size: 14,
-          color: theme.colorScheme.primary,
-        );
-      case 'doing':
-        if (stale) {
-          return Tooltip(
-            message: '进行中，但状态已经很久没更新，可能过时',
-            child: Icon(
-              Icons.schedule,
-              size: 14,
-              color: theme.colorScheme.outline,
-            ),
-          );
-        }
-        // 卡片会随事件流整块重建，用 RepaintBoundary 把转圈的重绘限制在这一小块里。
-        return const RepaintBoundary(
-          child: SizedBox(
-            width: 12,
-            height: 12,
-            child: CircularProgressIndicator(strokeWidth: 2),
-          ),
-        );
-      case 'blocked':
-        return Icon(
-          Icons.error_outline,
-          size: 14,
-          color: theme.colorScheme.error,
-        );
-      default:
-        return Icon(
-          Icons.radio_button_unchecked,
-          size: 14,
-          color: theme.colorScheme.outline,
-        );
-    }
+    // 外壳的节点层级必须保持稳定：折叠 / 展开只改高度上限，不能把 content
+    // 在“直接渲染”和“包一层滚动视图”之间搬动 —— 那会让 A2UI surface 被销毁重建，
+    // 每次切换都要重新走一遍组件树创建。
+    final body = ConstrainedBox(
+      key: const Key('ai-session-state-body-limit'),
+      constraints: BoxConstraints(
+        maxHeight: _anyExpanded ? maxBodyHeight : double.infinity,
+      ),
+      child: Scrollbar(
+        key: const Key('ai-session-state-scrollbar'),
+        controller: _bodyScroll,
+        thumbVisibility: true,
+        child: SingleChildScrollView(
+          key: const Key('ai-session-state-body-scroll'),
+          controller: _bodyScroll,
+          padding: const EdgeInsets.only(right: 4),
+          child: content,
+        ),
+      ),
+    );
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOutCubic,
+      alignment: Alignment.topCenter,
+      child: body,
+    );
   }
 }
 
-/// 会话状态里的一段：小标题 + 内容；**空段自己说"还没有记录"**，
-/// 不借别的段的句子代替（"只记了事实、没记计划"这种合并说法就此不再出现）。
-class _StateSection extends StatelessWidget {
+/// 会话状态里的一个折叠分区：标题行常驻，展开后才显示完整内容。
+///
+/// 折叠时只显示一段摘要；摘要里的数量来自真实数据，展开后的列表不截断。
+class _StateFolder extends StatelessWidget {
+  final Key toggleKey;
   final String label;
-  final int? count;
-  final bool empty;
+  final bool expanded;
+  final VoidCallback onToggle;
+  final Widget? preview;
   final List<Widget> children;
 
-  const _StateSection({
+  const _StateFolder({
+    required this.toggleKey,
     required this.label,
-    this.count,
-    required this.empty,
+    required this.expanded,
+    required this.onToggle,
+    this.preview,
     required this.children,
   });
 
@@ -728,13 +680,43 @@ class _StateSection extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const SizedBox(height: 8),
-        Text(
-          count == null ? label : '$label（$count）',
-          style: muted?.copyWith(fontWeight: FontWeight.w600),
+        const SizedBox(height: 4),
+        InkWell(
+          key: toggleKey,
+          borderRadius: BorderRadius.circular(6),
+          onTap: onToggle,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 5),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    label,
+                    style: muted?.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                ),
+                Icon(
+                  expanded ? Icons.expand_less : Icons.expand_more,
+                  size: 18,
+                  color: theme.colorScheme.outline,
+                ),
+              ],
+            ),
+          ),
         ),
-        const SizedBox(height: 2),
-        if (empty) Text('还没有记录', style: muted) else ...children,
+        if (expanded)
+          Padding(
+            padding: const EdgeInsets.only(left: 2, bottom: 2),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: children,
+            ),
+          )
+        else if (preview != null)
+          Padding(
+            padding: const EdgeInsets.only(left: 2, right: 2, bottom: 3),
+            child: preview!,
+          ),
       ],
     );
   }

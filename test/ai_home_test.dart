@@ -691,15 +691,36 @@ void main() {
 
     final card = find.byKey(const Key('ai-panel-card-session-state'));
     expect(card, findsOneWidget);
+    expect(
+      find.descendant(
+        of: card,
+        matching: find.byKey(const Key('ai-session-state-a2ui-surface')),
+      ),
+      findsOneWidget,
+      reason: '会话状态正文必须真的走 A2UI 受控目录，不能悄悄退回原生排版',
+    );
 
     Finder inCard(Finder matching) =>
         find.descendant(of: card, matching: matching);
 
-    // 四段各自有标题；事实段带条数。
+    // 默认折叠：任务与计划仍可预览，其余分区先给短摘要。
+    expect(inCard(find.text('展开全部')), findsOneWidget);
+    expect(inCard(find.text('计划 1/2')), findsOneWidget);
+    expect(inCard(find.text('事实（1）')), findsOneWidget);
+    expect(inCard(find.text('未决问题（1）')), findsOneWidget);
+    expect(inCard(find.text('技能（1）')), findsOneWidget);
+    expect(inCard(find.text('anima-prompt（3f5c04eb）')), findsNothing);
+
+    await tester.tap(find.byKey(const Key('ai-session-state-toggle-all')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 220));
+
+    // 展开后四段各自有完整内容；事实段带条数。
     expect(inCard(find.text('任务')), findsOneWidget);
     expect(inCard(find.text('计划')), findsOneWidget);
     expect(inCard(find.text('事实（1）')), findsOneWidget);
-    expect(inCard(find.text('未决问题')), findsOneWidget);
+    expect(inCard(find.text('未决问题（1）')), findsOneWidget);
+    expect(inCard(find.text('收起全部')), findsOneWidget);
 
     // 各段内容各归各的（不再拼成"· xx（已完成）"这一行）。
     expect(inCard(find.text('把发色调成冷银')), findsOneWidget);
@@ -708,11 +729,9 @@ void main() {
     // 事实带来源与日期（模型写的 vs 自动沉淀的，用户要分得清）。
     expect(inCard(find.text('底模：krea2（模型 · 12-08）')), findsOneWidget);
     // 已加载 Skill 与累计计数：这场对话用过哪份正文、试过多少轮。
-    expect(inCard(find.text('已加载 Skill（1）')), findsOneWidget);
+    expect(inCard(find.text('技能（1）')), findsOneWidget);
     expect(inCard(find.text('anima-prompt（3f5c04eb）')), findsOneWidget);
-    // 「本轮技能」：这一轮要用几份、到没到手（与「已加载 Skill」分开：
-    // 那一份是清单，这一份是进度）。这一份假后端没有下发组合，所以只说条数。
-    expect(inCard(find.text('本轮技能')), findsOneWidget);
+    // 技能进度与已加载名单合并成一段，展开后进度仍要可见。
     expect(inCard(find.textContaining('这一轮已经加载 1 份')), findsOneWidget);
     expect(inCard(find.text('本会话累计：3 轮 · 21 次工具调用。')), findsOneWidget);
     expect(inCard(find.text('要不要 NSFW')), findsOneWidget);
@@ -760,10 +779,17 @@ void main() {
     Finder inCard(Finder matching) =>
         find.descendant(of: card, matching: matching);
 
-    // 任务 / 计划 / 未决问题 / 本轮技能四段各自为空 → 各自一句，不是合并成一句。
-    expect(inCard(find.text('还没有记录')), findsNWidgets(4));
+    // 折叠态任务、计划各自为空，事实摘要仍在；其余分区先不展开。
+    expect(inCard(find.text('还没有记录')), findsNWidgets(2));
     expect(inCard(find.text('最近产出：#2280，promptId 2576')), findsOneWidget);
     expect(inCard(find.text('事实（1）')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('ai-session-state-toggle-all')));
+    await tester.pumpAndSettle();
+    // 任务 / 计划 / 技能 / 未决问题四段各自为空 → 各自一句，不是合并成一句。
+    expect(inCard(find.text('还没有记录')), findsNWidgets(4));
+    expect(inCard(find.text('技能（0）')), findsOneWidget);
+    expect(inCard(find.text('未决问题（0）')), findsOneWidget);
   });
 
   /// R5（2026-12-11 审计）：「过时」判据与「更新于」要**随时间自己走**。
@@ -856,6 +882,246 @@ void main() {
       inCard(find.textContaining('还没开始记录')),
       findsNothing,
       reason: '读不出来不是"没记过"，两句不能混',
+    );
+  });
+
+  testWidgets('会话状态：默认只露摘要，可分区展开、全部展开、限高滚动和收起', (tester) async {
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final longTask = List.filled(
+      6,
+      '把这张角色卡的雪地背景调成冷银色调，保留松树、木屋和远山，并整理每一版的提示词差异。',
+    ).join();
+    await tester.pumpWidget(
+      await buildAiHomePage(
+        sessionState: {
+          'task': longTask,
+          'plan': [
+            for (var i = 1; i <= 8; i++)
+              {'step': '步骤$i', 'status': i <= 2 ? 'done' : 'pending'},
+          ],
+          'facts': [
+            for (var i = 1; i <= 10; i++)
+              {
+                'key': '事实${i.toString().padLeft(2, '0')}',
+                'value': '值${i.toString().padLeft(2, '0')}',
+              },
+          ],
+          'loadedSkills': [
+            for (var i = 0; i < 4; i++)
+              {'name': 'skill-$i', 'digest': 'abcdef0123456789'},
+          ],
+          'openQuestions': [for (var i = 1; i <= 4; i++) '问题$i'],
+          'doneSteps': 2,
+          'updatedAt': '2026-12-08T00:00:00Z',
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final card = find.byKey(const Key('ai-panel-card-session-state'));
+    Finder inCard(Finder matching) =>
+        find.descendant(of: card, matching: matching);
+
+    // 默认只预览前三步；事实、技能、未决问题各给一条摘要。
+    expect(inCard(find.text('步骤1')), findsOneWidget);
+    expect(inCard(find.text('步骤3')), findsOneWidget);
+    expect(inCard(find.text('步骤4')), findsNothing);
+    expect(inCard(find.text('展开计划列表（还有 5 项）')), findsOneWidget);
+    expect(inCard(find.text('事实（10）')), findsOneWidget);
+    expect(inCard(find.text('事实01：值01')), findsOneWidget);
+    expect(inCard(find.text('事实02：值02')), findsNothing);
+    expect(inCard(find.text('技能（4）')), findsOneWidget);
+    expect(inCard(find.text('skill-0 等 4 份')), findsOneWidget);
+    expect(inCard(find.text('skill-1（abcdef01）')), findsNothing);
+    expect(inCard(find.text('未决问题（4）')), findsOneWidget);
+    expect(inCard(find.text('问题1')), findsOneWidget);
+    expect(inCard(find.text('问题2')), findsNothing);
+    expect(inCard(find.text('展开全部')), findsOneWidget);
+    expect(inCard(find.text('收起全部')), findsNothing);
+    expect(
+      tester.widget<Text>(inCard(find.text(longTask))).maxLines,
+      3,
+      reason: '折叠态的任务只露三行摘要',
+    );
+
+    // 单个分区可独立展开，不影响其它分区和“展开全部”的文案。
+    final factsToggle = inCard(
+      find.byKey(const Key('ai-session-state-section-facts')),
+    );
+    await tester.ensureVisible(factsToggle);
+    await tester.tap(factsToggle);
+    await tester.pumpAndSettle();
+    expect(inCard(find.text('事实04：值04')), findsOneWidget);
+    expect(inCard(find.text('步骤4')), findsNothing);
+    expect(inCard(find.text('问题3')), findsNothing);
+    expect(inCard(find.text('展开全部')), findsOneWidget);
+
+    // 展开全部：所有被折叠的内容都真正出现，任务不再截行。
+    final toggleAll = inCard(
+      find.byKey(const Key('ai-session-state-toggle-all')),
+    );
+    await tester.ensureVisible(toggleAll);
+    await tester.tap(toggleAll);
+    await tester.pumpAndSettle();
+    expect(inCard(find.text('步骤8')), findsOneWidget);
+    expect(inCard(find.text('事实10：值10')), findsOneWidget);
+    expect(inCard(find.text('skill-3（abcdef01）')), findsOneWidget);
+    expect(inCard(find.text('问题4')), findsOneWidget);
+    expect(inCard(find.text('收起全部')), findsOneWidget);
+    expect(tester.widget<Text>(inCard(find.text(longTask))).maxLines, isNull);
+    expect(
+      tester
+          .getSize(inCard(find.byKey(const Key('ai-session-state-body-limit'))))
+          .height,
+      lessThanOrEqualTo(440.5),
+      reason: '展开后正文最多占屏幕的 48%，不能无限顶长右栏',
+    );
+    expect(
+      inCard(find.byKey(const Key('ai-session-state-body-scroll'))),
+      findsOneWidget,
+      reason: '超过上限的内容要在卡片内部滚动',
+    );
+    expect(
+      inCard(find.byKey(const Key('ai-session-state-scrollbar'))),
+      findsOneWidget,
+    );
+
+    // 收起全部回到摘要形态。
+    final collapseAll = inCard(
+      find.byKey(const Key('ai-session-state-toggle-all')),
+    );
+    await tester.ensureVisible(collapseAll);
+    await tester.tap(collapseAll);
+    await tester.pumpAndSettle();
+    expect(inCard(find.text('步骤4')), findsNothing);
+    expect(inCard(find.text('事实04：值04')), findsNothing);
+    expect(inCard(find.text('展开全部')), findsOneWidget);
+  });
+
+  testWidgets('会话状态：计划列表可以单独展开和收起', (tester) async {
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      await buildAiHomePage(
+        sessionState: {
+          'task': '出一组图',
+          'plan': [
+            for (var i = 1; i <= 6; i++) {'step': '步骤$i', 'status': 'pending'},
+          ],
+          'facts': const [],
+          'loadedSkills': const [],
+          'openQuestions': const [],
+          'doneSteps': 3,
+          'updatedAt': '2026-12-08T00:00:00Z',
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final card = find.byKey(const Key('ai-panel-card-session-state'));
+    Finder inCard(Finder matching) =>
+        find.descendant(of: card, matching: matching);
+    final more = inCard(find.byKey(const Key('ai-session-state-plan-more')));
+    expect(more, findsOneWidget);
+    expect(inCard(find.text('步骤4')), findsNothing);
+    expect(inCard(find.text('3/6')), findsOneWidget);
+
+    await tester.tap(more);
+    await tester.pumpAndSettle();
+    expect(inCard(find.text('步骤6')), findsOneWidget);
+    expect(inCard(find.text('收起计划列表')), findsOneWidget);
+    expect(inCard(find.text('展开全部')), findsOneWidget);
+
+    await tester.tap(more);
+    await tester.pumpAndSettle();
+    expect(inCard(find.text('步骤4')), findsNothing);
+    expect(inCard(find.text('展开计划列表（还有 3 项）')), findsOneWidget);
+  });
+
+  testWidgets('会话状态：A2UI 数据更新保留本地展开状态，不重画组件树', (tester) async {
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      await buildAiHomePage(
+        sessionState: {
+          'task': '第一版任务',
+          'plan': [
+            for (var i = 1; i <= 5; i++)
+              {'step': '旧步骤$i', 'status': i <= 2 ? 'done' : 'pending'},
+          ],
+          'facts': [
+            {'key': '底模', 'value': 'krea2'},
+          ],
+          'loadedSkills': const [],
+          'openQuestions': const [],
+          'doneSteps': 2,
+          'updatedAt': '2026-12-08T00:00:00Z',
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final card = find.byKey(const Key('ai-panel-card-session-state'));
+    Finder inCard(Finder matching) =>
+        find.descendant(of: card, matching: matching);
+    final surface = inCard(
+      find.byKey(const Key('ai-session-state-a2ui-surface')),
+    );
+    expect(surface, findsOneWidget);
+    final oldSurfaceElement = tester.element(surface);
+
+    await tester.tap(find.byKey(const Key('ai-session-state-toggle-all')));
+    await tester.pumpAndSettle();
+    expect(inCard(find.text('旧步骤5')), findsOneWidget);
+    expect(inCard(find.text('收起全部')), findsOneWidget);
+
+    final store = tester
+        .element(find.byType(AiHomePage))
+        .read<AiWorkspaceStore>();
+    store.sessionState = AiSessionState.fromJson({
+      'task': '第二版任务',
+      'plan': [
+        for (var i = 1; i <= 6; i++)
+          {'step': '新步骤$i', 'status': i <= 3 ? 'done' : 'pending'},
+      ],
+      'facts': [
+        {'key': '底模', 'value': 'anima'},
+      ],
+      'loadedSkills': const [],
+      'openQuestions': const [],
+      'doneSteps': 3,
+      'updatedAt': '2026-12-08T00:10:00Z',
+    });
+    store.notifyListeners();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 220));
+
+    expect(inCard(find.text('第一版任务')), findsNothing);
+    expect(inCard(find.text('第二版任务')), findsOneWidget);
+    expect(inCard(find.text('新步骤6')), findsOneWidget);
+    expect(inCard(find.text('旧步骤5')), findsNothing);
+    expect(
+      inCard(find.byKey(const Key('ai-session-state-a2ui-surface'))),
+      findsOneWidget,
+    );
+    expect(
+      tester.element(
+        inCard(find.byKey(const Key('ai-session-state-a2ui-surface'))),
+      ),
+      same(oldSurfaceElement),
+      reason: '状态更新应走 updateDataModel，不该销毁重建 A2UI surface',
+    );
+    expect(
+      inCard(find.text('收起全部')),
+      findsOneWidget,
+      reason: '刷新状态不能把用户已经展开的视图收起',
     );
   });
 
@@ -1269,9 +1535,7 @@ void main() {
 
     await tester.pumpWidget(await buildAiHomePage());
     await tester.pumpAndSettle();
-    final scaffold = tester.state<ScaffoldState>(
-      find.byType(Scaffold).first,
-    );
+    final scaffold = tester.state<ScaffoldState>(find.byType(Scaffold).first);
     expect(scaffold.isDrawerOpen, isFalse);
 
     // 420 * 0.16 = 67.2：x=40 落在左 16% 带内（也超出 Flutter 自带的 20px 边缘带）。
@@ -1289,9 +1553,7 @@ void main() {
 
     await tester.pumpWidget(await buildAiHomePage());
     await tester.pumpAndSettle();
-    final scaffold = tester.state<ScaffoldState>(
-      find.byType(Scaffold).first,
-    );
+    final scaffold = tester.state<ScaffoldState>(find.byType(Scaffold).first);
 
     // 100 在左 16% 带（67.2 结束）之外。
     await tester.dragFrom(const Offset(100, 450), const Offset(120, 0));
@@ -3039,9 +3301,7 @@ void main() {
     }
   });
 
-  testWidgets('@ 菜单有示例图的卡片：列表预览与详情都展示全部示例，容器按真实比例', (
-    tester,
-  ) async {
+  testWidgets('@ 菜单有示例图的卡片：列表预览与详情都展示全部示例，容器按真实比例', (tester) async {
     tester.view.physicalSize = const Size(1600, 1100);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -3103,7 +3363,10 @@ void main() {
     expect(
       tester
           .widget<AspectRatio>(
-            find.descendant(of: listVertical, matching: find.byType(AspectRatio)),
+            find.descendant(
+              of: listVertical,
+              matching: find.byType(AspectRatio),
+            ),
           )
           .aspectRatio,
       closeTo(600 / 900, 1e-6),
@@ -3111,7 +3374,10 @@ void main() {
     expect(
       tester
           .widget<AspectRatio>(
-            find.descendant(of: listHorizontal, matching: find.byType(AspectRatio)),
+            find.descendant(
+              of: listHorizontal,
+              matching: find.byType(AspectRatio),
+            ),
           )
           .aspectRatio,
       closeTo(1200 / 600, 1e-6),
@@ -3175,9 +3441,7 @@ void main() {
       hasLength(2),
       reason: '发送时快照要带上示例图，历史详情才能继续显示',
     );
-    final mentionChip = find.byKey(
-      const ValueKey('mention-style_card-带示例画风'),
-    );
+    final mentionChip = find.byKey(const ValueKey('mention-style_card-带示例画风'));
     expect(mentionChip, findsOneWidget);
     await tester.tap(mentionChip);
     await tester.pumpAndSettle();

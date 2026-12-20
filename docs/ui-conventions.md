@@ -66,6 +66,7 @@
 - **错误提示同样说人话**：`保存失败，磁盘空间不够。`，不要 `保存失败：ENOSPC`；不要把异常栈 / 内部错误码当正文。
 - **先确认渲染器再写格式**：只有会进 `MarkdownText`（聊天正文、蓝图详情）的字符串才能用 Markdown；进 `Text` 的按纯文本写 —— `Text` / `SelectableText` / `SnackBar` / `InputDecoration` 的 label / hint / helper 都不解析 Markdown，`**粗体**`、反引号、`# 标题`、`- 列表` 会原样显示，工具卡结果区与后端回给界面的字符串同理。要强调就用 `Text.rich` / `TextSpan`（`fontWeight: FontWeight.bold`），要排版就用 `MarkdownText`。
 - **Markdown 图片只认 `![说明](地址)`**：聊天里的 `media:<画廊 id>` 走缩略图预览、原件看大图并沿用打码，`attachment:<附件 id>` 走附件接口，外链 http(s) 不携带配对令牌；本机路径与 `file:` / `javascript:` / `data:` 不加载，原样显示 Markdown 文本。说明文字同时是图注，加载失败必须保留它；表格给带图片的列至少 180px，容器再窄就让整张表横向滚动，不压扁图片。系统提示 v106 约定模型使用这套写法；改语法要同步提示词版本和 `test/markdown_test.dart`。
+- **会话状态卡是受控 A2UI**：内容只来自 `AiSessionState`，默认收起并只露摘要；标题行、展开/收起、最大高度、滚动和动画归 Flutter 外壳。`a2ui_core` / `a2ui_flutter` 只按固定组件目录（任务、计划、事实、技能、未决问题、累计）渲染只读分区，组件树每个 surface 只建一次，状态刷新走 `updateDataModel`。展开或刷新数据不能让 surface 销毁重建；初始化或更新失败必须退回同一份状态的原生分区，不能留空。当前 surface 描述由 Flutter 侧根据 `AiSessionState` 生成，模型还不直接输出 A2UI；开放展示提示时仍须使用同一份规范状态和固定目录。回归 `test/ai_home_test.dart` 的「默认只露摘要…」和「A2UI 数据更新保留本地展开状态…」。
 - **例外只有字面量**：URL、比例（`16:9`）、代码 / 路径 / 键名，按原样写。
 - **改文案要同步改测试断言**（不少用例直接 `find.text('……')`），改完跑 `flutter analyze` + `flutter test`；后端回给界面的那句也要一起改，别只改前半句。
 
