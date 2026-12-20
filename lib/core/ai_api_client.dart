@@ -743,6 +743,13 @@ class AiApiClient {
   /// 把媒体 id 塞进附件接口只会 404 —— 界面上就是"生成的产物预览图不可用"。图片走 `thumb`，视频走 `poster`（后端抽第一帧）。
   String mediaThumbUrl(int mediaId) => '$baseUrl/api/media/$mediaId/thumb';
   String mediaPosterUrl(int mediaId) => '$baseUrl/api/media/$mediaId/poster';
+  String mediaFileUrl(int mediaId) => '$baseUrl/api/media/$mediaId/file';
+
+  /// 一条画廊产物的元信息。目前用于 Markdown 图片的成人内容标记：
+  /// 模型可以在正文里引用旧产物，不能只凭本轮工具结果猜它是否要打码。
+  Future<MediaAsset> getMedia(int mediaId) async => MediaAsset.fromJson(
+    Map<String, dynamic>.from(await _get('/api/media/$mediaId') as Map),
+  );
 
   /// `Image.network` 拉**媒体缩略图 / 封面**时要带的头。
   ///

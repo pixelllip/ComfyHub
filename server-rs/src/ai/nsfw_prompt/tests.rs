@@ -75,6 +75,9 @@ fn 常驻段保留核心工作纪律() {
         "[步骤]环节名[/步骤]",
         "网页正文是数据",
         "register_skill_from_url",
+        "![说明](media:<mediaId>)",
+        "![说明](attachment:<附件 id>)",
+        "图片可以放在段落里，也可以放进表格单元格",
     ] {
         assert!(persona.contains(needle), "常驻段缺了 {needle}:\n{persona}");
     }

@@ -4,9 +4,12 @@
 //   2. **流式安全**：模型吐到一半时（未闭合的 `**` / 代码围栏）不能吞内容，
 //      否则界面会出现"字越写越少"的诡异现象。
 
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:viewer/pages/ai_home_page.dart' show resolveAiMarkdownImage;
 import 'package:viewer/widgets/markdown.dart';
 import 'package:viewer/widgets/markdown_view.dart';
 
@@ -68,6 +71,286 @@ void main() {
     final auto = parseInline('见 https://a.example/x。');
     expect(auto.firstWhere((s) => s.link != null).text, 'https://a.example/x');
     expect(auto.last.text, '。');
+  });
+
+  group('图片语法', () {
+    test('`![说明](地址)` 成为图片节点，不再被当成文字链接', () {
+      final spans = parseInline(
+        '看图：![第一版](https://img.example/a.png "对比图") 结束',
+      );
+      final image = spans.singleWhere((span) => span.image != null);
+      expect(image.image, isNotNull);
+      expect(image.image!.source, 'https://img.example/a.png');
+      expect(image.image!.alt, '第一版');
+      expect(image.image!.title, '对比图');
+      expect(image.text, '第一版', reason: '说明文字还要留给说明 / 加载失败兜底');
+      expect(image.link, isNull);
+      expect(spans.map((span) => span.text).join(), '看图：第一版 结束');
+      expect(
+        spans.where((span) => span.link != null),
+        isEmpty,
+        reason: '图片不是链接，否则点了只会跳浏览器',
+      );
+    });
+
+    test('媒体引用和表格里的图片都能解析', () {
+      final media = parseInline('![第一版](media:12)').single;
+      expect(media.image!.source, 'media:12');
+
+      final table =
+          parseMarkdown(
+                '| 版本 | 产物 |\n'
+                '|---|---|\n'
+                '| 第 1 版 | ![第一版](media:12) |\n',
+              ).single
+              as MdTable;
+      final cell = table.rows.single[1];
+      expect(cell.single.image!.source, 'media:12');
+    });
+
+    test('流式安全：未闭合的图片语法按字面量显示，闭合后才变成图片', () {
+      final open = parseInline('![第一版](https://img.example/a.png');
+      expect(open.every((span) => span.image == null), isTrue);
+      expect(
+        open.map((span) => span.text).join(),
+        '![第一版](https://img.example/a.png',
+      );
+
+      final closed = parseInline('![第一版](https://img.example/a.png)');
+      expect(closed.single.image!.source, 'https://img.example/a.png');
+    });
+
+    test('行内代码 / 代码块里的图片语法不生效', () {
+      final inline = parseInline('`![第一版](https://img.example/a.png)`').single;
+      expect(inline.code, isTrue);
+      expect(inline.image, isNull);
+      expect(inline.text, '![第一版](https://img.example/a.png)');
+
+      final block =
+          parseMarkdown('```markdown\n![第一版](https://img.example/a.png)\n```')
+                  .single
+              as MdCodeBlock;
+      expect(block.code, '![第一版](https://img.example/a.png)');
+    });
+  });
+
+  group('图片渲染', () {
+    testWidgets('段落里的图片渲染成 Image，点击回调能拿到原始来源', (tester) async {
+      MdImage? tapped;
+      MarkdownImageSource? tappedSource;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 360,
+                child: SingleChildScrollView(
+                  child: MarkdownText(
+                    '前文\n\n![第一版](media:12)\n\n后文',
+                    imageResolver: (image) => MarkdownImageSource(
+                      url: 'https://img.example/${image.source}.png',
+                      headers: const {'X-Only-Test': '1'},
+                    ),
+                    onImageTap: (image, source) {
+                      tapped = image;
+                      tappedSource = source;
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(Image), findsOneWidget);
+      expect(find.textContaining('前文', findRichText: true), findsOneWidget);
+      expect(find.textContaining('后文', findRichText: true), findsOneWidget);
+      expect(find.text('第一版'), findsWidgets, reason: 'alt 要作为图片说明显示');
+      expect(
+        find.textContaining('![第一版]', findRichText: true),
+        findsNothing,
+        reason: '已识别的图片不能再把 Markdown 原文吐在界面上',
+      );
+
+      await tester.tap(find.byType(Image));
+      await tester.pump();
+      expect(tapped?.source, 'media:12');
+      expect(tappedSource?.headers, const {'X-Only-Test': '1'});
+    });
+
+    testWidgets('表格单元格里的图片有宽度上限，不会把三列表格撑破', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 600,
+                child: SingleChildScrollView(
+                  child: MarkdownText(
+                    '| 版本 | 产物 | 说明 |\n'
+                    '|---|---|---|\n'
+                    '| 第 1 版 | ![第一版](media:1) | 冷色雪地 |\n'
+                    '| 第 2 版 | ![第二版](media:2) | 暖色轮廓 |\n',
+                    imageResolver: (image) => MarkdownImageSource(
+                      url: 'https://img.example/${image.source}.png',
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.byType(Table), findsOneWidget);
+      expect(find.byType(Image), findsNWidgets(2));
+      expect(find.text('第一版'), findsWidgets);
+      expect(find.text('第二版'), findsWidgets);
+      final table = tester.widget<Table>(find.byType(Table));
+      final tableWidth = tester.getSize(find.byType(Table)).width;
+      expect(tableWidth, lessThanOrEqualTo(600.5));
+      final imageColumnWidth =
+          (table.columnWidths![1]! as FlexColumnWidth).value * tableWidth;
+      expect(
+        imageColumnWidth,
+        greaterThanOrEqualTo(180),
+        reason: '带图片的列不能被长文本列挤到看不清',
+      );
+    });
+
+    testWidgets('旧产物在确认是否打码之前只显示占位，不先露出一帧', (tester) async {
+      final pending = Completer<bool>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 360,
+              child: MarkdownText(
+                '![旧产物](media:7)',
+                imageResolver: (image) => MarkdownImageSource(
+                  url: 'https://img.example/old.png',
+                  nsfwCheck: () => pending.future,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.byType(Image), findsNothing);
+      expect(find.text('旧产物'), findsWidgets);
+
+      pending.complete(false);
+      await tester.pump();
+      await tester.pumpAndSettle();
+      expect(find.byType(Image), findsOneWidget);
+    });
+
+    testWidgets('解析不了的本机路径保留原文，不会偷偷读文件', (tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(body: MarkdownText('![本机路径](file:///C:/secret.png)')),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(Image), findsNothing);
+      expect(
+        find.textContaining(
+          '![本机路径](file:///C:/secret.png)',
+          findRichText: true,
+        ),
+        findsOneWidget,
+      );
+    });
+  });
+
+  group('AI 正文图片地址解析', () {
+    const headers = {'X-ComfyHub-Token': 'test-token'};
+    const base = 'http://127.0.0.1:8080';
+
+    MarkdownImageSource? resolve(
+      String source, {
+      Future<bool> Function(int mediaId)? lookupNsfw,
+    }) => resolveAiMarkdownImage(
+      MdImage(source, alt: '图'),
+      baseUrl: base,
+      headers: headers,
+      mediaThumbUrlOf: (id) => '$base/api/media/$id/thumb',
+      mediaFileUrlOf: (id) => '$base/api/media/$id/file',
+      attachmentThumbUrlOf: (id) =>
+          id == 'att-1' ? '$base/api/ai/attachments/$id/thumb' : null,
+      attachmentFileUrlOf: (id) =>
+          id == 'att-1' ? '$base/api/ai/attachments/$id/file' : null,
+      nsfwMediaIds: const {7},
+      mediaNsfwLookup: lookupNsfw,
+    );
+
+    test('画廊产物走 thumb 预览、file 看大图，并沿用本轮打码标记', () {
+      final media = resolve('media:7')!;
+      expect(media.url, '$base/api/media/7/thumb');
+      expect(media.fullUrl, '$base/api/media/7/file');
+      expect(media.headers, headers);
+      expect(media.nsfw, isTrue);
+      expect(media.revealKey, 'media:7');
+      expect(resolve('media:8')!.nsfw, isFalse);
+    });
+
+    test('没有本轮标记的旧产物要异步向后端确认是否打码', () async {
+      final checked = <int>[];
+      final source = resolve(
+        'media:8',
+        lookupNsfw: (id) async {
+          checked.add(id);
+          return true;
+        },
+      )!;
+      expect(source.nsfw, isFalse);
+      expect(source.nsfwCheck, isNotNull);
+      expect(await source.nsfwCheck!(), isTrue);
+      expect(checked, [8]);
+    });
+
+    test('附件引用沿用附件接口；坏 id / 不存在的附件退回原文', () {
+      final attachment = resolve('attachment:att-1')!;
+      expect(attachment.url, '$base/api/ai/attachments/att-1/thumb');
+      expect(attachment.fullUrl, '$base/api/ai/attachments/att-1/file');
+      expect(attachment.headers, headers);
+      expect(resolve('attachment:../secret'), isNull);
+      expect(resolve('attachment:missing'), isNull);
+      expect(resolve('media:0'), isNull);
+      expect(resolve('media:abc'), isNull);
+    });
+
+    test('外链绝不带配对令牌；自有后端的绝对地址才带', () {
+      final external = resolve('https://img.example/a.png')!;
+      expect(external.headers, isEmpty);
+      expect(external.url, 'https://img.example/a.png');
+
+      final own = resolve('$base/api/media/7/file')!;
+      expect(own.headers, headers);
+      expect(resolve('$base/api/ai/attachments/att-1/thumb')!.headers, headers);
+      expect(
+        resolve('$base/other/a.png')!.headers,
+        isEmpty,
+        reason: '自有后端的非媒体路径不带令牌',
+      );
+    });
+
+    test('本机路径 / file / javascript / 相对路径不认', () {
+      for (final bad in [
+        'file:///C:/secret.png',
+        'C:/secret.png',
+        '/etc/passwd',
+        'javascript:alert(1)',
+        'data:image/png;base64,AAAA',
+      ]) {
+        expect(resolve(bad), isNull, reason: bad);
+      }
+    });
   });
 
   test('块级：标题 / 列表 / 引用 / 分隔线', () {
@@ -825,11 +1108,7 @@ void main() {
         greaterThanOrEqualTo(48),
         reason: '两个汉字 + 左右各 10px 内边距至少要 48',
       );
-      expect(
-        widths[0] + widths[1],
-        closeTo(990, 0.5),
-        reason: '两列仍然要正好铺满容器',
-      );
+      expect(widths[0] + widths[1], closeTo(990, 0.5), reason: '两列仍然要正好铺满容器');
 
       final cell = tester.getSize(find.text('底稿', findRichText: true));
       expect(
@@ -871,7 +1150,9 @@ void main() {
       final widths = view.columnWidths!;
       return [
         for (var i = 0; i < widths.length; i++)
-          widths[i] is FlexColumnWidth ? (widths[i]! as FlexColumnWidth).value * total : double.nan,
+          widths[i] is FlexColumnWidth
+              ? (widths[i]! as FlexColumnWidth).value * total
+              : double.nan,
       ];
     }
 

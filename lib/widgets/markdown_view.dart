@@ -12,14 +12,65 @@
 //   · 链接可点，走系统浏览器（url_launcher），失败只提示不抛。
 
 import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../core/theme.dart';
+import '../state/nsfw_store.dart';
 import 'markdown.dart';
+import 'zoomable_image_view.dart';
+
+/// Markdown 图片经过地址解析后的可加载信息。
+///
+/// 解析器只认 `![说明](地址)`；地址能不能进 `Image.network`、要不要带配对令牌、
+/// 哪条属于成人内容，都由调用方交给 [MarkdownImageResolver] 决定。
+/// 这样模型写出来的 `media:12` 不会绕过现有的媒体接口和打码规则，
+/// 外链也不会误带本机的配对令牌。
+class MarkdownImageSource {
+  const MarkdownImageSource({
+    required this.url,
+    this.fullUrl,
+    this.headers = const {},
+    this.nsfw = false,
+    this.revealKey,
+    this.nsfwCheck,
+  });
+
+  /// 气泡里预览用的地址（画廊缩略图优先，避免把大图全部解码进列表）。
+  final String url;
+
+  /// 点开大图时用的地址；为空时继续用 [url]。
+  final String? fullUrl;
+
+  /// 加载预览 / 大图时要带的请求头。只应给自有后端，不能带给任意外链。
+  final Map<String, String> headers;
+
+  /// 这一条是不是成人内容；是否显示模糊还由 [NsfwStore] 的开关决定。
+  final bool nsfw;
+
+  /// 与画廊共用的“已查看”身份，例如 `media:12`。
+  final String? revealKey;
+
+  /// 当 [nsfw] 还不够确定时，异步确认这一条是不是成人内容。
+  ///
+  /// 有它且 [nsfw] 为 false 时，先占位、确认完再加载图片，避免旧产物先露出
+  /// 一帧未打码的图。确认失败按需要打码处理（宁可保守，不泄露）。
+  final Future<bool> Function()? nsfwCheck;
+}
+
+typedef MarkdownImageResolver = MarkdownImageSource? Function(MdImage image);
+
+/// 用户点了 Markdown 里的图片。为空时打开内置大图预览。
+typedef MarkdownImageTap = void Function(
+  MdImage image,
+  MarkdownImageSource source,
+);
 
 /// 渲染一段 Markdown。文本为空时返回空盒子（调用方自己决定占位）。
 class MarkdownText extends StatelessWidget {
@@ -29,6 +80,8 @@ class MarkdownText extends StatelessWidget {
     this.style,
     this.onLinkTap,
     this.selectable = true,
+    this.imageResolver,
+    this.onImageTap,
   });
 
   final String source;
@@ -44,6 +97,12 @@ class MarkdownText extends StatelessWidget {
   /// 调用方**已经**在更外层包了 `SelectionArea`（聊天气泡就是：它要把思考段、正文、
   /// 工具卡连成一个选择域）时必须传 false —— 嵌套的选择域会让拖选又只能停在当前这一块里。
   final bool selectable;
+
+  /// 把 `![说明](地址)` 解析成可加载的图片；为空时只接受 http(s) 外链。
+  final MarkdownImageResolver? imageResolver;
+
+  /// 图片点击回调；为空时用应用内大图预览打开。
+  final MarkdownImageTap? onImageTap;
 
   @override
   Widget build(BuildContext context) {
@@ -68,10 +127,7 @@ class MarkdownText extends StatelessWidget {
   ) {
     switch (block) {
       case MdParagraph(:final spans):
-        return Text.rich(
-          TextSpan(children: _spans(context, theme, base, spans)),
-          style: base,
-        );
+        return _richContent(context, theme, base, spans);
 
       case MdHeading(:final level, :final spans):
         final size = switch (level) {
@@ -87,10 +143,7 @@ class MarkdownText extends StatelessWidget {
         );
         return Padding(
           padding: EdgeInsets.only(top: level <= 2 ? 10 : 6, bottom: 4),
-          child: Text.rich(
-            TextSpan(children: _spans(context, theme, heading, spans)),
-            style: heading,
-          ),
+          child: _richContent(context, theme, heading, spans),
         );
 
       case MdListItem(:final spans, :final ordered, :final index):
@@ -107,12 +160,7 @@ class MarkdownText extends StatelessWidget {
                   style: base.copyWith(color: theme.colorScheme.outline),
                 ),
               ),
-              Expanded(
-                child: Text.rich(
-                  TextSpan(children: _spans(context, theme, base, spans)),
-                  style: base,
-                ),
-              ),
+              Expanded(child: _richContent(context, theme, base, spans)),
             ],
           ),
         );
@@ -184,11 +232,20 @@ class MarkdownText extends StatelessWidget {
     List<MdInline> spans,
     MdColumnAlign align,
   ) {
+    final crossAxisAlignment = switch (align) {
+      MdColumnAlign.center => CrossAxisAlignment.center,
+      MdColumnAlign.right => CrossAxisAlignment.end,
+      _ => CrossAxisAlignment.start,
+    };
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      child: Text.rich(
-        TextSpan(children: _spans(context, theme, style, spans)),
-        style: style,
+      child: _richContent(
+        context,
+        theme,
+        style,
+        spans,
+        compactImages: true,
+        crossAxisAlignment: crossAxisAlignment,
         textAlign: switch (align) {
           MdColumnAlign.center => TextAlign.center,
           MdColumnAlign.right => TextAlign.right,
@@ -196,6 +253,112 @@ class MarkdownText extends StatelessWidget {
         },
       ),
     );
+  }
+
+  /// 一段行内内容。纯文本走原来的单个 `Text.rich`；带图片时按原顺序拆成
+  /// 文字段和图片组（同一组图片并排），这样图片能按容器宽度自适应，不会被
+  /// `TextSpan` 当成一张固定大小的字符图，也不会撑破表格单元格。
+  Widget _richContent(
+    BuildContext context,
+    ThemeData theme,
+    TextStyle base,
+    List<MdInline> spans, {
+    bool compactImages = false,
+    CrossAxisAlignment crossAxisAlignment = CrossAxisAlignment.start,
+    TextAlign? textAlign,
+  }) {
+    if (!spans.any((span) => span.image != null)) {
+      return Text.rich(
+        TextSpan(children: _spans(context, theme, base, spans)),
+        style: base,
+        textAlign: textAlign,
+      );
+    }
+
+    final children = <Widget>[];
+    var text = <MdInline>[];
+    final images = <Widget>[];
+
+    void flushText() {
+      if (text.isEmpty) return;
+      final hasVisibleText = text.any((span) => span.text.trim().isNotEmpty);
+      if (hasVisibleText) {
+        children.add(
+          Text.rich(
+            TextSpan(children: _spans(context, theme, base, text)),
+            style: base,
+            textAlign: textAlign,
+          ),
+        );
+      }
+      text = <MdInline>[];
+    }
+
+    void flushImages() {
+      if (images.isEmpty) return;
+      children.add(
+        Wrap(
+          spacing: compactImages ? 4 : 8,
+          runSpacing: compactImages ? 4 : 8,
+          alignment: switch (crossAxisAlignment) {
+            CrossAxisAlignment.center => WrapAlignment.center,
+            CrossAxisAlignment.end => WrapAlignment.end,
+            _ => WrapAlignment.start,
+          },
+          crossAxisAlignment: WrapCrossAlignment.start,
+          // 必须把当前这一组复制出来：images 是循环继续复用的缓冲表，
+          // 直接传引用会在 flushImages 清空后把刚建好的 Wrap 变成空列表。
+          children: List<Widget>.of(images),
+        ),
+      );
+      images.clear();
+    }
+
+    for (final span in spans) {
+      final image = span.image;
+      if (image == null) {
+        if (images.isNotEmpty) flushImages();
+        text.add(span);
+        continue;
+      }
+      flushText();
+      final source = _resolveImage(image);
+      if (source == null) {
+        // 不认识的地址不能凭空消失：把原始 Markdown 原样留给用户。
+        flushImages();
+        final title = image.title == null ? '' : ' "${image.title}"';
+        text.add(MdInline('![${image.alt}](${image.source}$title)'));
+        continue;
+      }
+      images.add(
+        _MarkdownImage(
+          media: image,
+          source: source,
+          compact: compactImages,
+          onTap: onImageTap,
+        ),
+      );
+    }
+    flushText();
+    flushImages();
+
+    return Column(
+      crossAxisAlignment: crossAxisAlignment,
+      mainAxisSize: MainAxisSize.min,
+      children: children,
+    );
+  }
+
+  MarkdownImageSource? _resolveImage(MdImage image) {
+    final resolver = imageResolver;
+    if (resolver != null) return resolver(image);
+    final uri = Uri.tryParse(image.source);
+    if (uri != null &&
+        (uri.scheme == 'http' || uri.scheme == 'https') &&
+        uri.host.isNotEmpty) {
+      return MarkdownImageSource(url: image.source);
+    }
+    return null;
   }
 
   List<InlineSpan> _spans(
@@ -206,13 +369,17 @@ class MarkdownText extends StatelessWidget {
   ) {
     return [
       for (final s in spans)
-        TextSpan(
-          text: s.text,
-          style: _style(theme, base, s),
-          recognizer: s.link == null
-              ? null
-              : (TapGestureRecognizer()..onTap = () => _open(context, s.link!)),
-        ),
+        if (s.image != null)
+          const TextSpan(text: '')
+        else
+          TextSpan(
+            text: s.text,
+            style: _style(theme, base, s),
+            recognizer: s.link == null
+                ? null
+                : (TapGestureRecognizer()
+                    ..onTap = () => _open(context, s.link!)),
+          ),
     ];
   }
 
@@ -253,6 +420,295 @@ class MarkdownText extends StatelessWidget {
     } catch (e) {
       messenger?.showSnackBar(SnackBar(content: Text('打不开链接，$e')));
     }
+  }
+}
+
+/// 气泡正文里一张图片的最大显示尺寸。比图片原始尺寸只收不放，避免小图被拉糊。
+const double _chatImageMaxWidth = 520;
+const double _chatImageMaxHeight = 360;
+
+/// 表格单元格里的图片尺寸。列宽估算（[_cellWidth] / [_columnMetrics]）
+/// 也按这两个常量算，改显示上限时必须一起改，否则列宽又会挤成一条线。
+const double _tableImagePreferredWidth = 160;
+const double _tableImageFloorWidth = 96;
+const double _tableImageMaxHeight = 140;
+
+/// Markdown 里的一张图片：预览、加载失败兜底、点开大图和 NSFW 打码。
+class _MarkdownImage extends StatefulWidget {
+  const _MarkdownImage({
+    required this.media,
+    required this.source,
+    required this.compact,
+    this.onTap,
+  });
+
+  final MdImage media;
+  final MarkdownImageSource source;
+  final bool compact;
+  final MarkdownImageTap? onTap;
+
+  @override
+  State<_MarkdownImage> createState() => _MarkdownImageState();
+}
+
+class _MarkdownImageState extends State<_MarkdownImage> {
+  bool? _nsfwFromCheck;
+  bool _checkingNsfw = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncNsfwCheck();
+  }
+
+  @override
+  void didUpdateWidget(covariant _MarkdownImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final oldSource = oldWidget.source;
+    final source = widget.source;
+    if (oldSource.url != source.url ||
+        oldSource.nsfw != source.nsfw ||
+        oldSource.nsfwCheck != source.nsfwCheck) {
+      _syncNsfwCheck();
+    }
+  }
+
+  /// 旧产物不在当前消息的 `nsfwMediaIds` 里时，先问后端再决定打不打码。
+  ///
+  /// 确认完之前只显示占位图，不能先露出未打码的图片再补模糊。
+  void _syncNsfwCheck() {
+    final source = widget.source;
+    if (source.nsfw || source.nsfwCheck == null) {
+      _nsfwFromCheck = null;
+      _checkingNsfw = false;
+      return;
+    }
+    final check = source.nsfwCheck!;
+    _nsfwFromCheck = null;
+    _checkingNsfw = true;
+    check().then(
+      (value) {
+        if (!mounted || widget.source.url != source.url) return;
+        setState(() {
+          _checkingNsfw = false;
+          _nsfwFromCheck = value;
+        });
+      },
+      onError: (Object _, StackTrace _) {
+        if (!mounted || widget.source.url != source.url) return;
+        // 后端没给出结论时按需要打码处理：宁可让用户点开看，也不先泄露。
+        setState(() {
+          _checkingNsfw = false;
+          _nsfwFromCheck = true;
+        });
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final media = widget.media;
+    final source = widget.source;
+    final compact = widget.compact;
+    final borderRadius = BorderRadius.circular(compact ? 6 : 10);
+    final nsfwStore = context.watch<NsfwStore?>();
+    final nsfw = source.nsfw || _nsfwFromCheck == true;
+    final blurred = nsfw && (nsfwStore?.shouldBlur(source.revealKey) ?? false);
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final preferredWidth = compact
+            ? _tableImagePreferredWidth
+            : _chatImageMaxWidth;
+        final maxWidth = constraints.hasBoundedWidth
+            ? math.min(preferredWidth, constraints.maxWidth)
+            : preferredWidth;
+        final maxHeight = compact ? _tableImageMaxHeight : _chatImageMaxHeight;
+        final pixelRatio = MediaQuery.maybeOf(context)?.devicePixelRatio ?? 1.0;
+        // 缩略图本身通常不超过 512px；外链原图可能很大，按显示宽度解码，
+        // 防止聊天里一张 4K 图直接吃掉几十 MB 的位图内存。
+        final decodeWidth = (maxWidth * pixelRatio).round().clamp(64, 1600);
+
+        Widget image = _checkingNsfw
+            ? SizedBox(
+                width: maxWidth,
+                height: compact ? 84 : 140,
+                child: Center(
+                  child: Icon(
+                    Icons.image_outlined,
+                    size: compact ? 24 : 32,
+                    color: theme.colorScheme.outline,
+                  ),
+                ),
+              )
+            : Image.network(
+                source.url,
+                headers: source.headers.isEmpty ? null : source.headers,
+                cacheWidth: decodeWidth,
+                fit: BoxFit.contain,
+                loadingBuilder: (context, child, progress) {
+                  if (progress == null) return child;
+                  return SizedBox(
+                    width: maxWidth,
+                    height: compact ? 84 : 140,
+                    child: Center(
+                      child: Icon(
+                        Icons.image_outlined,
+                        size: compact ? 24 : 32,
+                        color: theme.colorScheme.outline,
+                      ),
+                    ),
+                  );
+                },
+                errorBuilder: (context, error, stackTrace) =>
+                    _MarkdownImageUnavailable(media: media, compact: compact),
+              );
+
+        if (blurred) {
+          final sigma = compact ? 12.0 : 18.0;
+          image = Stack(
+            children: [
+              ImageFiltered(
+                imageFilter: ui.ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
+                child: image,
+              ),
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: ColoredBox(
+                    color: Colors.black.withValues(alpha: 0.28),
+                    child: Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.visibility_off_outlined,
+                            size: compact ? 18 : 26,
+                            color: Colors.white.withValues(alpha: 0.92),
+                          ),
+                          if (!compact) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              '已模糊 · 点击查看',
+                              style: TextStyle(
+                                color: Colors.white.withValues(alpha: 0.92),
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                shadows: const [
+                                  Shadow(blurRadius: 3, color: Colors.black87),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
+        }
+
+        final card = Container(
+          constraints: BoxConstraints(maxWidth: maxWidth, maxHeight: maxHeight),
+          decoration: BoxDecoration(
+            color: AppSurfaces.fill(theme.colorScheme),
+            borderRadius: borderRadius,
+            border: Border.all(
+              color: theme.colorScheme.outlineVariant.withValues(alpha: 0.55),
+            ),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: image,
+        );
+        final alt = media.alt.trim();
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            MouseRegion(
+              cursor: _checkingNsfw
+                  ? MouseCursor.defer
+                  : SystemMouseCursors.click,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: _checkingNsfw ? null : () => _open(context),
+                child: card,
+              ),
+            ),
+            if (alt.isNotEmpty)
+              Padding(
+                padding: EdgeInsets.fromLTRB(2, compact ? 3 : 6, 2, 0),
+                child: Text(
+                  alt,
+                  maxLines: compact ? 2 : 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  Future<void> _open(BuildContext context) async {
+    final source = widget.source;
+    if (source.nsfw || _nsfwFromCheck == true) {
+      context.read<NsfwStore?>()?.reveal(source.revealKey);
+    }
+    final handler = widget.onTap;
+    if (handler != null) {
+      handler(widget.media, source);
+      return;
+    }
+    await showImagePreview(
+      context,
+      url: source.fullUrl ?? source.url,
+      headers: source.headers,
+    );
+  }
+}
+
+/// 图片加载失败时**保留说明文字**，不能把整张图连同它代表的内容一起吞掉。
+class _MarkdownImageUnavailable extends StatelessWidget {
+  const _MarkdownImageUnavailable({required this.media, required this.compact});
+
+  final MdImage media;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final alt = media.alt.trim();
+    return Container(
+      constraints: BoxConstraints(minWidth: compact ? 96 : 200),
+      padding: EdgeInsets.all(compact ? 8 : 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            Icons.image_not_supported_outlined,
+            size: compact ? 16 : 20,
+            color: theme.colorScheme.outline,
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              alt.isEmpty ? '图片加载失败' : '$alt（图片加载失败）',
+              maxLines: compact ? 3 : 4,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
 
@@ -466,7 +922,11 @@ double _textWidth(String text, double unit) {
 double _cellWidth(List<MdInline> cell, double unit) {
   var width = 0.0;
   for (final span in cell) {
-    width += _textWidth(span.text, unit);
+    // 图片的说明文字会显示在下方，但决定这一列自然宽的主要是图片本身：
+    // 按 [_tableImagePreferredWidth] 给一列足够位置，不能只量 `![说明]` 那几个字。
+    width += span.image != null
+        ? _tableImagePreferredWidth
+        : _textWidth(span.text, unit);
   }
   return width;
 }
@@ -509,6 +969,10 @@ Iterable<String> _unbreakableTokens(String text) sync* {
     final width = _cellWidth(cell, unit);
     if (width > natural) natural = width;
     for (final span in cell) {
+      if (span.image != null) {
+        if (_tableImageFloorWidth > floor) floor = _tableImageFloorWidth;
+        continue;
+      }
       for (final token in _unbreakableTokens(span.text)) {
         final tokenWidth = _textWidth(token, unit);
         if (tokenWidth > floor) floor = tokenWidth;
@@ -666,17 +1130,26 @@ List<double> _tableColumnWidths({
 
   // 挤压下限：长文本列在窄容器里不该被压成一字一行。
   // 触发后允许整表超宽、走横向滚动——宁可滚，也不把内容压扁。
-  const minComfort = 72.0;
+  // 带图片的列要给够一个缩略图的宽度，不然别的长文本列一多，
+  // 图片列按权重只能分到几十像素，图会缩成看不清的小块。
+  final minimums = <double>[
+    for (final cells in columns)
+      cells.any((cell) => cell.any((span) => span.image != null))
+          ? _tableImagePreferredWidth + _cellInsetX
+          : 72.0,
+  ];
   var overflow = 0.0;
   for (var i = 0; i < widths.length; i++) {
+    final minComfort = minimums[i];
     if (widths[i] < minComfort) {
       overflow += minComfort - widths[i];
       widths[i] = minComfort;
     }
   }
   if (overflow > 0) {
-    // 从还有余量的宽列里扣回来，扣到 minComfort 为止；扣不够就让表横向溢出。
+    // 从还有余量的宽列里扣回来，扣到各自的 minComfort 为止；扣不够就让表横向溢出。
     for (var i = 0; i < widths.length && overflow > 0; i++) {
+      final minComfort = minimums[i];
       if (widths[i] <= minComfort) continue;
       final give = (widths[i] - minComfort).clamp(0.0, overflow);
       widths[i] -= give;

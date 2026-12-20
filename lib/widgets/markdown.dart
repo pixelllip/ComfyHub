@@ -8,9 +8,38 @@
 //
 // 支持：标题 / 段落 / 无序列表 / 有序列表 / 引用 / 分隔线 /
 //      围栏代码块 / 行内代码 / 粗体 / 斜体 / 删除线 / 链接 / 自动链接 /
+//      图片（`![说明](地址)`，包括表格单元格里的图片）/
 //      `##强调##`（本仓库约定的标记，与 `**粗体**` 同义）。
 //
 // 解析结果与 Flutter 无关，方便在纯单测里断言（test/markdown_test.dart）。
+
+/// Markdown 图片语法（`![说明](地址)`）。
+///
+/// 这里只保存原文；地址能不能加载、走什么请求头，由渲染层通过
+/// `MarkdownImageResolver` 决定 —— 解析器不该认识应用的媒体接口。
+class MdImage {
+  const MdImage(this.source, {this.alt = '', this.title});
+
+  /// 原始地址，例如 `https://…`、`media:12`、`attachment:<id>`。
+  final String source;
+
+  /// 方括号里的说明文字；加载失败时也用它兜底，不能把图静默丢掉。
+  final String alt;
+  final String? title;
+
+  @override
+  String toString() => 'MdImage($source${alt.isEmpty ? '' : ' "$alt"'})';
+
+  @override
+  bool operator ==(Object other) =>
+      other is MdImage &&
+      other.source == source &&
+      other.alt == alt &&
+      other.title == title;
+
+  @override
+  int get hashCode => Object.hash(source, alt, title);
+}
 
 /// 行内片段：一段纯文本，或者一个带语义的区间。
 class MdInline {
@@ -21,6 +50,7 @@ class MdInline {
     this.code = false,
     this.strike = false,
     this.link,
+    this.image,
   });
 
   final String text;
@@ -31,6 +61,9 @@ class MdInline {
 
   /// 链接地址；非空表示这一段可点击。
   final String? link;
+
+  /// 图片节点；非空时 [text] 是它的说明文字，渲染层会把它排成图片。
+  final MdImage? image;
 
   /// 未传的字段沿用原值（注意 link 用"是否显式传入"判断，所以拆成两个方法）。
   MdInline withStyle({
@@ -46,6 +79,7 @@ class MdInline {
     code: code ?? this.code,
     strike: strike ?? this.strike,
     link: link ?? this.link,
+    image: image,
   );
 
   MdInline withText(String next) => MdInline(
@@ -55,12 +89,14 @@ class MdInline {
     code: code,
     strike: strike,
     link: link,
+    image: image,
   );
 
   @override
   String toString() =>
       'MdInline("$text"${bold ? ' b' : ''}${italic ? ' i' : ''}${code ? ' c' : ''}'
-      '${strike ? ' s' : ''}${link != null ? ' ->$link' : ''})';
+      '${strike ? ' s' : ''}${link != null ? ' ->$link' : ''}'
+      '${image != null ? ' img=${image!.source}' : ''})';
 
   @override
   bool operator ==(Object other) =>
@@ -70,10 +106,12 @@ class MdInline {
       other.italic == italic &&
       other.code == code &&
       other.strike == strike &&
-      other.link == link;
+      other.link == link &&
+      other.image == image;
 
   @override
-  int get hashCode => Object.hash(text, bold, italic, code, strike, link);
+  int get hashCode =>
+      Object.hash(text, bold, italic, code, strike, link, image);
 }
 
 /// 块级元素。
@@ -671,7 +709,8 @@ _ListItem? _listItemOf(String line) {
   return null;
 }
 
-// 行内标记：**粗** / __粗__ / ##粗## / *斜* / _斜_ / ~~删~~ / `代码` / [文案](url)
+// 行内标记：**粗** / __粗__ / ##粗## / *斜* / _斜_ / ~~删~~ / `代码` / [文案](url) /
+// ![说明](图片地址)
 // 注意 `**` 要排在 `*` 前面匹配，否则 `**a**` 会被斜体规则先吃掉一半。
 final _boldStar = RegExp(r'\*\*(?!\s)(.+?)(?<!\s)\*\*', dotAll: true);
 // `##文字##` 是本仓库约定的**强调**标记，与 `**文字**` 完全同义（走同一条粗体路径）。
@@ -693,10 +732,13 @@ final _italicUnder = RegExp(
   r'(?<![\w_])_(?![\s_])([^_]+?)(?<![\s_])_(?![\w_])',
 );
 final _codeSpan = RegExp(r'`([^`]+)`');
-final _link = RegExp(r'!?\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)');
+// 图片必须先于链接识别：以前链接规则里带了 `!?`，会把 `![说明](图)` 的
+// `!` 吃掉，只渲染出一个叫“说明”的文字链接。现在两种标记各有自己的节点。
+final _image = RegExp(r'!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)');
+final _link = RegExp(r'\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)');
 final _autoLink = RegExp(r'https?://[^\s<>()\[\]]*[^\s<>()\[\].,;:!?]');
 
-/// 行内解析：**位置最靠前的标记先处理**（同一位置才按 代码 > 粗体 > 删除线 > 斜体 > 链接）。
+/// 行内解析：**位置最靠前的标记先处理**（同一位置才按 代码 > 粗体 > 删除线 > 斜体 > 图片 > 链接）。
 ///
 /// 为什么不是"代码永远优先"：`**重点看 \`read_file\` 这一行**` 这种句子（助手回复里很常见）
 /// 里 `**` 出现在行内代码**前面**，先切代码就会把 `**重点看 ` 当纯文本吐出来，
@@ -731,9 +773,10 @@ void _scanInline(String text, MdInline style, List<MdInline> out) {
     3,
     _italicStar.firstMatch(text) ?? _italicUnder.firstMatch(text),
   );
-  add('link', 4, _link.firstMatch(text));
+  add('image', 4, _image.firstMatch(text));
+  add('link', 5, _link.firstMatch(text));
   // 裸链接：已经在链接标记内部时不再识别（否则会套娃）
-  if (style.link == null) add('auto', 5, _autoLink.firstMatch(text));
+  if (style.link == null) add('auto', 6, _autoLink.firstMatch(text));
 
   if (candidates.isEmpty) {
     out.add(style.withText(text));
@@ -756,6 +799,22 @@ void _scanInline(String text, MdInline style, List<MdInline> out) {
       _emit(text, pick.m, style, out, style.withStyle(strike: true));
     case 'italic':
       _emit(text, pick.m, style, out, style.withStyle(italic: true));
+    case 'image':
+      final before = text.substring(0, pick.m.start);
+      if (before.isNotEmpty) out.add(style.withText(before));
+      final alt = pick.m.group(1)!;
+      out.add(
+        MdInline(
+          alt,
+          bold: style.bold,
+          italic: style.italic,
+          code: style.code,
+          strike: style.strike,
+          link: style.link,
+          image: MdImage(pick.m.group(2)!, alt: alt, title: pick.m.group(3)),
+        ),
+      );
+      _scanInline(text.substring(pick.m.end), style, out);
     case 'link':
       final before = text.substring(0, pick.m.start);
       if (before.isNotEmpty) out.add(style.withText(before));

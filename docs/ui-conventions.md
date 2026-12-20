@@ -65,6 +65,7 @@
 - **用用户熟悉的名词，少用专有名词**：模型、图片、画廊、设置、服务、缓存；别把类名、字段名、内部代号（`run-kit`、`WidgetsBinding`、`AiWorkspaceStore`）直接甩到界面上。必须提的时候，先用一句人话解释它是什么。
 - **错误提示同样说人话**：`保存失败，磁盘空间不够。`，不要 `保存失败：ENOSPC`；不要把异常栈 / 内部错误码当正文。
 - **先确认渲染器再写格式**：只有会进 `MarkdownText`（聊天正文、蓝图详情）的字符串才能用 Markdown；进 `Text` 的按纯文本写 —— `Text` / `SelectableText` / `SnackBar` / `InputDecoration` 的 label / hint / helper 都不解析 Markdown，`**粗体**`、反引号、`# 标题`、`- 列表` 会原样显示，工具卡结果区与后端回给界面的字符串同理。要强调就用 `Text.rich` / `TextSpan`（`fontWeight: FontWeight.bold`），要排版就用 `MarkdownText`。
+- **Markdown 图片只认 `![说明](地址)`**：聊天里的 `media:<画廊 id>` 走缩略图预览、原件看大图并沿用打码，`attachment:<附件 id>` 走附件接口，外链 http(s) 不携带配对令牌；本机路径与 `file:` / `javascript:` / `data:` 不加载，原样显示 Markdown 文本。说明文字同时是图注，加载失败必须保留它；表格给带图片的列至少 180px，容器再窄就让整张表横向滚动，不压扁图片。系统提示 v106 约定模型使用这套写法；改语法要同步提示词版本和 `test/markdown_test.dart`。
 - **例外只有字面量**：URL、比例（`16:9`）、代码 / 路径 / 键名，按原样写。
 - **改文案要同步改测试断言**（不少用例直接 `find.text('……')`），改完跑 `flutter analyze` + `flutter test`；后端回给界面的那句也要一起改，别只改前半句。
 

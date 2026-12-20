@@ -89,7 +89,7 @@ async fn run_kit_ships_every_rule_the_phone_needs() {
     //   `systemPromptTail`，手机据此照同样的位置放；结构变了 → bump。
     // v99（2026-12-14）：`load_skill` 的工具描述改成"重复加载会重新给全文"（收起之后
     //   靠它取回），描述逐字下发到手机 kit 与系统提示 → bump。
-    assert_eq!(body["promptVersion"], "v105");
+    assert_eq!(body["promptVersion"], "v106");
     assert_eq!(body["nsfwEnabled"], false, "夹具里没开 NSFW");
     assert_eq!(body["inlineBudget"]["perImageBytes"], 8388608, "单图 8MB");
     assert_eq!(body["inlineBudget"]["totalBytes"], 20971520, "合计 20MB");

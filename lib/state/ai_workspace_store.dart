@@ -3495,6 +3495,31 @@ class AiWorkspaceStore extends ChangeNotifier {
   /// 是两套 id 空间，混用必然 404（表现为"生成产物后预览图不可用"）。
   String mediaThumbUrlFor(int mediaId) => _api.mediaThumbUrl(mediaId);
   String mediaPosterUrlFor(int mediaId) => _api.mediaPosterUrl(mediaId);
+  String mediaFileUrlFor(int mediaId) => _api.mediaFileUrl(mediaId);
+
+  final Map<int, bool> _mediaNsfwCache = {};
+  final Map<int, Future<bool>> _mediaNsfwPending = {};
+
+  /// 查询一条画廊产物是不是成人内容（Markdown 里用 `media:<id>` 嵌图时用）。
+  ///
+  /// 模型正文可能引用较早的产物，不能只按本轮 `comfy_submit` 的 `nsfwMediaIds`
+  /// 判断，否则旧产物会绕过「预览图模糊」。同一条只请求一次，并发调用共用同一个 Future。
+  Future<bool> mediaIsNsfw(int mediaId) {
+    final cached = _mediaNsfwCache[mediaId];
+    if (cached != null) return Future<bool>.value(cached);
+    final pending = _mediaNsfwPending[mediaId];
+    if (pending != null) return pending;
+    final future = _api.getMedia(mediaId).then((media) {
+      _mediaNsfwCache[mediaId] = media.nsfw;
+      return media.nsfw;
+    });
+    _mediaNsfwPending[mediaId] = future;
+    future.then<void>(
+      (_) => _mediaNsfwPending.remove(mediaId),
+      onError: (_) => _mediaNsfwPending.remove(mediaId),
+    );
+    return future;
+  }
 
   /// 常规预设清单（`@` 菜单「常规预设」页签用）。
   ///

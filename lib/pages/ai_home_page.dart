@@ -36,6 +36,7 @@ import '../widgets/context_menu.dart' show ContextMenuScope;
 import '../widgets/edge_swipe_detector.dart';
 import '../widgets/extent_cached_list_view.dart';
 import '../widgets/m3.dart';
+import '../widgets/markdown.dart' show MdImage;
 import '../widgets/markdown_view.dart';
 import '../widgets/nsfw_blur.dart';
 import '../widgets/submit_result_card.dart';
@@ -75,6 +76,84 @@ String absoluteBackendUrl(String base, String url) {
     return trimmed;
   }
   return '$base$trimmed';
+}
+
+/// 把 AI 正文里的图片地址解析成可加载的来源。
+///
+/// 只认四种写法：
+///  · `media:<id>` —— 画廊产物，缩略图预览、原件看大图；本轮 AI 声明过 `nsfw`
+///    的立即打码，引用旧产物时再由 [mediaNsfwLookup] 向后端确认；
+///  · `attachment:<id>` —— 用户发的图片附件（沿用附件接口和配对令牌）；
+///  · 后端算好的 `/api/media/…`、`/api/ai/attachments/…` 相对地址；
+///  · http(s) 外链。
+///
+/// 外链**绝不能**收到配对令牌；本机文件路径、`file:`、`javascript:` 等一律不认，
+/// 由渲染器保留原始 Markdown 文本，不能偷偷变成文件读取入口。
+/// `mediaNsfwLookup` 用于确认不在当前消息 `nsfwMediaIds` 里的旧产物是否要打码。
+MarkdownImageSource? resolveAiMarkdownImage(
+  MdImage image, {
+  required String baseUrl,
+  required Map<String, String> headers,
+  required String Function(int mediaId) mediaThumbUrlOf,
+  required String Function(int mediaId) mediaFileUrlOf,
+  required String? Function(String? attachmentId) attachmentThumbUrlOf,
+  required String? Function(String? attachmentId) attachmentFileUrlOf,
+  required Set<int> nsfwMediaIds,
+  Future<bool> Function(int mediaId)? mediaNsfwLookup,
+}) {
+  final raw = image.source.trim();
+  if (raw.isEmpty) return null;
+
+  if (raw.startsWith('media:')) {
+    final id = int.tryParse(raw.substring('media:'.length));
+    if (id == null || id <= 0) return null;
+    final alreadyFlagged = nsfwMediaIds.contains(id);
+    return MarkdownImageSource(
+      url: mediaThumbUrlOf(id),
+      fullUrl: mediaFileUrlOf(id),
+      headers: headers,
+      nsfw: alreadyFlagged,
+      revealKey: 'media:$id',
+      nsfwCheck: alreadyFlagged || mediaNsfwLookup == null
+          ? null
+          : () => mediaNsfwLookup(id),
+    );
+  }
+
+  if (raw.startsWith('attachment:')) {
+    final id = raw.substring('attachment:'.length).trim();
+    if (id.isEmpty || !RegExp(r'^[A-Za-z0-9._-]+$').hasMatch(id)) return null;
+    final thumb = attachmentThumbUrlOf(id);
+    final full = attachmentFileUrlOf(id);
+    if (thumb == null || thumb.isEmpty || full == null || full.isEmpty) {
+      return null;
+    }
+    return MarkdownImageSource(url: thumb, fullUrl: full, headers: headers);
+  }
+
+  if (raw.startsWith('/api/media/') || raw.startsWith('/api/ai/attachments/')) {
+    final url = absoluteBackendUrl(baseUrl, raw);
+    return MarkdownImageSource(url: url, fullUrl: url, headers: headers);
+  }
+
+  final uri = Uri.tryParse(raw);
+  if (uri == null ||
+      (uri.scheme != 'http' && uri.scheme != 'https') ||
+      uri.host.isEmpty) {
+    return null;
+  }
+  final backend = Uri.tryParse(baseUrl);
+  final isOwnBackend =
+      backend != null &&
+      backend.scheme == uri.scheme &&
+      backend.authority == uri.authority &&
+      (uri.path.startsWith('/api/media/') ||
+          uri.path.startsWith('/api/ai/attachments/'));
+  return MarkdownImageSource(
+    url: raw,
+    fullUrl: raw,
+    headers: isOwnBackend ? headers : const {},
+  );
 }
 
 /// 程序自己发起的滚动（贴底跟随 / 回到最新消息 / 换会话的落位）有几层在跑。
@@ -2433,6 +2512,24 @@ class _MessageBubble extends StatelessWidget {
     required this.mediaPosterUrlOf,
   });
 
+  /// 助手正文里的 `![说明](media:<id>)` / `attachment:<id>` / 外链图片走这里。
+  ///
+  /// 本轮的画廊产物先用与下方入口卡同一份 `nsfwMediaIds`；引用旧产物时
+  /// 由 Store 向后端确认是否要打码。外链不携带配对令牌，避免把本机凭据发给任意图床。
+  MarkdownImageSource? _resolveMarkdownImage(MdImage image) {
+    return resolveAiMarkdownImage(
+      image,
+      baseUrl: store.baseUrl,
+      headers: attachmentPreviewHeaders(),
+      mediaThumbUrlOf: mediaThumbUrlOf,
+      mediaFileUrlOf: store.mediaFileUrlFor,
+      attachmentThumbUrlOf: thumbUrlOf,
+      attachmentFileUrlOf: fileUrlOf,
+      nsfwMediaIds: producedNsfwMediaIds.toSet(),
+      mediaNsfwLookup: store.mediaIsNsfw,
+    );
+  }
+
   /// 气泡正文的有序块：思考 / 正文 / 工具卡 / **环节组**，顺序 = `parts` 的顺序（= 消息获取顺序）。
   ///
   /// **严格按照消息到达顺序**排列，不将最终回复放在最终思考之前：
@@ -2511,6 +2608,7 @@ class _MessageBubble extends StatelessWidget {
               visible,
               style: theme.textTheme.bodyMedium,
               selectable: false,
+              imageResolver: _resolveMarkdownImage,
             ),
           );
         }
@@ -2939,6 +3037,7 @@ class _MessageBubble extends StatelessWidget {
                           m.text,
                           style: theme.textTheme.bodyMedium,
                           selectable: false,
+                          imageResolver: _resolveMarkdownImage,
                         ),
                 // 「AI 正在生成」：**显示在该气泡自身的底部**，且只有一个转圈动画
                 // （不放在页面底部，只显示在正在生成的气泡底部）。
