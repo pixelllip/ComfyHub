@@ -151,7 +151,6 @@ class _AskCardState extends State<_AskCard> {
     final showBody = !answered || _expanded;
 
     return Container(
-      margin: const EdgeInsets.only(bottom: 6),
       padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
       // 提问卡嵌在**助手气泡里**，而气泡本身就是 `raised` 面，[raisedBox] 会算出
       // "同色、不用画线"—— 2026-12-12 用户报"提问卡片需要外部边界，之前有，某次
@@ -530,7 +529,6 @@ class _AskFollowUpCardState extends State<_AskFollowUpCard> {
     final color = theme.colorScheme.tertiary;
 
     return Container(
-      margin: const EdgeInsets.only(bottom: 6),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(10),
         border: Border.all(color: color.withValues(alpha: 0.55)),
@@ -793,7 +791,6 @@ class _AskFollowUpCardState extends State<_AskFollowUpCard> {
   Widget _recordCard(ThemeData theme) {
     final color = theme.colorScheme.primary;
     return Container(
-      margin: const EdgeInsets.only(bottom: 6),
       // 记录卡也在助手气泡里：与提问卡同一套嵌套边界（见 [AppSurfaces.nestedBox]），
       // 同色的 `raised` 在深色下会让它和气泡糊成一片。
       decoration: AppSurfaces.nestedBox(

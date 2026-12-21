@@ -3228,17 +3228,14 @@ class _MessageBubble extends StatelessWidget {
         kind == 'gallery_media' && snapshot is Map && snapshot['id'] != null
         ? '${snapshot['id']}'
         : name;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
-      child: Align(
-        alignment: Alignment.centerLeft,
-        child: InputChip(
-          key: ValueKey('mention-$kind-$keyPart'),
-          avatar: Icon(icon, size: 16),
-          label: Text('$label · $name'),
-          visualDensity: VisualDensity.compact,
-          onPressed: () => _showMentionSnapshot(context, kind, name, payload),
-        ),
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: InputChip(
+        key: ValueKey('mention-$kind-$keyPart'),
+        avatar: Icon(icon, size: 16),
+        label: Text('$label · $name'),
+        visualDensity: VisualDensity.compact,
+        onPressed: () => _showMentionSnapshot(context, kind, name, payload),
       ),
     );
   }
@@ -3360,43 +3357,40 @@ class _MessageBubble extends StatelessWidget {
     );
   }
 
-  Widget _toolCard(AiToolCallState call) => Padding(
-    padding: const EdgeInsets.only(top: 8),
-    // 提问渲染为**提问卡而非工具卡**：一个是"等待批准"，
-    // 一个是"等待回答"，混在一起会被理解为点击即批准。
-    child: call.allQuestions.isNotEmpty
-        // 结尾提问（`ask_follow_up`）：非阻塞的变种 —— 问题贴在这一轮末尾，
-        // 卡片自己就是作答入口；提交后拼一条用户消息、开下一轮。
-        ? (call.name == 'ask_follow_up'
-              ? _AskFollowUpCard(
-                  key: ValueKey('ask-follow-up-${message.id}-${call.callId}'),
-                  questions: call.allQuestions,
-                  apiBase: apiBase,
-                  store: store,
-                  submitText: call.submitText,
-                  // 这一轮还在生成 / 还在发送时不能提交（要等它结束）
-                  enabled: !sending,
-                  // 用户已经往下问了：旧提问默认收成一行
-                  superseded: superseded,
-                )
-              : _AskCard(
-                  key: ValueKey('${message.id}-${call.callId}'),
-                  // 整张卡（同组的所有题）——多问改造后只给一题会让别的题在界面上消失
-                  questions: call.allQuestions,
-                  apiBase: apiBase,
-                  onAnswer: onAnswerQuestion,
-                  onSkip: onSkipQuestion,
-                  // "自己输入答案"一行将焦点交给底部被接管的输入框
-                  onFocusAnswer: onFocusAskAnswer,
-                ))
-        : _ToolCallCard(
-            key: ValueKey('${message.id}-${call.callId}'),
-            call: call,
-            category: toolCategoryOf(call.name),
-            onApprove: onApprove,
-            onDeny: onDeny,
-          ),
-  );
+  // 提问渲染为**提问卡而非工具卡**：一个是"等待批准"，
+  // 一个是"等待回答"，混在一起会被理解为点击即批准。
+  Widget _toolCard(AiToolCallState call) => call.allQuestions.isNotEmpty
+      // 结尾提问（`ask_follow_up`）：非阻塞的变种 —— 问题贴在这一轮末尾，
+      // 卡片自己就是作答入口；提交后拼一条用户消息、开下一轮。
+      ? (call.name == 'ask_follow_up'
+            ? _AskFollowUpCard(
+                key: ValueKey('ask-follow-up-${message.id}-${call.callId}'),
+                questions: call.allQuestions,
+                apiBase: apiBase,
+                store: store,
+                submitText: call.submitText,
+                // 这一轮还在生成 / 还在发送时不能提交（要等它结束）
+                enabled: !sending,
+                // 用户已经往下问了：旧提问默认收成一行
+                superseded: superseded,
+              )
+            : _AskCard(
+                key: ValueKey('${message.id}-${call.callId}'),
+                // 整张卡（同组的所有题）——多问改造后只给一题会让别的题在界面上消失
+                questions: call.allQuestions,
+                apiBase: apiBase,
+                onAnswer: onAnswerQuestion,
+                onSkip: onSkipQuestion,
+                // "自己输入答案"一行将焦点交给底部被接管的输入框
+                onFocusAnswer: onFocusAskAnswer,
+              ))
+      : _ToolCallCard(
+          key: ValueKey('${message.id}-${call.callId}'),
+          call: call,
+          category: toolCategoryOf(call.name),
+          onApprove: onApprove,
+          onDeny: onDeny,
+        );
 
   @override
   Widget build(BuildContext context) {
@@ -3606,7 +3600,7 @@ class _MessageBubble extends StatelessWidget {
                 // 本来就是同一批产物），所以多一个「查看工作流」按钮。
                 if (producedMediaIds.isNotEmpty || producedPromptIds.isNotEmpty)
                   Padding(
-                    padding: const EdgeInsets.only(top: 8),
+                    padding: const EdgeInsets.only(top: 4),
                     child: _ProducedMediaCard(
                       mediaIds: producedMediaIds,
                       nsfwMediaIds: producedNsfwMediaIds,
@@ -3619,7 +3613,7 @@ class _MessageBubble extends StatelessWidget {
                   ),
                 if (m.status == 'cancelled')
                   Padding(
-                    padding: const EdgeInsets.only(top: 6),
+                    padding: const EdgeInsets.only(top: 4),
                     child: Row(
                       children: [
                         Icon(
@@ -3679,7 +3673,7 @@ class _MessageBubble extends StatelessWidget {
   }) {
     final reason = (failure?.display ?? '').trim();
     return Padding(
-      padding: const EdgeInsets.only(top: 6),
+      padding: const EdgeInsets.only(top: 4),
       child: Row(
         children: [
           Icon(Icons.error_outline, size: 15, color: theme.colorScheme.error),
@@ -3844,25 +3838,29 @@ class _ToolCallCardState extends State<_ToolCallCard> {
     };
 
     final nativeBody = _buildToolBody(context, theme, call, color);
-    return Container(
-      margin: const EdgeInsets.only(bottom: 6),
+    Widget shell(Widget child) => Container(
       padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
       decoration: AppSurfaces.raisedBox(
         theme,
         borderRadius: AppShapes.of(context).smallRadius,
       ),
-      child: call.hasSkillSnapshot
-          ? _buildSkillSnapshotBody(context, theme, call, color)
-          : _toolCardA2uiBody(
-              call: call,
-              category: widget.category,
-              expanded: _expanded,
-              busy: _busy,
-              onToggle: _toggleDetail,
-              onApprove: () => unawaited(_resolve(approve: true)),
-              onDeny: () => unawaited(_resolve(approve: false)),
-              fallback: nativeBody,
-            ),
+      child: child,
+    );
+    if (call.hasSkillSnapshot) {
+      return shell(_buildSkillSnapshotBody(context, theme, call, color));
+    }
+    // A2UI 的 ToolCardShell 自己就是卡壳（padding + 底色）；只有退回原生
+    // fallback 时才需要 `shell`。再包一层会把同一张卡垫两遍，卡片之间凭空
+    // 多出二十多像素的「块间空档」。
+    return _toolCardA2uiBody(
+      call: call,
+      category: widget.category,
+      expanded: _expanded,
+      busy: _busy,
+      onToggle: _toggleDetail,
+      onApprove: () => unawaited(_resolve(approve: true)),
+      onDeny: () => unawaited(_resolve(approve: false)),
+      fallback: shell(nativeBody),
     );
   }
 
@@ -4687,32 +4685,29 @@ class _StepGroupState extends State<_StepGroup> {
         ),
       ],
     );
-    return Padding(
-      padding: const EdgeInsets.only(top: 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // 有东西等处理时**不给点**：点也只会立刻弹回来，反而让人以为按钮坏了
-          _hasPendingWork
-              ? Tooltip(message: '这一组里有等你处理的调用，不能折叠', child: header)
-              : AppPressable(
-                  borderRadius: BorderRadius.circular(6),
-                  onTap: () => setState(() => _userExpanded = !_userExpanded),
-                  child: header,
-                ),
-          if (expanded)
-            // 收起时**整块不建**（与"思考过程"同一条：展开的 20 张工具卡不该留在树里）
-            Padding(
-              padding: const EdgeInsets.only(left: 15),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  for (final call in widget.calls) widget.buildCard(call),
-                ],
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // 有东西等处理时**不给点**：点也只会立刻弹回来，反而让人以为按钮坏了
+        _hasPendingWork
+            ? Tooltip(message: '这一组里有等你处理的调用，不能折叠', child: header)
+            : AppPressable(
+                borderRadius: BorderRadius.circular(6),
+                onTap: () => setState(() => _userExpanded = !_userExpanded),
+                child: header,
               ),
+        if (expanded)
+          // 收起时**整块不建**（与"思考过程"同一条：展开的 20 张工具卡不该留在树里）
+          Padding(
+            padding: const EdgeInsets.only(left: 15),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (final call in widget.calls) widget.buildCard(call),
+              ],
             ),
-        ],
-      ),
+          ),
+      ],
     );
   }
 }
@@ -4810,77 +4805,72 @@ class _ReasoningPanelState extends State<_ReasoningPanel> {
         ? ''
         // 生成中看"末尾一行"（现在想到哪了）；结束后看开头（这段在讲什么）。
         : summaryOf(widget.text, fromEnd: widget.streaming);
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // 整行可点：命中区从"思考过程 思考中…"这几个字扩大到整行 + 摘要。
-          // 以前只有那一小截文字接手势，下面写着"点击展开完整思考过程"却点不动。
-          AppPressable(
-            key: const Key('ai-reasoning-toggle'),
-            onTap: () => setState(() => _expanded = !_expanded),
-            borderRadius: BorderRadius.circular(6),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisSize: MainAxisSize.max,
-                    children: [
-                      Icon(
-                        _expanded ? Icons.expand_less : Icons.expand_more,
-                        size: 16,
-                        color: theme.colorScheme.outline,
-                      ),
-                      Icon(
-                        Icons.psychology_outlined,
-                        size: 14,
-                        color: theme.colorScheme.outline,
-                      ),
-                      const SizedBox(width: 4),
-                      Text('思考过程', style: label),
-                      if (widget.streaming) ...[
-                        const SizedBox(width: 6),
-                        // 这里**不用** CircularProgressIndicator：无限动画会让
-                        // `pumpAndSettle` 永远等下去，而且一屏好几个转圈也很吵。
-                        Text('思考中…', style: label),
-                      ],
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // 整行可点：命中区从"思考过程 思考中…"这几个字扩大到整行 + 摘要。
+        // 以前只有那一小截文字接手势，下面写着"点击展开完整思考过程"却点不动。
+        AppPressable(
+          key: const Key('ai-reasoning-toggle'),
+          onTap: () => setState(() => _expanded = !_expanded),
+          borderRadius: BorderRadius.circular(6),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.max,
+                  children: [
+                    Icon(
+                      _expanded ? Icons.expand_less : Icons.expand_more,
+                      size: 16,
+                      color: theme.colorScheme.outline,
+                    ),
+                    Icon(
+                      Icons.psychology_outlined,
+                      size: 14,
+                      color: theme.colorScheme.outline,
+                    ),
+                    const SizedBox(width: 4),
+                    Text('思考过程', style: label),
+                    if (widget.streaming) ...[
+                      const SizedBox(width: 6),
+                      // 这里**不用** CircularProgressIndicator：无限动画会让
+                      // `pumpAndSettle` 永远等下去，而且一屏好几个转圈也很吵。
+                      Text('思考中…', style: label),
                     ],
-                  ),
-                  if (!_expanded && summary.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(left: 20, top: 2),
-                      child: Text(
-                        summary,
-                        // 固定一行：流式时摘要长短一直在变，两行会在一 /
-                        // 两行之间跳，气泡高度也跟着每次刷新起伏。
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          color: theme.colorScheme.outline.withValues(
-                            alpha: 0.85,
-                          ),
-                        ),
+                  ],
+                ),
+                if (!_expanded && summary.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 20, top: 2),
+                    child: Text(
+                      summary,
+                      // 固定一行：流式时摘要长短一直在变，两行会在一 /
+                      // 两行之间跳，气泡高度也跟着每次刷新起伏。
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: theme.colorScheme.outline.withValues(alpha: 0.85),
                       ),
                     ),
-                ],
-              ),
+                  ),
+              ],
             ),
           ),
-          if (_expanded)
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 320),
-              // 收起时**整段不建**（不是 Opacity/Offstage）：长思考的文本量不小，
-              // 折叠状态不该还把它留在 widget 树里。
-              child: _StreamingReasoning(
-                text: widget.text,
-                streaming: widget.streaming,
-              ),
+        ),
+        if (_expanded)
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 320),
+            // 收起时**整段不建**（不是 Opacity/Offstage）：长思考的文本量不小，
+            // 折叠状态不该还把它留在 widget 树里。
+            child: _StreamingReasoning(
+              text: widget.text,
+              streaming: widget.streaming,
             ),
-        ],
-      ),
+          ),
+      ],
     );
   }
 }

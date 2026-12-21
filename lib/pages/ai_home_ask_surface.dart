@@ -134,7 +134,6 @@ final a2ui_flutter.ComponentImplementation _askCardShellComponent =
       builder: (context, node, props, buildChild) {
         final theme = Theme.of(context);
         return Container(
-          margin: const EdgeInsets.only(bottom: 6),
           padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
           decoration: AppSurfaces.nestedBox(
             theme,
@@ -512,7 +511,6 @@ final a2ui_flutter.ComponentImplementation _askFollowUpShellComponent =
         final theme = Theme.of(context);
         final color = theme.colorScheme.tertiary;
         return Container(
-          margin: const EdgeInsets.only(bottom: 6),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(10),
             border: Border.all(color: color.withValues(alpha: 0.55)),
@@ -949,7 +947,6 @@ Widget _askFollowUpRecordView(
 }) {
   final color = theme.colorScheme.primary;
   return Container(
-    margin: const EdgeInsets.only(bottom: 6),
     decoration: AppSurfaces.nestedBox(
       theme,
       borderRadius: AppShapes.of(context).smallRadius,

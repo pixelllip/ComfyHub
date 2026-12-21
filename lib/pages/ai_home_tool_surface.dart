@@ -89,7 +89,6 @@ final a2ui_flutter.ComponentImplementation _toolCardShellComponent =
       builder: (context, node, props, buildChild) {
         final theme = Theme.of(context);
         return Container(
-          margin: const EdgeInsets.only(bottom: 6),
           padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
           decoration: AppSurfaces.raisedBox(
             theme,
