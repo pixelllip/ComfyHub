@@ -28,6 +28,12 @@ use crate::web::routes::{ApiError, AppState};
 
 /// 一张提问卡最多几个问题（Kotlin `ToolContext.MAX_QUESTIONS_PER_CARD`，上限为 5）。
 pub const MAX_QUESTIONS_PER_CARD: usize = 5;
+/// 一条提问正文的字符上限（2026-12-21）。
+///
+/// 真库出现过 1996 字的退化问题：模型把选项写进了 `question`，正文循环成
+/// 「谢谢。多谢。好的。行了。收到。」—— 原样落库、原样铺满屏幕。超限直接拒，
+/// 让模型重写；选项归 `options`，正文只问一句。
+pub const MAX_QUESTION_CHARS: usize = 500;
 /// 一窗（一次回复）最多开几张提问卡（2026-12-13：该问就问，但一轮只开一张，避免连环弹卡）。
 pub const MAX_ASK_CARDS_PER_WINDOW: i64 = 1;
 /// 一次 Run 中因"完成作答"重置工具预算的最大次数。

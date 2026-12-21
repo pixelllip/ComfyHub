@@ -2,7 +2,8 @@
 //
 // 规则分两层：
 //
-// ① **壳层永远在正文后面**：navigation 比正文暗（浅色 Low / 深色 Lowest）。
+// ① **壳层永远在正文后面**：navigation 比正文暗（浅色 High / 深色 Lowest），
+//    且浅色也要跨过 minSeparation（原先 Low 对 surface 只有约 1.05，几乎分不开）。
 //    它是窗口最外圈的导航栏，要"退到后面"，不跟容器序列走。
 // ② **面上的角色按"离正文的步数"**，两套主题步数相同，方向由配色序列给出：
 //      0 步  content = surface
@@ -38,12 +39,32 @@ void main() {
     });
     expect(
       AppSurfaces.navigation(themes[Brightness.light]!.colorScheme),
-      themes[Brightness.light]!.colorScheme.surfaceContainerLow,
+      themes[Brightness.light]!.colorScheme.surfaceContainerHigh,
+      reason: '浅色导航栏要取比正文深两档的 High，才和正文分得开',
     );
     expect(
       AppSurfaces.navigation(themes[Brightness.dark]!.colorScheme),
       themes[Brightness.dark]!.colorScheme.surfaceContainerLowest,
       reason: '深色里唯一比 surface 更暗的容器档就是 Lowest',
+    );
+  });
+
+  test('浅色导航栏靠颜色本身与正文分开（跨过对比度门槛）', () {
+    final light = themes[Brightness.light]!.colorScheme;
+    final gap = AppSurfaces.contrastRatio(
+      AppSurfaces.navigation(light),
+      AppSurfaces.content(light),
+    );
+    expect(
+      gap,
+      greaterThanOrEqualTo(AppSurfaces.minSeparation),
+      reason: '导航栏与正文的对比度 $gap 低于门槛，浅色下又会糊成一片',
+    );
+    // 浅色导航栏也要和并列的二级面板（Low）分开，不能同色连成一片。
+    expect(
+      AppSurfaces.navigation(light),
+      isNot(AppSurfaces.sidebar(light)),
+      reason: '导航栏与侧栏同色时，两块相邻区域会连成一片',
     );
   });
 

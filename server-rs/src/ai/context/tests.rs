@@ -65,7 +65,7 @@ fn assistant_with_tool_result(seq: i64, name: &str, result: &str) -> AiMessageDt
 #[test]
 fn 大工具结果按收起后的长度估算() {
     let big = "规".repeat(crate::ai::tool_collapse::CHARS * 3);
-    let message = assistant_with_tool_result(1, "load_skill", &big);
+    let message = assistant_with_tool_result(1, "read_file", &big);
     let estimated = estimate_message(&message);
     assert!(
         estimated < crate::ai::tool_collapse::CHARS * 2,
@@ -75,6 +75,13 @@ fn 大工具结果按收起后的长度估算() {
     assert!(
         estimated > crate::ai::tool_collapse::HEAD,
         "也不能小到把开头那一段忘了算：{estimated}"
+    );
+
+    // 2026-12-21：`load_skill` 正文是会话级 sticky（不再被收起），估算也要按全文。
+    let skill = assistant_with_tool_result(3, "load_skill", &big);
+    assert!(
+        estimate_message(&skill) > big.chars().count(),
+        "已加载的 Skill 正文不再收起，估算就必须按全文"
     );
 
     // 豁免的工具（用户的话）仍然按全文算 —— 它真的会整段发出去。
@@ -198,6 +205,10 @@ fn 超预算丢最旧的整条并如实报数() {
     assert!(
         note.contains("没出现不代表没发生"),
         "必须明确告诉模型：没看到 ≠ 不存在（{note}）"
+    );
+    assert!(
+        note.contains("read_history"),
+        "要告诉模型怎么把早期原文取回来：{note}"
     );
 }
 

@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart' show FilteringTextInputFormatter;
 
 import '../core/theme.dart';
 import '../models/ai_models.dart';
@@ -869,6 +870,10 @@ class AiModelEdit {
     Map<String, String>? thinkingEfforts,
     String? thinkingFormat,
     bool clearThinkingFormat = false,
+    int? contextWindow,
+    int? maxOutputTokens,
+    bool clearContextWindow = false,
+    bool clearMaxOutputTokens = false,
     bool manual = false,
   }) => AiModel(
     providerId: m.providerId,
@@ -884,8 +889,12 @@ class AiModelEdit {
     thinkingFormat: clearThinkingFormat
         ? null
         : (thinkingFormat ?? m.thinkingFormat),
-    contextWindow: m.contextWindow,
-    maxOutputTokens: m.maxOutputTokens,
+    contextWindow: clearContextWindow
+        ? null
+        : (contextWindow ?? m.contextWindow),
+    maxOutputTokens: clearMaxOutputTokens
+        ? null
+        : (maxOutputTokens ?? m.maxOutputTokens),
     maxAttachmentCount: m.maxAttachmentCount,
     // 手动修改过能力时标记为 manual（AIH-011：来源需可见）
     capabilitySource: manual ? 'manual' : m.capabilitySource,
@@ -958,8 +967,47 @@ class AiModelEditorDialog extends StatefulWidget {
 
 class _AiModelEditorDialogState extends State<AiModelEditorDialog> {
   late AiModel _m = widget.model;
+  late final TextEditingController _contextWindow = TextEditingController(
+    text: widget.model.contextWindow?.toString() ?? '',
+  );
+  late final TextEditingController _maxOutputTokens = TextEditingController(
+    text: widget.model.maxOutputTokens?.toString() ?? '',
+  );
+
+  @override
+  void dispose() {
+    _contextWindow.dispose();
+    _maxOutputTokens.dispose();
+    super.dispose();
+  }
 
   void _update(AiModel next) => setState(() => _m = next);
+
+  /// 只接受正整数；清空 = 不声明（上下文窗口退回保守默认值）。
+  void _setLimit(
+    TextEditingController controller,
+    String raw, {
+    required bool contextWindow,
+  }) {
+    final trimmed = raw.trim();
+    final value = trimmed.isEmpty ? null : int.tryParse(trimmed);
+    if (trimmed.isNotEmpty && (value == null || value <= 0)) return;
+    _update(
+      contextWindow
+          ? AiModelEdit.copy(
+              _m,
+              contextWindow: value,
+              clearContextWindow: value == null,
+              manual: true,
+            )
+          : AiModelEdit.copy(
+              _m,
+              maxOutputTokens: value,
+              clearMaxOutputTokens: value == null,
+              manual: true,
+            ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1008,6 +1056,56 @@ class _AiModelEditorDialogState extends State<AiModelEditorDialog> {
                         : (on) => _update(
                             AiModelEdit.copy(_m, tools: on, manual: true),
                           ),
+                  ),
+                ],
+              ),
+              const Divider(height: 24),
+              Text('上下文与输出', style: theme.textTheme.titleSmall),
+              const SizedBox(height: 6),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: TextFormField(
+                      key: const Key('model-context-window'),
+                      controller: _contextWindow,
+                      enabled: !busy,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [
+                        FilteringTextInputFormatter.digitsOnly,
+                      ],
+                      decoration: const InputDecoration(
+                        labelText: '上下文窗口（tokens）',
+                        helperText: '留空按 128K 保守估算；填上模型的真实窗口更准',
+                        helperMaxLines: 2,
+                        isDense: true,
+                      ),
+                      onChanged: (raw) =>
+                          _setLimit(_contextWindow, raw, contextWindow: true),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: TextFormField(
+                      key: const Key('model-max-output-tokens'),
+                      controller: _maxOutputTokens,
+                      enabled: !busy,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [
+                        FilteringTextInputFormatter.digitsOnly,
+                      ],
+                      decoration: const InputDecoration(
+                        labelText: '输出上限（tokens）',
+                        helperText: '留空按 4096 预留',
+                        helperMaxLines: 2,
+                        isDense: true,
+                      ),
+                      onChanged: (raw) => _setLimit(
+                        _maxOutputTokens,
+                        raw,
+                        contextWindow: false,
+                      ),
+                    ),
                   ),
                 ],
               ),

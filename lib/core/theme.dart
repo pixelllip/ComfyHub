@@ -173,16 +173,19 @@ class AppShapes extends ThemeExtension<AppShapes> {
 ///
 /// | 角色 | 离正文 | 浅色 | 深色 |
 /// | --- | --- | --- | --- |
-/// | [navigation] | 后面一档（永远更暗） | `Low` | `Lowest` |
+/// | [navigation] | 后面两档（永远更暗） | `High` | `Lowest` |
 /// | [band] / [sidebar] | 1 步 | `Low` | `Low` |
 /// | [fill] | 2 步 | `Container` | `Container` |
 /// | [raised] | 最远一步（永远更亮） | `Lowest`（白） | `High`（卡片档） |
 /// | [content] | 0 | `surface` | `surface` |
 ///
 /// [navigation] 单独一条：它是**壳层**（窗口最外圈的导航栏），在观感上要退到正文
-/// 后面，所以不跟着容器序列走，永远取比正文更暗的一档。深色里比 `surface` 更暗的
-/// 容器只有 `surfaceContainerLowest`（4 对 6），这是 M3 给的余量上限 —— 想再暗就
-/// 只能是纯黑，和正文的差异也只会从 1.04 走到 1.13，不值得为它离开配色方案。
+/// 后面，所以不跟着容器序列走，永远取比正文更暗的一档。浅色原先取 `Low`（96 对 98），
+/// 对比度只有约 1.05，2026-12-21 用户报"浅色下导航栏与其他区域分不开"—— 改为
+/// `High`（92 对 98，约 1.17），跨过 [minSeparation] 门槛，靠颜色本身就分得开。
+/// 深色里比 `surface` 更暗的容器只有 `surfaceContainerLowest`（4 对 6），这是 M3 给的
+/// 余量上限；深色导航栏与正文之间还有侧栏 / 卡片等更亮的面衬托，用户确认观感无问题，
+/// 这里**保持深色不动**。
 ///
 /// 浅色的 [raised] 是唯一"反着走"的一档：容器序列里没有比 `surface` 更亮的面，
 /// 只有白（`surfaceContainerLowest`）。这也是它这一档只比页面亮约 1.03 的原因。
@@ -212,11 +215,13 @@ class AppSurfaces {
 
   /// 一级导航所在的整条（左侧 `NavigationRail` / 手机底部导航）。
   ///
-  /// 壳层，**永远比正文暗一档**：浅色取 `Low`(96)，深色取 `Lowest`(4)。
-  /// 深色里它与会话列表 / 右侧面板（`Low`，10）差 6 个 tone，两块不会连成一片。
+  /// 壳层，**永远比正文暗**：浅色取 `High`(92)，深色取 `Lowest`(4)。
+  /// 浅色从 `Low`(96) 换成 `High`(92) 是为了让导航栏与正文的对比度过 [minSeparation]
+  /// （96 对 98 只有约 1.05，浅色下几乎看不出分区）；深色里它与会话列表 / 右侧面板
+  /// （`Low`，10）差 6 个 tone，两块不会连成一片。
   static Color navigation(ColorScheme scheme) =>
       scheme.brightness == Brightness.light
-      ? scheme.surfaceContainerLow
+      ? scheme.surfaceContainerHigh
       : scheme.surfaceContainerLowest;
 
   /// 正文顶部的工具条（搜索、页签、筛选条件）。离正文 1 步，与侧栏同档。

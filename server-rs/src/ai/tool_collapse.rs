@@ -16,7 +16,9 @@
 //!
 //! 1. 超过 [`CHARS`] 字符才算"大"；
 //! 2. 收起来只留开头 [`HEAD`] 字符 + 一句取回方式；
-//! 3. [`EXEMPT`] 里的工具不收：那是**用户的话**与**这一跑的状态**，收了模型没法接着做；
+//! 3. [`EXEMPT`] 里的工具不收：那是**用户的话**、**这一跑的状态**与**会话级 sticky 的
+//!    Skill 正文**，收了模型没法接着做（2026-12-21：`load_skill` 正文原来只活一轮，
+//!    下一轮就被收成 800 字头，模型只能每轮重读整份正文 —— 见 `docs/ai-tools-and-skills.md`）；
 //! 4. 结果是 `content` 的**纯函数**（不看轮次 / 时间），所以实时请求与下一跑回填
 //!    逐字节相同 —— 前缀缓存不会因为"什么时候收"而断；
 //! 5. **取回方式必须真的可用**：只有**只读、幂等**的工具才许写"重新调用它"
@@ -40,8 +42,16 @@ pub const CHARS: usize = 4_000;
 /// 一次中型工具结果的大半。与 [`CHARS`] 一起改，估算走同一函数。
 pub const HEAD: usize = 800;
 
-/// 不降级的工具：用户的话（提问 / 追问的作答）与这一跑的状态。
-pub const EXEMPT: [&str; 3] = ["ask_user_question", "ask_follow_up", "session_state"];
+/// 不降级的工具：用户的话（提问 / 追问的作答）、这一跑的状态与已加载的 Skill 正文。
+///
+/// `load_skill`（2026-12-21）：它的正文是**会话级 sticky**——同一会话里读过一次，
+/// 后续请求仍然带着全文；不再被收成 800 字头，模型也就不必每轮重读一遍。
+pub const EXEMPT: [&str; 4] = [
+    "ask_user_question",
+    "ask_follow_up",
+    "session_state",
+    "load_skill",
+];
 
 /// 这个名字的工具要不要豁免降级。
 pub fn is_exempt(name: &str) -> bool {
@@ -87,6 +97,7 @@ pub const RETRY_SAFE: &[&str] = &[
     "list_dir",
     "list_skills",
     "load_skill",
+    "read_history",
     "read_file",
     "read_skill_file",
     "recall_memory",

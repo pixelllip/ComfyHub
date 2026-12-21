@@ -451,15 +451,35 @@ async fn run_once(
         bundle_chosen,
     );
     let active_bundle_block = crate::ai::skill_bundles::runtime_prompt(&active_bundles);
+    // ⚠ 只有**必载档**进这张表（2026-12-21）：默认档（如 `three-view-prompt`）不再被
+    // 宿主当成每轮必读 —— 用户只是说了一句"提示词"，模型也被逼着加载三视图写法，
+    // 真实会话里模型两次明说它不适用。默认 / 可选只出现在本轮提示里，按需取用。
     let mut bundle_required_names: Vec<String> = Vec::new();
     for bundle in &active_bundles {
-        for name in &bundle.enabled {
+        for name in &bundle.required {
             if !bundle_required_names.contains(name) {
                 bundle_required_names.push(name.clone());
             }
         }
     }
     let bundle_required_names = bundle_required_names;
+    // 必载项当前磁盘版本的正文指纹：宿主判"会话里读过的是不是这一版"要用。
+    // 读不到（文件刚被删 / 损坏）就不放行，仍按"这一跑没加载"处理。
+    let (skill_builtin_root, skill_user_root) = {
+        let storage_ai = storage.join("ai");
+        (
+            state.project_root().join("skills").join("builtin"),
+            storage_ai.join("skills"),
+        )
+    };
+    let bundle_required_digests: Vec<(String, Option<String>)> = bundle_required_names
+        .iter()
+        .map(|name| {
+            let digest = crate::ai::skills::read_body(&skill_builtin_root, &skill_user_root, name)
+                .map(|found| found.digest);
+            (name.clone(), digest)
+        })
+        .collect();
     // Skills 目录投影：当前目录和最近一次发布比 digest，变了才追加一条。
     // 持久化失败时退回旧的"目录写进系统提示"路径（并如实打日志），不让模型裸奔。
     let catalog_anchor = run
@@ -970,6 +990,8 @@ async fn run_once(
     let mut empty_follow_up_nudges = 0usize;
     // 命中的组合启用的 Skill 还没读到、模型却想直接收尾时，宿主最多再要一轮。
     let mut bundle_load_nudges = 0usize;
+    // 自检闸门还没过完、模型却想直接收尾时，宿主最多再要一轮（2026-12-21）。
+    let mut gate_nudges = 0usize;
     // 上游把连接掐断过几次（**只用于断流续写**，与工具轮数 / 输出上限续写分开计）。
     let mut stream_restarts = 0usize;
     let mut budget_exhausted = false;
@@ -1535,11 +1557,19 @@ async fn run_once(
             // 默认 Skill 组合命中后，启用的那几份正文必须先读到。这件事不能只靠
             // 提示词自觉：模型偶尔会跳过 load_skill 直接给完整回答。这里由宿主检查；
             // 没读完就把它已经说的那段留作上下文，再要一轮去补加载（不丢已说出口的字）。
-            let missing_bundle_skills: Vec<String> = bundle_required_names
-                .iter()
-                .filter(|name| !session.has_loaded_skill(name))
-                .cloned()
-                .collect();
+            // 2026-12-21：必载闸门改看**会话级** loadedSkills + 正文指纹。
+            // 以前只查 per-Run 的 `session.has_loaded_skill`，Run 一结束就清空，
+            // 下一个 Run 即使同一个会话已经读过同一版正文也被要求重读。
+            // 本 Run 刚加载过的仍以内存为准；否则读磁盘状态，指纹与当前 Skill 文件一致才算。
+            let (run_state_snapshot, _) = crate::ai::session_state::read(
+                &crate::ai::session_state::dir(&storage.join("ai")),
+                &conversation_id,
+            );
+            let missing_bundle_skills = missing_required_skills(
+                &bundle_required_digests,
+                |name| session.has_loaded_skill(name),
+                &run_state_snapshot,
+            );
             if !missing_bundle_skills.is_empty() {
                 if bundle_load_nudges < MAX_BUNDLE_LOAD_NUDGES {
                     bundle_load_nudges += 1;
@@ -1571,6 +1601,40 @@ async fn run_once(
                     &sink,
                     &bundle_load_giveup_note(&missing_bundle_skills),
                 )?;
+            }
+            // 2026-12-21：自检闸门没过完就想收尾 → 再要一轮。
+            // 以前闸门只在 `comfy_submit` 入口拦：只写文本、不提交出图时，
+            // 3 个闸门 0/3 也能一路标成 done 交付。计划全 done 的拦截在
+            // `session_state` 写入侧；这里补上没有计划 / 不更新计划的情况。
+            let pending_gates: Vec<String> = run_state_snapshot
+                .pending_gates()
+                .map(|gate| gate.label.clone())
+                .collect();
+            if !pending_gates.is_empty() && gate_nudges < MAX_GATE_NUDGES {
+                gate_nudges += 1;
+                let (partial, partial_reasoning) = {
+                    let mut guard = sink.lock().unwrap_or_else(|e| e.into_inner());
+                    let reasoning = guard.seal_reasoning_part();
+                    (guard.text.clone(), reasoning)
+                };
+                if !partial.trim().is_empty() {
+                    trailing.push(ChatTurn {
+                        role: "assistant".into(),
+                        content: partial,
+                        reasoning: Some(partial_reasoning).filter(|r| !r.trim().is_empty()),
+                        ..Default::default()
+                    });
+                }
+                trailing.push(ChatTurn {
+                    role: "user".into(),
+                    content: gate_pending_nudge(
+                        &pending_gates,
+                        run_state_snapshot.passed_gates(),
+                        run_state_snapshot.gates.len(),
+                    ),
+                    ..Default::default()
+                });
+                continue;
             }
             // 这一轮完整跑完了（没有工具调用）：把本轮思考封为完整块，剩余正文由收尾落库。
             sink.lock()
@@ -2221,6 +2285,23 @@ fn bundle_load_giveup_note(missing: &[String]) -> String {
     format!(
         "\n\n（本轮组合启用的 Skill 仍未加载：{names}。上面的回答没有按这些规则核对；\
          可以再发一条消息让 AI 先加载它们。）"
+    )
+}
+
+/// 自检闸门没过完、模型却想收尾时补的一句（2026-12-21）。
+pub const MAX_GATE_NUDGES: usize = 1;
+
+fn gate_pending_nudge(pending: &[String], passed: usize, total: usize) -> String {
+    let names = pending
+        .iter()
+        .map(|label| format!("「{label}」"))
+        .collect::<Vec<_>>()
+        .join("、");
+    format!(
+        "（执行器检查：自检闸门只过了 {passed}/{total}，还没过的是 {names}。\
+         这不算完成：现在逐条过闸并调 `session_state(gates=[…])` 写一句证据（至少 8 字），\
+         然后按通过后的结论交付；如果确实过不了，就在**可见正文**里如实告诉用户哪几条没过、\
+         为什么，不要声称已经自检完成。）"
     )
 }
 
@@ -3854,9 +3935,7 @@ fn turns_of_with(
                         // 把缩略图直接挂到**本条用户消息**上，模型不必再先调一次工具。
                         // 只给最新一条用户消息附图：旧消息里的 mediaId 仍在正文里，
                         // 模型需要时能再调 `comfy_view_outputs`，不必每跑占满附图像素预算。
-                        if replay.inline_mentions
-                            && payload.get("kind").and_then(Value::as_str) == Some("gallery_media")
-                        {
+                        if replay.inline_mentions && payload.get("referenceImages").is_some() {
                             if let Some(batch) = crate::ai::reference_attach::plan(
                                 payload,
                                 replay.can_inline,
@@ -4135,6 +4214,37 @@ fn collapse_stale_tool_results(turns: &mut [ChatTurn]) {
         }
         turn.content = tool_collapse::collapsed(name, &turn.content);
     }
+}
+
+/// 必载 Skill 里还缺哪几份正文（2026-12-21）。
+///
+/// 判据：本 Run 已加载 → 不缺；否则看**会话级** `loadedSkills` 里有没有同名记录，
+/// 且记录的正文指纹与当前磁盘版本一致（指纹不同 = 装的是另一版，必须重读；
+/// 旧状态没有指纹 → 不能证明读过这一版，也按缺处理）。
+fn missing_required_skills(
+    required: &[(String, Option<String>)],
+    run_loaded: impl Fn(&str) -> bool,
+    state: &crate::ai::session_state::SessionState,
+) -> Vec<String> {
+    required
+        .iter()
+        .filter(|(name, digest)| {
+            if run_loaded(name) {
+                return false;
+            }
+            let loaded = state
+                .loaded_skills
+                .iter()
+                .find(|skill| &skill.name == name);
+            match (loaded, digest) {
+                (Some(skill), Some(current)) if !skill.digest.is_empty() => {
+                    skill.digest != *current
+                }
+                _ => true,
+            }
+        })
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 /// 历史里的工具结果 → 回填给上游的正文（②，2026-12-14）。

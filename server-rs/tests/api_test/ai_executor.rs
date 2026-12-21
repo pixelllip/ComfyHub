@@ -6,8 +6,9 @@ use super::common::*;
 
 /// **大工具结果"读过即降级"**（2026-12-14）：最新一轮完整，跨跑之后收成开头 + 取回方式。
 ///
-/// 现场：那个一跑 87 万输入 token 的会话里，`load_skill`（29,774 字符）与
-/// `search_style_cards`（21,043 字符）占了后续每轮上下文的一半以上 —— 而它们只是"读一次"。
+/// 现场：那个一跑 87 万输入 token 的会话里，大工具结果占了后续每轮上下文的一半以上
+/// —— 而它们只是"读一次"。（`load_skill` 自 2026-12-21 起是会话级 sticky，不参与
+/// 收起；这里用 `read_skill_file` 读一份大附件验证同一条接线。）
 ///
 /// 这条用例盯**接线**（规则与纯函数在 `executor/tests.rs` 的「旧的大工具结果降级…」）：
 /// 刚读到的那一轮必须完整（模型正要拿它干活），等到**又有一个 assistant 轮压在它后面**时
@@ -17,18 +18,30 @@ use super::common::*;
 async fn big_tool_results_collapse_after_the_next_round_but_not_before() {
     let state = state();
     seed_provider_and_model(&state);
-    // 一份够大的 skill 正文（> 阈值 8000 字符）
+    // 一份够大的 skill 附件（> 阈值 4000 字符）
     let (_, user_root) = skill_dirs(&state);
-    std::fs::create_dir_all(user_root.join("big-skill")).unwrap();
+    std::fs::create_dir_all(user_root.join("big-skill").join("references")).unwrap();
     let body = "写提示词的规则。".repeat(2_000);
     std::fs::write(
         user_root.join("big-skill").join("SKILL.md"),
-        format!("---\nname: big-skill\ndescription: 大正文\n---\n{body}"),
+        "---\nname: big-skill\ndescription: 大附件\n---\n正文很短。",
+    )
+    .unwrap();
+    std::fs::write(
+        user_root
+            .join("big-skill")
+            .join("references")
+            .join("big.md"),
+        &body,
     )
     .unwrap();
 
     let (base_url, gateway, seen) =
-        tool_call_then_reply_gateway("load_skill", r#"{"name":"big-skill"}"#.to_string()).await;
+        tool_call_then_reply_gateway(
+            "read_skill_file",
+            r#"{"name":"big-skill","path":"references/big.md"}"#.to_string(),
+        )
+        .await;
     point_at_gateway(&state, &base_url);
 
     // 第一跑：第 1 次请求 → load_skill；第 2 次请求带着完整结果收口
@@ -95,7 +108,7 @@ async fn big_tool_results_collapse_after_the_next_round_but_not_before() {
         "有新的 assistant 轮压上来之后，那份大正文必须收起来（每轮白背 1.5 万~4 万字符就是这次要治的病）"
     );
     assert!(
-        replay.contains("`load_skill`"),
+        replay.contains("`read_skill_file`"),
         "收起时要点名是哪个工具，模型才知道怎么取回"
     );
     assert!(
@@ -2563,6 +2576,9 @@ async fn skill_catalog_is_append_only_and_updates_before_the_next_run() {
 
 /// 默认 Skill 组合接入运行时（2026-12-20）：用户原话命中组后，启用的 Skill 被钉进本轮指令；
 /// 模型想跳过 `load_skill` 直接收口时，执行器用一次补加载回合拦住，不丢已经说出的正文。
+///
+/// 2026-12-21：宿主只强制**必载档**（`prompt-engine`）；默认档（`three-view-prompt`）
+/// 不再每轮必读 —— 用户只是说"提示词"时不再被逼着加载三视图写法。
 #[tokio::test]
 async fn matched_skill_bundle_requires_loading_enabled_skills_before_finishing() {
     let state = state();
@@ -2582,13 +2598,7 @@ async fn matched_skill_bundle_requires_loading_enabled_skills_before_finishing()
     let (base_url, gateway, seen) = scripted_recording_gateway(vec![
         // 第一轮故意不调工具，直接给最终回答：执行器应拦住并补一轮。
         vec![],
-        vec![
-            ("load_skill", r#"{"name":"prompt-engine"}"#.to_string()),
-            (
-                "load_skill",
-                r#"{"name":"three-view-prompt"}"#.to_string(),
-            ),
-        ],
+        vec![("load_skill", r#"{"name":"prompt-engine"}"#.to_string())],
         vec![],
     ])
     .await;
@@ -2614,7 +2624,7 @@ async fn matched_skill_bundle_requires_loading_enabled_skills_before_finishing()
     assert_eq!(
         raw.len(),
         3,
-        "被拦截的收口 → 加载两份正文 → 最终收口，应当正好三次上游请求"
+        "被拦截的收口 → 加载必载正文 → 最终收口，应当正好三次上游请求"
     );
     assert!(
         raw[0].contains("本轮命中的 Skill 组合")
@@ -2624,14 +2634,13 @@ async fn matched_skill_bundle_requires_loading_enabled_skills_before_finishing()
         "第一轮就要把宿主命中的组合与启用名单发给模型"
     );
     assert!(
-        raw[1].contains("本轮命中的 Skill 组合已经启用")
-            && raw[1].contains("prompt-engine")
-            && raw[1].contains("three-view-prompt"),
-        "模型跳过 load_skill 收口时，执行器要明确指出还缺哪几份正文"
+        raw[1].contains("本轮命中的 Skill 组合已经启用 `prompt-engine`，"),
+        "模型跳过 load_skill 收口时，执行器要明确指出还缺哪几份必载正文（默认档不强制）：{}",
+        raw[1]
     );
     assert!(
-        raw[2].contains("PROMPT_ENGINE_BODY") && raw[2].contains("THREE_VIEW_BODY"),
-        "补加载的正文必须真的回到下一轮上下文"
+        raw[2].contains("PROMPT_ENGINE_BODY") && !raw[2].contains("THREE_VIEW_BODY"),
+        "补加载的必载正文必须真的回到下一轮上下文；默认档没加载也不拦"
     );
     gateway.abort();
 }

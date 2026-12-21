@@ -511,6 +511,9 @@ pub struct ActiveSkillBundle {
     pub name: String,
     pub title: String,
     pub matched_triggers: Vec<String>,
+    /// 必载档展开后的具体名字（本机确实有的）。只有这些会被宿主强制要求先读到正文；
+    /// 默认 / 可选档不在这里（2026-12-21：默认档不再是"每轮必读"）。
+    pub required: Vec<String>,
     pub enabled: Vec<String>,
     pub missing_required: Vec<String>,
 }
@@ -546,11 +549,12 @@ pub fn active_for_input(
             .into_iter()
             .filter(|name| installed.iter().any(|installed_name| installed_name == name))
             .collect();
-        let (_, missing_required) = expand(&bundle, installed);
+        let (required, missing_required) = expand(&bundle, installed);
         active.push(ActiveSkillBundle {
             name: bundle.name,
             title: bundle.title,
             matched_triggers,
+            required,
             enabled,
             missing_required,
         });
@@ -622,6 +626,15 @@ pub fn runtime_prompt(active: &[ActiveSkillBundle]) -> String {
                 .join("、");
             out.push_str(&format!("  · 本轮启用：{names}。\n"));
         }
+        if !bundle.required.is_empty() {
+            let names = bundle
+                .required
+                .iter()
+                .map(|name| format!("`{name}`"))
+                .collect::<Vec<_>>()
+                .join("、");
+            out.push_str(&format!("  · 必载（必须读到正文）：{names}。\n"));
+        }
         if !bundle.missing_required.is_empty() {
             let names = bundle
                 .missing_required
@@ -635,8 +648,10 @@ pub fn runtime_prompt(active: &[ActiveSkillBundle]) -> String {
         }
     }
     out.push_str(
-        "\n本轮启用的这些 Skill 都必须先用 `load_skill` 取正文，再按正文执行；正文没到手之前\
-         不写提示词、不给方案、不提交出图。缺了必载项也照样先把这一情况说清楚。\n",
+        "\n标为「必载」的 Skill 必须先用 `load_skill` 取正文，再按正文执行；同一会话里已经\
+         加载过同一份正文（指纹相同）就直接沿用历史里的正文，不必重读。标为默认 / 可选的\
+         按任务需要取用，不要为了凑齐名单而加载不相关的 Skill。正文没到手之前不写提示词、\
+         不给方案、不提交出图。缺了必载项也照样先把这一情况说清楚。\n",
     );
     out
 }

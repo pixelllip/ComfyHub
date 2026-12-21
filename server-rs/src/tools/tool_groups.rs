@@ -61,6 +61,7 @@ pub fn group_of(name: &str) -> &'static str {
         | "delete_skill"
         | "list_skills"
         | "load_skill"
+        | "read_history"
         | "read_skill_file"
         | "recall_memory"
         | "register_skill"

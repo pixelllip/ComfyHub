@@ -119,6 +119,195 @@ fn recall_memory_按关键词与翻页取回被省略的条目() {
     std::fs::remove_dir_all(dir).ok();
 }
 
+/// `read_history`（2026-12-21）：上下文裁掉早期消息后，按序号 / 关键词取回原文。
+///
+/// 真库现场：用户说「72 存在服装与姿势冲突，重写」，模型却看不到第 72 条原文，
+/// 只能凭 session_state 的标题与记忆重建。这里钉住索引 / 单条 / 区间 / 关键词四条路。
+#[test]
+fn read_history_按序号与关键词取回早期原文() {
+    use crate::web::routes::AppState;
+
+    let dir = crate::infra::testpaths::scratch("read-history");
+    std::fs::create_dir_all(dir.join("media")).unwrap();
+    let conn = crate::infra::db::open_memory().unwrap();
+    let schema = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("db")
+            .join("schema.sqlite.sql"),
+    )
+    .unwrap();
+    conn.execute_batch(&schema).unwrap();
+    let state = AppState::new(conn, ":memory:", dir.join("media"));
+    state
+        .write(|tx| {
+            tx.execute("INSERT INTO ai_conversations (id) VALUES ('c1')", [])?;
+            tx.execute(
+                "INSERT INTO ai_messages (id, conversation_id, seq, role, text) \
+                 VALUES ('m1', 'c1', 1, 'user', '帮我写 12 份提示词')",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO ai_messages (id, conversation_id, seq, role, text) \
+                 VALUES ('m2', 'c1', 2, 'assistant', '第72条：服装与姿势冲突的原文全文')",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO ai_messages (id, conversation_id, seq, role, text) \
+                 VALUES ('m3', 'c1', 3, 'assistant', '第73条：另一份成品')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    // 不带参数 → 索引（序号 + 角色 + 开头）
+    let index = read_history(&state, "c1", &json!({})).unwrap();
+    assert!(index.content.contains("#1 [user]"), "{}", index.content);
+    assert!(
+        index.content.contains("#2 [assistant]"),
+        "{}",
+        index.content
+    );
+    assert_eq!(index.payload["total"], 3);
+    assert!(index.content.contains("背景数据"), "{}", index.content);
+
+    // 按序号取回全文
+    let single = read_history(&state, "c1", &json!({"seq": 2})).unwrap();
+    assert!(
+        single.content.contains("服装与姿势冲突的原文全文"),
+        "{}",
+        single.content
+    );
+    assert_eq!(single.payload["count"], 1);
+    assert_eq!(single.payload["messages"][0]["seq"], 2);
+
+    // 按区间取回
+    let range = read_history(
+        &state,
+        "c1",
+        &json!({"fromSeq": 2, "toSeq": 3, "limit": 10}),
+    )
+    .unwrap();
+    assert_eq!(range.payload["count"], 2);
+    assert!(range.content.contains("第73条"), "{}", range.content);
+
+    // 按关键词找
+    let searched = read_history(&state, "c1", &json!({"query": "服装与姿势"})).unwrap();
+    assert_eq!(searched.payload["count"], 1);
+    assert!(searched.content.contains("第72条"), "{}", searched.content);
+
+    // 找不到要如实说，并给出下一步
+    let none = read_history(&state, "c1", &json!({"query": "不存在的关键词"})).unwrap();
+    assert!(none.content.contains("没有找到"), "{}", none.content);
+    assert!(none.content.contains("read_history()"), "{}", none.content);
+    assert_eq!(none.payload["count"], 0);
+
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// 提问参数校验（2026-12-21）：选择型必须给 2~5 个选项；开放题要显式 `freeTextOnly`；
+/// 超长与退化重复（1996 字的循环废话）直接拒，让模型重写而不是原样落库。
+#[test]
+fn 提问必须给选项_超长与退化重复会被拒() {
+    use crate::web::routes::AppState;
+
+    let dir = crate::infra::testpaths::scratch("ask-question-validation");
+    std::fs::create_dir_all(dir.join("media")).unwrap();
+    let conn = crate::infra::db::open_memory().unwrap();
+    let schema = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("db")
+            .join("schema.sqlite.sql"),
+    )
+    .unwrap();
+    conn.execute_batch(&schema).unwrap();
+    let state = AppState::new(conn, ":memory:", dir.join("media"));
+
+    // 选择型没有给 options → 拒，并告诉模型怎么改
+    let missing = question_specs(
+        &state,
+        &json!({"questions": [{"question": "下一步做哪个？"}]}),
+    )
+    .unwrap_err();
+    assert_eq!(missing.code, "INVALID_ARGUMENT");
+    assert!(
+        missing.message.contains("2~5 个具体选项") && missing.message.contains("freeTextOnly"),
+        "要给出可操作的改法：{}",
+        missing.message
+    );
+
+    // 只有一个选项也不算选择型
+    let one = question_specs(
+        &state,
+        &json!({"questions": [{"question": "下一步做哪个？", "options": ["继续"]}]}),
+    )
+    .unwrap_err();
+    assert_eq!(one.code, "INVALID_ARGUMENT");
+    assert!(one.message.contains("现在 1 个"));
+
+    // 开放题：显式 freeTextOnly 才能不给 options
+    let open = question_specs(
+        &state,
+        &json!({"questions": [{"question": "你想把成品给谁看？", "freeTextOnly": true}]}),
+    )
+    .unwrap();
+    assert!(open[0].options.is_empty());
+
+    // 开放题又给选项 → 语义矛盾，拒
+    let mixed = question_specs(
+        &state,
+        &json!({"questions": [{
+            "question": "你想把成品给谁看？",
+            "freeTextOnly": true,
+            "options": ["自己", "朋友"]
+        }]}),
+    )
+    .unwrap_err();
+    assert_eq!(mixed.code, "INVALID_ARGUMENT");
+
+    // 正常的 2~5 个选项照常通过（单问快捷写法与 questions[] 都走同一条校验）
+    let ok = question_specs(
+        &state,
+        &json!({"question": "选哪个尺寸？", "options": ["1024×1024", "1536×1024"]}),
+    )
+    .unwrap();
+    assert_eq!(ok.len(), 1);
+    assert_eq!(ok[0].options.len(), 2);
+
+    // 超过 5 个选项 → 拒，不静默截断
+    let too_many = question_specs(
+        &state,
+        &json!({"question": "选哪个？", "options": ["a","b","c","d","e","f"]}),
+    )
+    .unwrap_err();
+    assert_eq!(too_many.code, "INVALID_ARGUMENT");
+    assert!(too_many.message.contains("最多 5 个"));
+
+    // 超长正文 → 拒
+    let long = "问".repeat(crate::ai::questions::MAX_QUESTION_CHARS + 1);
+    let too_long = question_specs(
+        &state,
+        &json!({"question": long, "options": ["是", "否"]}),
+    )
+    .unwrap_err();
+    assert_eq!(too_long.code, "INVALID_ARGUMENT");
+    assert!(too_long.message.contains("太长"));
+
+    // 退化重复（循环废话）→ 拒
+    let degenerate = "谢谢。多谢。好的。行了。收到。".repeat(20);
+    let repetitive = question_specs(
+        &state,
+        &json!({"question": degenerate, "options": ["是", "否"]}),
+    )
+    .unwrap_err();
+    assert_eq!(repetitive.code, "INVALID_ARGUMENT");
+    assert!(repetitive.message.contains("重复"));
+
+    std::fs::remove_dir_all(dir).ok();
+}
+
 /// 看卡片示例图（2026-11-13）必须是**已实现、只读、出厂 ALLOW** 的桌面工具：
 /// 它只读本机库、把缩图交给执行器；看一张示例不该让用户先点一次批准。
 #[test]
@@ -2551,11 +2740,11 @@ fn 提问选项指向库记录时后端现查快照并校验真实id() {
         &state,
         &json!({
             "question": "用哪个角色？",
-            "options": [{"card": {"kind": "character", "id": 10}}]
+            "options": [{"card": {"kind": "character", "id": 10}}, "其他角色"]
         }),
     )
     .unwrap();
-    assert_eq!(character[0].options, vec!["鲸鱼娘"]);
+    assert_eq!(character[0].options, vec!["鲸鱼娘", "其他角色"]);
     let snap = character[0].option_cards[0].as_ref().unwrap();
     assert_eq!(snap["kind"], "character_card");
     assert!(snap["preview"].as_str().unwrap().contains("深蓝长发蓝眼"));
@@ -2565,7 +2754,7 @@ fn 提问选项指向库记录时后端现查快照并校验真实id() {
         &state,
         &json!({
             "question": "用哪个版本？",
-            "options": [{"card": {"kind": "character_card", "id": 11}}]
+            "options": [{"card": {"kind": "character_card", "id": 11}}, "其他版本"]
         }),
     )
     .unwrap();

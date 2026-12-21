@@ -498,3 +498,56 @@ fn 无变化的更新不算变化_增量回执不回显整份状态() {
     assert!(delta.contains("计划已更新：计划全部完成（2/2）"), "{delta}");
     assert!(!delta.contains("确认角色卡"), "{delta}");
 }
+
+/// 自检闸门没过完时，计划不能全部标 done（2026-12-21）。
+///
+/// 真库现场：3 个闸门 0/3 从未 passed，但「自检并交付」每一步都被标成 done ——
+/// 闸门只在 `comfy_submit` 入口拦，只写文本时完全不起作用。
+#[test]
+fn 闸门没过完时计划不能全部标done() {
+    let mut state = SessionState::default();
+    state.task = "写提示词".into();
+    register_gates(
+        &mut state,
+        &["构图与空间".to_string(), "画风脊椎".to_string()],
+        "skill:prompt-engine",
+    );
+
+    let all_done = serde_json::json!({
+        "plan": [
+            {"step": "写提示词", "status": "done"},
+            {"step": "自检并交付", "status": "done"}
+        ]
+    });
+    let err = apply_update(&mut state, &all_done).unwrap_err();
+    assert_eq!(err.code, "SELF_CHECK_PENDING");
+    assert!(
+        err.message.contains("构图与空间") && err.message.contains("evidence"),
+        "要列出没过的闸门并告诉模型怎么过：{}",
+        err.message
+    );
+    // 留一步没完成：照常写
+    let partial = serde_json::json!({
+        "plan": [
+            {"step": "写提示词", "status": "done"},
+            {"step": "自检并交付", "status": "doing"}
+        ]
+    });
+    apply_update(&mut state, &partial).unwrap();
+    assert_eq!(state.done_steps(), 1);
+
+    // 同一次更新里把闸门都过完（带证据）再标 done：通过
+    let both = serde_json::json!({
+        "plan": [
+            {"step": "写提示词", "status": "done"},
+            {"step": "自检并交付", "status": "done"}
+        ],
+        "gates": [
+            {"label": "构图与空间", "status": "passed", "evidence": "全身容纳句与 slot4 细节密度按远景档核对过"},
+            {"label": "画风脊椎", "status": "passed", "evidence": "画风卡七槽逐项对照，无缺槽"}
+        ]
+    });
+    apply_update(&mut state, &both).unwrap();
+    assert_eq!(state.done_steps(), 2);
+    assert_eq!(state.pending_gates().count(), 0);
+}

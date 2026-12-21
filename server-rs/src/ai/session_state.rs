@@ -237,8 +237,8 @@ pub fn register_gates(
     let mut parts: Vec<String> = Vec::new();
     if !added.is_empty() {
         parts.push(format!(
-            "已登记自检闸门：{}（没过完 comfy_submit 会被拒；过一条就调 \
-             session_state(gates=[…]) 标 passed，并写一句 evidence）",
+            "已登记自检闸门：{}（没过完 comfy_submit 会被拒，计划也不能全部标 done；\
+             过一条就调 session_state(gates=[…]) 标 passed，并写一句 evidence）",
             added.join("、")
         ));
     }
@@ -843,6 +843,30 @@ pub fn apply_update_from(
         state.gates.clear();
     }
 
+    // 2026-12-21：计划全部标 done 时若还有闸门没过 → 拒（整次更新不落盘）。
+    // 真库现场：3 个闸门 0/3 从未 passed，但计划里的「自检并交付」每一步都被标成了
+    // done —— 闸门只在 comfy_submit 入口拦，只写文本时完全不起作用。这里把判据
+    // 挪到「计划收口」这个确定性动作上：要么过闸并写证据，要么别把它标完成。
+    if !state.plan.is_empty()
+        && state.plan.iter().all(|step| step.status == "done")
+        && state.pending_gates().next().is_some()
+    {
+        let pending: Vec<&str> = state
+            .pending_gates()
+            .map(|gate| gate.label.as_str())
+            .collect();
+        return Err(StateFailure::new(
+            "SELF_CHECK_PENDING",
+            format!(
+                "计划不能全部标成 done：还有 {} 条自检闸门没过（{}）。\
+                 先逐条过闸并写 evidence（session_state(gates=[…])），或者把没过的步骤\
+                 留着或标成 blocked；别把「自检并交付」在没过闸门时标成完成。",
+                pending.len(),
+                pending.join("、"),
+            ),
+        ));
+    }
+
     Ok(())
 }
 
@@ -968,7 +992,7 @@ fn render_body(state: &SessionState) -> String {
             ));
         } else {
             out.push_str(&format!(
-                "自检闸门（{}/{} 已过；没过完不许调 comfy_submit）：\n",
+                "自检闸门（{}/{} 已过；没过完不许调 comfy_submit，也不能把计划全部标 done）：\n",
                 state.passed_gates(),
                 state.gates.len()
             ));
@@ -1015,7 +1039,9 @@ fn render_body(state: &SessionState) -> String {
         }
     }
     if !state.loaded_skills.is_empty() {
-        out.push_str("已加载的 Skill（这个会话里用过；括号内是正文指纹，用来判断装的是哪一版）：\n");
+        out.push_str(
+            "已加载的 Skill（这个会话里用过；括号内是正文指纹，用来判断装的是哪一版）：\n",
+        );
         for skill in &state.loaded_skills {
             let digest: String = skill.digest.chars().take(8).collect();
             if digest.is_empty() {
@@ -1024,6 +1050,11 @@ fn render_body(state: &SessionState) -> String {
                 out.push_str(&format!("- {}（{digest}）\n", skill.name));
             }
         }
+        out.push_str(
+            "这些 Skill 的正文已经在会话历史里（会话级保留，不会被收回成摘要）；\
+             同一指纹的不必再调 `load_skill`，直接按历史里的正文执行。\
+             只有正文被上下文窗口裁掉、或指纹变了才重新加载。\n",
+        );
     }
     // ⚠ **累计计数刻意不进系统提示**（`counters`）：`runs` / `toolCalls` 每收一跑就会变，
     // 而系统提示后面紧跟整段历史 —— 它一变，跨 Run 的前缀缓存整段作废（真库单轮常见

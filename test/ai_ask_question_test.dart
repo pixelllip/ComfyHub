@@ -63,12 +63,13 @@ String _askPayload({
   bool withImages = false,
   bool withCards = false,
   bool withRichCard = false,
+  String question = _question,
 }) {
   final q = <String, dynamic>{
     'questionId': _questionId,
     'runId': 'r1',
     'conversationId': 'c1',
-    'question': _question,
+    'question': question,
     'header': '选择题',
     'options': _options,
     'allowFreeText': true,
@@ -230,6 +231,7 @@ String _body({
   bool withImages = false,
   bool withCards = false,
   bool withRichCard = false,
+  String? question,
 }) =>
     _sse(0, 'run.started', '{"runId":"r1"}') +
     _sse(1, 'message.started', '{"messageId":"a1"}') +
@@ -245,6 +247,7 @@ String _body({
               withImages: withImages,
               withCards: withCards,
               withRichCard: withRichCard,
+              question: question ?? _question,
             ),
           )) +
     _askCompleted();
@@ -309,6 +312,9 @@ class _Fake {
 
   /// true = 第一个选项指向一张长文角色卡（全文 + 两张不同比例的示例图）。
   bool withRichCard = false;
+
+  /// 非空 = 用这段超长正文代替默认问题（测长问题折叠）。
+  String? longQuestionText;
 
   List<Map<String, dynamic>> _messages() => [
     {
@@ -399,6 +405,7 @@ class _Fake {
             withImages: withImages,
             withCards: withCards,
             withRichCard: withRichCard,
+            question: longQuestionText ?? _question,
           ),
         ),
         200,
@@ -1077,5 +1084,35 @@ void main() {
     await tester.tap(find.text('关闭'));
     await tester.pumpAndSettle();
     expect(find.text('负面提示词'), findsNothing);
+  });
+
+  testWidgets('超长问题默认收起 3 行，点「展开全文」能看全（2026-12-21）', (tester) async {
+    // 真库里出现过 1996 字的退化问题，整段铺满屏幕。后端已经限长 + 拒绝重复；
+    // 界面这边对旧数据 / 其他客户端写进来的超长问题也要默认收起。
+    final longQuestion = List.filled(
+      20,
+      '这 36 条提示词接下来怎么用，你选一项或几项都行',
+    ).join('；');
+    expect(longQuestion.length, greaterThan(180));
+    final fake = _Fake()..longQuestionText = longQuestion;
+    await _openAsk(tester, fake);
+
+    final toggle = find.byKey(const Key('ask-question-toggle'));
+    expect(toggle, findsWidgets, reason: '超长问题要给出展开入口');
+    final collapsed = tester
+        .widgetList<Text>(find.text(longQuestion))
+        .where((text) => text.maxLines == 3)
+        .toList();
+    expect(collapsed, isNotEmpty, reason: '默认只显示 3 行');
+    expect(collapsed.first.overflow, TextOverflow.ellipsis);
+
+    await tester.tap(toggle.first);
+    await tester.pump();
+    final expanded = tester
+        .widgetList<Text>(find.text(longQuestion))
+        .where((text) => text.maxLines == null)
+        .toList();
+    expect(expanded, isNotEmpty, reason: '展开后要能看全');
+    expect(find.text('收起'), findsWidgets);
   });
 }

@@ -164,6 +164,7 @@ fn gallery_media_mention_uses_registered_row() {
                 "originalName": "伪造文件.png",
             })),
         }],
+        "",
     )
     .unwrap();
     assert_eq!(parts.len(), 1);
@@ -195,6 +196,7 @@ fn gallery_media_mention_uses_registered_row() {
             model_text: None,
             snapshot: Some(json!({ "id": 9999 })),
         }],
+        "",
     )
     .unwrap_err();
     assert_eq!(missing.error, "GALLERY_MEDIA_NOT_FOUND");
@@ -208,9 +210,79 @@ fn gallery_media_mention_uses_registered_row() {
             model_text: None,
             snapshot: None,
         }],
+        "",
     )
     .unwrap_err();
     assert_eq!(no_id.error, "INVALID_ARGUMENT");
+}
+
+/// 卡片示例（2026-12-21）：用户说「参考图2」时模型原来只在 reasoning 里说看不到。
+/// 现在 mention 正文带**按卡片顺序编号**的示例清单 + `view_card_examples` 的取法，
+/// 唯一一张带示例的卡还把用户点名的那一张直接随用户消息附上。
+#[test]
+fn card_mention_lists_numbered_examples_and_attaches_requested_one() {
+    let state = test_state();
+    let media_dir = state.media_dir().to_path_buf();
+    std::fs::create_dir_all(&media_dir).unwrap();
+    std::fs::write(media_dir.join("ex-1.png"), b"fixture").unwrap();
+    std::fs::write(media_dir.join("ex-2.png"), b"fixture").unwrap();
+    state
+        .with(|conn| {
+            conn.execute(
+                "INSERT INTO media_assets
+                    (id, kind, title, original_name, stored_name, width, height, nsfw)
+                 VALUES (201, 'IMAGE', '示例一', 'one.png', 'ex-1.png', 1024, 1024, 0)",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO media_assets
+                    (id, kind, title, original_name, stored_name, width, height, nsfw)
+                 VALUES (202, 'IMAGE', '示例二', 'two.png', 'ex-2.png', 1024, 1024, 0)",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let mention = || RunMention {
+        kind: "style_card".into(),
+        name: "灰蓝".into(),
+        model_text: Some("[STYLE SPEC]\n灰蓝".into()),
+        snapshot: Some(json!({
+            "id": 5,
+            "name": "灰蓝",
+            "examples": [
+                {"id": 201, "title": "示例一", "originalName": "one.png"},
+                {"id": 202, "title": "示例二", "originalName": "two.png"}
+            ]
+        })),
+    };
+
+    let parts = prepare_mentions(&state, &[mention()], "根据参考图2，交付 12 份").unwrap();
+    let payload = parts[0].json_payload.as_ref().unwrap();
+    let text = payload["modelText"].as_str().unwrap();
+    assert!(text.contains("1. one.png（mediaId=201）"), "{text}");
+    assert!(text.contains("2. two.png（mediaId=202）"), "{text}");
+    assert!(text.contains("参考图2") && text.contains("示例图2"), "{text}");
+    assert!(text.contains("view_card_examples"), "{text}");
+    assert!(
+        text.contains("可见正文"),
+        "看不到图要在可见正文里说：{text}"
+    );
+    let refs = payload["referenceImages"].as_array().unwrap();
+    assert_eq!(refs.len(), 1, "只附用户点名的那一张：{payload}");
+    assert!(
+        refs[0]["label"].as_str().unwrap().contains("202"),
+        "附上的应当是第 2 张：{refs:?}"
+    );
+
+    // 用户没点名 → 不附原图（清单与取法仍在）
+    let parts = prepare_mentions(&state, &[mention()], "帮我写一组提示词").unwrap();
+    let payload = parts[0].json_payload.as_ref().unwrap();
+    assert!(payload.get("referenceImages").is_none(), "{payload}");
+    assert!(payload["modelText"]
+        .as_str()
+        .unwrap()
+        .contains("view_card_examples"));
 }
 
 /// 心跳帧**不带 `id:` 行**（它不是可续传的游标）；正式事件带。

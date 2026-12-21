@@ -89,7 +89,9 @@ async fn run_kit_ships_every_rule_the_phone_needs() {
     //   `systemPromptTail`，手机据此照同样的位置放；结构变了 → bump。
     // v99（2026-12-14）：`load_skill` 的工具描述改成"重复加载会重新给全文"（收起之后
     //   靠它取回），描述逐字下发到手机 kit 与系统提示 → bump。
-    assert_eq!(body["promptVersion"], "v106");
+    // v107（2026-12-21）：提问必须给选项或 freeTextOnly；load_skill 正文 sticky；
+    //   新增 read_history；自检闸门扩到文本交付；卡片示例编号写进 mention 正文。
+    assert_eq!(body["promptVersion"], "v107");
     assert_eq!(body["nsfwEnabled"], false, "夹具里没开 NSFW");
     assert_eq!(body["inlineBudget"]["perImageBytes"], 8388608, "单图 8MB");
     assert_eq!(body["inlineBudget"]["totalBytes"], 20971520, "合计 20MB");
@@ -653,6 +655,8 @@ async fn tool_policy_and_nsfw_endpoints() {
             // 工具组按需展开（v102，2026-12-20）：桌面执行器默认只下发 core 组
             "load_tool_group",
             "read_file",
+            // 取回被上下文窗口裁掉的早期原文（2026-12-21，桌面专属）
+            "read_history",
             "read_skill_file",
             // 长期记忆的读侧（2026-11-14）：提示词只放最新一截，其余按需查
             "recall_memory",

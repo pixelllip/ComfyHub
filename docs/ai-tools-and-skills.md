@@ -45,6 +45,7 @@ DSH 暴露给模型的东西分五类。对照结论（`docs/archive/dsh-tool-la
 | `session_state` | state | allow | **读写这个会话的状态**（S2，2026-12-08）：当前任务 / 计划 / 已确认的事实 / 未决问题，落在 `<storage>\ai\sessions\<会话 id>.json`，跨 Run 保留，下一次回复注入系统提示。`action="read"` 读；`action="update"` 只改给的字段（`plan` 与 `openQuestions` 整段替换、`facts` 按 key 合并、`removeFacts` 删除）。每轮最多写 20 次；超限 / 非法字段一律报错，不截断。**非模型字段**：`facts` 的 `source` / `at` 由写入方填（模型写的标「模型」，收尾沉淀标「自动沉淀 Run xxxxxxxx」），`loadedSkills`（`load_skill` 时自动记名称 + digest + 时间，满 24 条挤出最旧一条并说明）与 `counters`（`runs` / `toolCalls`，只给界面、不进提示词）都由系统维护。它只作用于**这个会话**，跨对话成立的偏好用 `remember`。桌面专属；界面只读（右侧栏「会话状态」卡） |
 | `list_dir` | files | allow | 列目录（默认 ComfyUI 目录，深度 ≤2） |
 | `read_file` | files | allow | 读文本，单次上限 2MB（2026-09-19 由 256KB 上调）；没读完会给出 `nextOffset`，按 `offset=` 接着读 |
+| `read_history` | history | allow | **取回被上下文窗口裁掉的早期原文**（2026-12-21，core 组）：不给参数列最近 60 条消息的序号 / 角色 / 开头；`seq` 看单条、`fromSeq`+`toSeq` 看一段、`query` 按关键词找（取最近几条）。只读，返回背景数据；用户说「把第 72 条重写」时先取原文，不要凭记忆重写 |
 | `write_file` | files | allow | **只能写 ComfyUI 目录**（越界直接拒绝）；单次上限 4MB，超了用 `mode="append"` 分多次写 |
 | `comfy_get_status` | comfy | allow | 复用 `ComfyCapture.status()`：连通性 / 队列 / 最近捕获（**附最近提交的任务**） |
 | `comfy_get_run` | comfy | allow | 按 runKey 查一次捕获（AIH-034）：状态 / 错误 / 产物数，以及**那一跑真实用的参数**（2026-11-14 用户："AI 非常固执地只认用软件内最近提交的工作流的参数，完全不理 ComfyUI 里最新跑通的工作流参数"）—— `params` 从 `capture_runs.raw` 里读（提示词节点与字数 / 采样 / 种子 / 尺寸 / 模型 / LoRA 强度与增强器这类开关），键可直接抄进 `comfy_submit(overrides=…)`；`includeGraph=true` 再把完整 API 图放进 `raw`（`comfy_audit_workflow` / `comfy_fit_workflow` / `comfy_prune_workflow` 描述里说的"comfy_get_run 的 raw"就是它，此前从未真正返回过）。 |
@@ -741,7 +742,10 @@ audit-gates: 构图与空间, 画风脊椎, 角色与设定
   不重置），已加载名单不会多一条 —— 换过 `task` 之后闸门被清掉时，重读正文会把闸门重新登记
   回来，不留"重读一遍再提交"这条绕过自检的路。
   工具描述同步改成"需要细节就再调一次，它会重新给出全文"（`PROMPT_VERSION` v98 → v99）。
-  防线：`tools/tools/tests.rs` 的「load_skill_重复加载会再给一遍全文」。
+  **2026-12-21**：`load_skill` 加入 `tool_collapse::EXEMPT`（会话级 sticky）—— 历史里的正文
+  不再被收成 800 字头，模型不必每轮重读；只有正文被上下文窗口裁掉或 Skill 指纹变了才需要
+  再调一次（`load_skill` 仍返回全文）。防线：`tools/tools/tests.rs` 的
+  「load_skill_重复加载会再给一遍全文」、`tool_collapse/tests.rs` 的「已加载的_skill_正文永不降级」。
 - **`load_skill` 的卡片是「skill 快照卡」**（2026-12-01）：结构化结果多一个 `skillSnapshot`
   （`name` / `description` / `whenToUse` / `version` / `source` / `digest` / `dir` / `chars` /
   `files` / `excerpt` / `body`）。界面据此把那一次调用画成快照卡片，而不是一句 400 字的预览 ——
@@ -799,7 +803,7 @@ audit-gates: 构图与空间, 画风脊椎, 角色与设定
 `config/skill-bundles.default.json` 与它逐组一致，用例钉住）。界面在「预设库 → 默认组合」，
 端点 `GET /api/ai/skills/bundles`，每个名字附带"本机装没装"与通配展开后的真名。
 
-**2026-12-20 起接入桌面运行时**：每次创建 Run 时，Flutter 把各组合的这一轮勾选随 `skillBundles`（组合名 → 已勾名字；没带则用出厂默认）发给后端；执行器用 `skill_bundles::active_for_input()` 按最新用户原话判命中（中文按子串、英文触发词按词边界，`anima` 不会误吞 `animation`），把命中的必载 / 默认 / 已勾可选成员解析成本机可用名单，作为本轮 user 指令块追加在历史、实时数据段之后，并把「本轮启用的这些 Skill 必须先 `load_skill`」写成硬要求。英文词边界是运行时的必要修正：静态测试把 `anima` ↔ `3d-animation-short-generator` 的撞车当"无害"，但接入执行后误命中会把整族 Anima 拉进必读名单。缺必载项在指令块里点名让模型如实告诉用户；通配与未安装的默认项不算缺项。模型若仍跳过 `load_skill` 直接给最终回答，执行器在收口前检查本轮 `ToolSession.loaded_skills`，最多再要一轮（`MAX_BUNDLE_LOAD_NUDGES = 1`）补加载，已经流出的正文保留；仍缺则在正文末尾如实说明。手机本地 harness 还没有这张运行时组合块（`skillBundles` 字段为可选的桌面协议扩展）；勾选目前只在内存里随下一次 Run 发送，不落成跨重启偏好。
+**2026-12-20 起接入桌面运行时**：每次创建 Run 时，Flutter 把各组合的这一轮勾选随 `skillBundles`（组合名 → 已勾名字；没带则用出厂默认）发给后端；执行器用 `skill_bundles::active_for_input()` 按最新用户原话判命中（中文按子串、英文触发词按词边界，`anima` 不会误吞 `animation`），把命中的必载 / 默认 / 已勾可选成员解析成本机可用名单，作为本轮 user 指令块追加在历史、实时数据段之后，并要求「必载」的 Skill 先 `load_skill` 取正文（默认 / 可选按需取用）。英文词边界是运行时的必要修正：静态测试把 `anima` ↔ `3d-animation-short-generator` 的撞车当"无害"，但接入执行后误命中会把整族 Anima 拉进必读名单。缺必载项在指令块里点名让模型如实告诉用户；通配与未安装的默认项不算缺项。模型若仍跳过 `load_skill` 直接给最终回答，执行器在收口前检查**会话级** `loadedSkills` + 正文指纹（同指纹已加载过就不算缺；2026-12-21 起只强制 `required` 档），最多再要一轮（`MAX_BUNDLE_LOAD_NUDGES = 1`）补加载，已经流出的正文保留；仍缺则在正文末尾如实说明。手机本地 harness 还没有这张运行时组合块（`skillBundles` 字段为可选的桌面协议扩展）；勾选目前只在内存里随下一次 Run 发送，不落成跨重启偏好。
 
 | 组合 | 什么时候用 | 必载 | 默认 | 可选 |
 | --- | --- | --- | --- | --- |

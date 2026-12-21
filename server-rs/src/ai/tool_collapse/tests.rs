@@ -6,19 +6,19 @@ use super::*;
 #[test]
 fn 只收超过阈值的那一段() {
     let small = "小".repeat(CHARS);
-    assert!(!should_collapse("load_skill", &small));
-    assert_eq!(collapsed_chars("load_skill", &small), CHARS);
+    assert!(!should_collapse("read_file", &small));
+    assert_eq!(collapsed_chars("read_file", &small), CHARS);
     assert_eq!(
-        collapsed("load_skill", &small),
+        collapsed("read_file", &small),
         small,
         "没超过阈值就原样返回（别把正常结果换成说明）"
     );
 
     let big = "大".repeat(CHARS + 1);
-    assert!(should_collapse("load_skill", &big));
-    let out = collapsed("load_skill", &big);
+    assert!(should_collapse("read_file", &big));
+    let out = collapsed("read_file", &big);
     assert!(out.starts_with("[工具结果已收回"));
-    assert!(out.contains("`load_skill`"), "要点名是哪个工具");
+    assert!(out.contains("`read_file`"), "要点名是哪个工具");
     assert!(
         out.chars().count() < CHARS,
         "收完必须明显比原来短（否则等于没省）"
@@ -28,7 +28,7 @@ fn 只收超过阈值的那一段() {
         "开头要保留够模型接着用的那一段"
     );
     assert!(
-        collapsed_chars("load_skill", &big) >= out.chars().count(),
+        collapsed_chars("read_file", &big) >= out.chars().count(),
         "估算不许小于实际（小于就会超预算）"
     );
 }
@@ -47,6 +47,19 @@ fn 问答与会话状态永不降级() {
     let unnamed = collapsed("", &long);
     assert!(unnamed.contains("只有确认它是只读查询才能重新调用"));
     assert!(!unnamed.contains("重新调用它"));
+}
+
+/// `load_skill` 正文是会话级 sticky：超过阈值也不收（2026-12-21）。
+///
+/// 原来它会被收成 800 字头，下一个 Run 的模型只能再 `load_skill` 一次换回全文；
+/// 真库里同会话同 skill 重复加载 110 次 / 约 91.6 万 token。正文不再收回之后，
+/// 历史里的那一份全文仍然可读，模型不需要重复加载。
+#[test]
+fn 已加载的_skill_正文永不降级() {
+    let big = "规则".repeat(CHARS);
+    assert!(!should_collapse("load_skill", &big));
+    assert_eq!(collapsed("load_skill", &big), big);
+    assert_eq!(collapsed_chars("load_skill", &big), big.chars().count());
 }
 
 /// **只读工具才许写"重新调用"**（2026-12-14 审计）。
@@ -90,8 +103,6 @@ fn 只读工具才建议重新调用() {
         "不认识的工具按「可能有副作用」处理：{unknown}"
     );
 
-    // `load_skill` 是只读的，而重复加载真的会再给一遍全文 —— 它可以进重调名单
-    assert!(retry_is_safe("load_skill"));
     assert!(!retry_is_safe("comfy_submit"));
     assert!(!retry_is_safe("mcp__something"));
     assert!(!retry_is_safe(""));

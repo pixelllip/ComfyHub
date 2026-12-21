@@ -464,6 +464,7 @@ fn gallery_media_mention_payload(
 fn prepare_mentions(
     state: &AppState,
     mentions: &[RunMention],
+    user_text: &str,
 ) -> Result<Vec<crate::ai::conversations::AiMessagePartDto>, ApiError> {
     use crate::ai::conversations::AiMessagePartDto;
     if mentions.len() > MAX_MENTIONS {
@@ -474,6 +475,21 @@ fn prepare_mentions(
     }
     let mut disabled: Option<std::collections::HashSet<String>> = None;
     let mut out = Vec::with_capacity(mentions.len());
+    // 用户点名了「参考图2 / 示例图2」吗？只在**唯一一张**带示例的卡引用时把对应示例
+    // 直接附上（多张卡时序号指哪张说不清，只给编号清单、让模型先调 view_card_examples）。
+    let requested_examples = requested_example_numbers(user_text);
+    let cards_with_examples = mentions
+        .iter()
+        .filter(|mention| {
+            matches!(mention.kind.trim(), "character_card" | "style_card")
+                && mention
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.get("examples"))
+                    .and_then(Value::as_array)
+                    .is_some_and(|examples| !examples.is_empty())
+        })
+        .count();
     for mention in mentions {
         let kind = mention.kind.trim();
         // `regular_preset` 是 `@` 面板第三个页签（常规预设）：与卡片同样是
@@ -540,6 +556,7 @@ fn prepare_mentions(
                 "（用户手动调用了技能「{name}」，请按系统提示中的技能规则执行。）"
             ));
         } else {
+            let mut model_text = mention.model_text.clone().unwrap_or_default();
             if let Some(model_text) = &mention.model_text {
                 if model_text.len() > MAX_MENTION_TEXT {
                     return Err(ApiError::ai(
@@ -558,6 +575,74 @@ fn prepare_mentions(
                 }
                 payload["snapshot"] = snapshot.clone();
             }
+            // 卡片示例（2026-12-21）：真库里模型只拿到卡正文，看不到 snapshot.examples，
+            // 用户说「参考图2」时它只在 reasoning 里说"看不到"，可见正文里只字不提。
+            // 这里把示例按卡片顺序编号写进给模型的正文；用户点名的那一张（唯一卡时）
+            // 直接随本条用户消息附上原图（复用参考图准入与预算链路）。
+            if matches!(kind, "character_card" | "style_card") {
+                let examples: Vec<Value> = mention
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.get("examples"))
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                if !examples.is_empty() {
+                    let kind_arg = if kind == "style_card" { "style" } else { "character" };
+                    let card_id = mention
+                        .snapshot
+                        .as_ref()
+                        .and_then(|snapshot| snapshot.get("id"))
+                        .and_then(Value::as_i64);
+                    let mut note = format!(
+                        "\n\n[卡片示例图] 这张卡挂着 {} 张示例产物（按卡片里的顺序编号；\
+                         用户说的「参考图2」「示例图2」就是第 2 张）：\n",
+                        examples.len()
+                    );
+                    for (index, example) in examples.iter().enumerate() {
+                        let id = example.get("id").and_then(Value::as_i64).unwrap_or(0);
+                        let name = example
+                            .get("originalName")
+                            .and_then(Value::as_str)
+                            .filter(|name| !name.trim().is_empty())
+                            .or_else(|| example.get("title").and_then(Value::as_str))
+                            .unwrap_or("未命名示例");
+                        note.push_str(&format!("{}. {name}（mediaId={id}）\n", index + 1));
+                    }
+                    let card_hint = match card_id {
+                        Some(id) => format!("cardId={id}"),
+                        None => format!("name=\"{}\"", mention.name.trim()),
+                    };
+                    note.push_str(&format!(
+                        "要看画面就调用 `view_card_examples(kind=\"{kind_arg}\", {card_hint}, \
+                         offset=N-1, limit=1)` 取第 N 张；在没看到图之前不要凭文件名猜画面。\
+                         如果这次没拿到图，必须在**可见正文**里告诉用户你看不到哪一张，\
+                         不能只在思考里说。\n"
+                    ));
+                    if model_text.len() + note.len() <= MAX_MENTION_TEXT {
+                        model_text.push_str(&note);
+                        payload["modelText"] = json!(model_text);
+                    }
+                    if cards_with_examples == 1 && !requested_examples.is_empty() {
+                        let ids: Vec<i64> = requested_examples
+                            .iter()
+                            .filter_map(|number| examples.get(number - 1))
+                            .filter_map(|example| example.get("id").and_then(Value::as_i64))
+                            .collect();
+                        if !ids.is_empty() {
+                            let references =
+                                crate::comfy::media_view::references_for_media_ids_labeled(
+                                    state,
+                                    &ids,
+                                    "用户提到的卡片示例",
+                                );
+                            if !references.is_empty() {
+                                payload["referenceImages"] = json!(references);
+                            }
+                        }
+                    }
+                }
+            }
         }
         out.push(AiMessagePartDto {
             r#type: "mention".into(),
@@ -568,6 +653,38 @@ fn prepare_mentions(
         });
     }
     Ok(out)
+}
+
+/// 从用户原话里找出「参考图N / 示例图N / 参考N / 示例N」的序号（1 起，最多 32）。
+fn requested_example_numbers(text: &str) -> Vec<usize> {
+    const MARKERS: [&str; 4] = ["参考图", "示例图", "参考", "示例"];
+    let mut out: Vec<usize> = Vec::new();
+    for marker in MARKERS {
+        let mut from = 0usize;
+        while let Some(position) = text[from..].find(marker) {
+            let marker_end = from + position + marker.len();
+            let bytes = text.as_bytes();
+            let mut cursor = marker_end;
+            while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+                cursor += 1;
+            }
+            let digits_start = cursor;
+            while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
+                cursor += 1;
+            }
+            if cursor > digits_start {
+                if let Ok(number) = text[digits_start..cursor].parse::<usize>() {
+                    if (1..=32).contains(&number) {
+                        out.push(number);
+                    }
+                }
+            }
+            from = marker_end;
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 pub fn start(
@@ -715,7 +832,11 @@ pub fn start(
             //
             // 卡片 / 技能引用放在正文**前面**：与 `_composeOutgoing` 的槽位顺序一致，
             // 模型读到的仍是"[卡正文] + 输入的正文字句"。界面渲染为小卡片。
-            let mut parts = prepare_mentions(state, &req.mentions)?;
+            let mut parts = prepare_mentions(
+                state,
+                &req.mentions,
+                req.display_text.as_deref().unwrap_or(&req.text),
+            )?;
             parts.push(crate::ai::conversations::AiMessagePartDto {
                 r#type: "text".into(),
                 text: Some(req.display_text.clone().unwrap_or_else(|| req.text.clone())),

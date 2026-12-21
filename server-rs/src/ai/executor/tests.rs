@@ -1085,9 +1085,10 @@ fn assistant_with_calls(calls: &[(&str, &str)]) -> ChatTurn {
 
 /// 大工具结果"读过即降级"：**只收不是最新一轮的**，而且是 `content` 的纯函数。
 ///
-/// 现场（2026-12-14 真库）：那个一跑 87 万输入 token 的会话里，`load_skill`（29,774 字符）
-/// 与 `search_style_cards`（21,043 字符）占了后续每轮上下文的一半以上，而它们只是"读一次"。
+/// 现场（2026-12-14 真库）：那个一跑 87 万输入 token 的会话里，`search_style_cards`
+/// （21,043 字符）这类结果占了后续每轮上下文的一半以上，而它们只是"读一次"。
 /// 判据三条：最近一轮必须完整；旧的收成开头 + 取回方式；同一份输入永远同一份输出。
+/// `load_skill` 是会话级 sticky，不在这条规则里（见下一条用例）。
 #[test]
 fn 旧的大工具结果降级而最新一轮保持完整() {
     let big = "技".repeat(crate::ai::tool_collapse::CHARS + 5);
@@ -1105,7 +1106,7 @@ fn 旧的大工具结果降级而最新一轮保持完整() {
             content: "开始".into(),
             ..Default::default()
         },
-        assistant_with_calls(&[("call-old", "load_skill")]),
+        assistant_with_calls(&[("call-old", "search_style_cards")]),
         tool_turn("call-old", &big),
         assistant_with_calls(&[("call-small", "list_skills")]),
         tool_turn("call-small", &small),
@@ -1127,7 +1128,7 @@ fn 旧的大工具结果降级而最新一轮保持完整() {
         &old.content[..30]
     );
     assert!(
-        old.content.contains("`load_skill`"),
+        old.content.contains("`search_style_cards`"),
         "要能点名是哪个工具，模型才知道怎么取回"
     );
     assert!(
@@ -1178,14 +1179,16 @@ fn 提问作答与会话状态不进降级名单() {
         assistant_with_calls(&[
             ("call-ask", "ask_user_question"),
             ("call-state", "session_state"),
+            ("call-skill", "load_skill"),
         ]),
         tool_turn("call-ask", &long),
         tool_turn("call-state", &long),
+        tool_turn("call-skill", &long),
         assistant_with_calls(&[("call-new", "list_skills")]),
         tool_turn("call-new", "{}"),
     ];
     let turns = round_turns(&seed, &[]);
-    for id in ["call-ask", "call-state"] {
+    for id in ["call-ask", "call-state", "call-skill"] {
         let turn = turns
             .iter()
             .find(|t| t.tool_call_id.as_deref() == Some(id))
@@ -1399,4 +1402,66 @@ fn strip_cache_control(value: &mut serde_json::Value) {
         }
         _ => {}
     }
+}
+
+/// 必载 Skill 闸门看**会话级** loadedSkills + 指纹（2026-12-21）。
+///
+/// 原先只看本 Run 的 `session.has_loaded_skill`：Run 一结束就清空，同一会话
+/// 下一个 Run 又被要求重读同一份正文。真库里 12-14 之后 174 次加载有 105 次是重复。
+#[test]
+fn 必载闸门认会话级已加载且同指纹的_skill() {
+    use crate::ai::session_state::{LoadedSkill, SessionState};
+
+    let required = vec![
+        ("prompt-engine".to_string(), Some("digest-a".to_string())),
+        ("three-view-prompt".to_string(), Some("digest-b".to_string())),
+    ];
+    let loaded = |state: &SessionState, run_loaded: &[&str]| {
+        missing_required_skills(&required, |name| run_loaded.contains(&name), state)
+    };
+
+    // 上一跑读过、指纹一致 → 不再要求重读。
+    let state = SessionState {
+        loaded_skills: vec![
+            LoadedSkill {
+                name: "prompt-engine".into(),
+                digest: "digest-a".into(),
+                at: "2026-12-21T00:00:00Z".into(),
+            },
+            LoadedSkill {
+                name: "three-view-prompt".into(),
+                digest: "digest-b".into(),
+                at: "2026-12-21T00:00:00Z".into(),
+            },
+        ],
+        ..Default::default()
+    };
+    assert!(loaded(&state, &[]).is_empty());
+
+    // 本 Run 刚加载过也算（即使磁盘状态还没读到）。
+    assert!(loaded(&SessionState::default(), &["prompt-engine"]).len() == 1);
+
+    // 指纹变了（装的是另一版）→ 必须重读。
+    let mut stale = state.clone();
+    stale.loaded_skills[0].digest = "old-digest".into();
+    assert_eq!(loaded(&stale, &[]), vec!["prompt-engine".to_string()]);
+
+    // 旧状态没有指纹 → 不能证明读的是这一版，按缺处理。
+    let mut no_digest = state.clone();
+    no_digest.loaded_skills[0].digest.clear();
+    assert_eq!(loaded(&no_digest, &[]), vec!["prompt-engine".to_string()]);
+}
+
+/// 自检闸门没过完就要收尾时，宿主补的那句要给出真实进度与怎么过闸（2026-12-21）。
+#[test]
+fn 闸门没过完收尾时提示模型先过闸() {
+    let nudge = gate_pending_nudge(
+        &["构图与空间".to_string(), "画风脊椎".to_string()],
+        1,
+        3,
+    );
+    assert!(nudge.contains("1/3"), "{nudge}");
+    assert!(nudge.contains("构图与空间") && nudge.contains("画风脊椎"), "{nudge}");
+    assert!(nudge.contains("session_state"), "{nudge}");
+    assert!(nudge.contains("可见正文"), "{nudge}");
 }

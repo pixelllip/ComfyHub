@@ -104,6 +104,8 @@ fn 只列真搬过来了的那些() {
             "find_model",
             "list_dir",
             "read_file",
+            // 取回被上下文窗口裁掉的早期消息原文（2026-12-21）：返工时不要凭记忆重写
+            "read_history",
             "read_skill_file",
             // 长期记忆的读侧（2026-11-14）：提示词只放最新一截，其余按需检索
             "recall_memory",

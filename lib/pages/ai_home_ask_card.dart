@@ -1406,8 +1406,10 @@ class _AskQuestionHead extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final text = Text(question, style: theme.textTheme.bodyMedium);
+    final text = _CollapsibleQuestionText(
+      key: ValueKey(question),
+      text: question,
+    );
     final imageUrl = this.imageUrl;
     if (imageUrl == null) return text;
     return LayoutBuilder(
@@ -1440,6 +1442,59 @@ class _AskQuestionHead extends StatelessWidget {
           ],
         );
       },
+    );
+  }
+}
+
+/// 长问题默认收起成 3 行，点「展开全文」再看（2026-12-21）。
+///
+/// 后端已经把新提问的正文限制在 500 字以内并拒绝退化重复；这里防的是旧数据 /
+/// 其他客户端写进来的超长问题（真库里出现过 1996 字的退化问题，整段铺满屏幕）。
+class _CollapsibleQuestionText extends StatefulWidget {
+  final String text;
+
+  const _CollapsibleQuestionText({super.key, required this.text});
+
+  /// 超过这个字数才提供折叠；普通问题一个按钮都不多画。
+  static const int foldThreshold = 180;
+
+  @override
+  State<_CollapsibleQuestionText> createState() =>
+      _CollapsibleQuestionTextState();
+}
+
+class _CollapsibleQuestionTextState extends State<_CollapsibleQuestionText> {
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final style = theme.textTheme.bodyMedium;
+    if (widget.text.length <= _CollapsibleQuestionText.foldThreshold) {
+      return Text(widget.text, style: style);
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          widget.text,
+          style: style,
+          maxLines: _expanded ? null : 3,
+          overflow: _expanded ? TextOverflow.visible : TextOverflow.ellipsis,
+        ),
+        TextButton(
+          key: const Key('ask-question-toggle'),
+          onPressed: () => setState(() => _expanded = !_expanded),
+          style: TextButton.styleFrom(
+            minimumSize: Size.zero,
+            padding: const EdgeInsets.symmetric(vertical: 2),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            visualDensity: VisualDensity.compact,
+          ),
+          child: Text(_expanded ? '收起' : '展开全文'),
+        ),
+      ],
     );
   }
 }

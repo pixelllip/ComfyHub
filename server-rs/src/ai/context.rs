@@ -244,8 +244,10 @@ pub fn omission_note(total_messages: usize, plan: &ContextPlan) -> String {
         "\n\n## 上下文窗口\n\
          这次请求只带上了最近 {} 条消息（这个会话一共有 {total_messages} 条）；\
          更早的 {} 条因为上下文窗口上限没有发送。\
-         没出现不代表没发生：需要时先查会话状态（如果这一端有）或请用户重述关键约束，\
-         不要假装自己记得那段内容。\n",
+         没出现不代表没发生：需要早期原文（例如之前写过的第 N 份成品、原稿）时，\
+         先调用 `read_history`（不带参数列索引，再按 seq / 关键词取回原文）或查会话状态里的记录；\
+         取不到就如实请用户重述关键约束或原文，不要假装自己记得，\
+         更不要凭记忆重写或改动那段内容。\n",
         total_messages - plan.omitted_messages,
         plan.omitted_messages,
     )

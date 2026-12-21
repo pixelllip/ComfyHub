@@ -131,7 +131,7 @@ void main() {
       withAccent.colorScheme.surfaceContainerHighest,
       seeded.colorScheme.surfaceContainerHighest,
     );
-    // 导航栏是**壳层**：永远比正文暗（深色取 Lowest、浅色取 Low），
+    // 导航栏是**壳层**：永远比正文暗（深色取 Lowest、浅色取 High），
     // 不跟强调色的 A 档一起染表面（2026-11-16 的规则，见 `AppSurfaces.navigation`）。
     expect(
       withAccent.navigationRailTheme.backgroundColor,
