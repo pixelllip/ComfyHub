@@ -50,14 +50,14 @@ const COLS: &str =
      -- 回 0 会让没进组的产物显示成「0 张的组」。
      MAX(1, (SELECT COUNT(*) FROM media_assets x WHERE x.collection_id = m.collection_id))
        AS collection_size,
-     -- 集合的**头三张**成员 id（按 created_at 升序，逗号分隔）—— 叠放封面用。
+     -- 集合的**最新三张**成员 id（按 created_at 降序，逗号分隔）—— 叠放封面用。
      -- 放在 SQL 里算，是为了让画廊**一次请求就拿到封面**：
      -- 否则每个集合格子都要再发一次列成员的请求（一页 24 格 = 24 次）。
      -- 没进组时子查询为 NULL → 空串（Dart 侧 split 出来是空数组）。
      COALESCE((SELECT GROUP_CONCAT(x.id) FROM (
                  SELECT id FROM media_assets y
                   WHERE y.collection_id = m.collection_id
-                  ORDER BY y.created_at ASC, y.id ASC LIMIT 3
+                  ORDER BY y.created_at DESC, y.id DESC LIMIT 3
                ) x), '') AS collection_preview";
 
 /// 列表排序用的 `ORDER BY` 片段（**不得直接拼接外部输入**，只接受这几档）。
@@ -95,7 +95,7 @@ pub struct MediaQuery {
     /// 只看某一个集合的成员（详情页的"同批"用得上）。
     #[serde(rename = "collectionId")]
     collection_id: Option<i64>,
-    /// **折叠集合**（`collapse=1`）：一个集合只留一条（按 `created_at` 最早那条当代表）。
+    /// **折叠集合**（`collapse=1`）：一个集合只留一条（按 `created_at` 最新那条当代表）。
     /// 画廊用它把"同一批微调"显示成一个格子（带叠放封面与角标）。
     collapse: Option<String>,
     favorite: Option<String>,
@@ -151,11 +151,20 @@ pub fn search(state: &AppState, q: &MediaQuery) -> Result<Paged<MediaDto>, ApiEr
             for term in keyword.split_whitespace().take(8) {
                 clauses.push(
                     "(m.title LIKE ? OR m.original_name LIKE ? OR m.notes LIKE ?
-                      OR p.title LIKE ? OR p.positive_prompt LIKE ? OR p.negative_prompt LIKE ?)"
+                      OR p.title LIKE ? OR p.positive_prompt LIKE ? OR p.negative_prompt LIKE ?
+                      OR EXISTS (
+                        SELECT 1 FROM media_assets x
+                          LEFT JOIN prompts px ON px.id = x.prompt_id
+                         WHERE x.collection_id = m.collection_id
+                           AND (x.title LIKE ? OR x.original_name LIKE ? OR x.notes LIKE ?
+                                OR px.title LIKE ? OR px.positive_prompt LIKE ?
+                                OR px.negative_prompt LIKE ?)))"
                         .to_string(),
                 );
                 let like = format!("%{term}%");
-                for _ in 0..6 {
+                // 6 个给代表自己，6 个给同集合的兄弟：折叠视图只显示代表，
+                // 但搜索必须认得出"命中的是组里另一张"（否则刚入库的成员搜不到）。
+                for _ in 0..12 {
                     args.push(Box::new(like.clone()));
                 }
             }
@@ -233,9 +242,14 @@ pub fn search(state: &AppState, q: &MediaQuery) -> Result<Paged<MediaDto>, ApiEr
         // 折叠（`collapse=1`）：一个集合只留**一个代表**，画廊据此把"同一批微调"
         // 显示成一个格子（叠放封面 + 角标）。
         //
-        // 代表 = 按 `created_at` 升序的第一条。用 `NOT EXISTS(更早的兄弟)` 表达，
-        // **不用 `MIN(id)`** —— 代表必须与 `ORDER BY … ASC` 的第一条严格一致，
+        // 代表 = 按 `created_at` 降序的第一条（**最新成员**）。用 `NOT EXISTS(更新的兄弟)`
+        // 表达，**不用 `MAX(id)`** —— 代表必须与 `ORDER BY … DESC` 的第一条严格一致，
         // 否则会出现"折叠后总数对、但某条代表被漏掉"（总数与列表对不上）。
+        //
+        // 为什么是**最新**而不是最早（2026-12-23 用户报"刚上传的产物在画廊里看不到"）：
+        // 一次上传 / 一次运行新收的图如果和有相同提示词的老图归进同一集合，而代表是最早
+        // 那条，新产物就只存在于叠放封面底下，列表上没有任何变化。代表取最新之后，
+        // 新产物就是封面本身，整组也按它排到列表前面。
         //
         // ⚠⚠ 这里的写法踩过一次（2026-10-11，上线前真库上量出来的）：
         // 曾经写成"未分组的 **或** 不是任何集合成员"，那等于**把所有集合成员全排除掉** ——
@@ -247,21 +261,23 @@ pub fn search(state: &AppState, q: &MediaQuery) -> Result<Paged<MediaDto>, ApiEr
         // 否则会出现"搜到了这一组的第 3 张，但那一组在列表里根本不显示"——
         // 表现为"搜索结果缺少若干分组，且没有提示"。
         // 折叠视图中显示的是代表项，因此按代表筛选结果一致。
+        // 集合成员本来就是按提示词正文分组的，所以按正文搜索不受代表换人影响；
+        // 只有成员各自不同的标题 / 文件名会受影响。
         let collapse = q.collapse();
         let representative_only = if where_sql.is_empty() {
             "WHERE (m.collection_id IS NULL OR NOT EXISTS (
                    SELECT 1 FROM media_assets x
                     WHERE x.collection_id = m.collection_id
-                      AND (x.created_at < m.created_at
-                           OR (x.created_at = m.created_at AND x.id < m.id))))"
+                      AND (x.created_at > m.created_at
+                           OR (x.created_at = m.created_at AND x.id > m.id))))"
                 .to_string()
         } else {
             format!(
                 "{where_sql} AND (m.collection_id IS NULL OR NOT EXISTS (
                    SELECT 1 FROM media_assets x
                     WHERE x.collection_id = m.collection_id
-                      AND (x.created_at < m.created_at
-                           OR (x.created_at = m.created_at AND x.id < m.id))))"
+                      AND (x.created_at > m.created_at
+                           OR (x.created_at = m.created_at AND x.id > m.id))))"
             )
         };
         let total_where = if collapse {

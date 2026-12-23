@@ -200,7 +200,7 @@ async fn media_list_uses_the_same_keys_and_filters() {
     // （表现为"这些图片消失"）。
     //
     // 现场构造：一条未分组的 + 一个两成员的集合 → 折叠后必须剩 **2** 格。
-    state
+    let (cid, newest_id) = state
         .with(|conn| {
             conn.execute(
                 "INSERT INTO media_collections (group_key, kind, origin, rule_version)
@@ -217,12 +217,13 @@ async fn media_list_uses_the_same_keys_and_filters() {
                  VALUES ('IMAGE', 'b', 'b.png', 'b.png', ?1, '2099-01-01T00:00:00.000Z')",
                 rusqlite::params![cid],
             )?;
+            let newest_id = conn.last_insert_rowid();
             conn.execute(
                 "INSERT INTO media_assets (kind, title, original_name, stored_name)
                  VALUES ('IMAGE', 'c', 'c.png', 'c.png')",
                 [],
-            )
-            .map(|_| ())
+            )?;
+            Ok((cid, newest_id))
         })
         .unwrap();
     let (_, folded) = get_json(router_for(state.clone()), "/api/media?collapse=1").await;
@@ -232,6 +233,35 @@ async fn media_list_uses_the_same_keys_and_filters() {
     );
     let (_, plain) = get_json(router_for(state.clone()), "/api/media").await;
     assert_eq!(plain["total"], 3, "不折叠时三条都在");
+    // 代表 = **最新**成员：刚入库的产物必须是叠放封面本身，不能藏在旧封面底下
+    // （2026-12-23 用户报"上传完成，画廊里看不到"）。
+    let items = folded["items"].as_array().unwrap();
+    let stack = items
+        .iter()
+        .find(|m| m["collectionId"] == serde_json::json!(cid))
+        .expect("集合的格子在折叠列表里");
+    assert_eq!(
+        stack["id"],
+        serde_json::json!(newest_id),
+        "集合代表必须是最新成员"
+    );
+    assert_eq!(
+        stack["collectionPreview"][0],
+        serde_json::json!(newest_id),
+        "叠放封面第一张也是最新成员"
+    );
+    // 搜索要认集合里的**每个成员**：用老成员的文件名也要能把这一组搜出来
+    // （列表显示的仍是代表）。2026-12-23 用户报"手动添加的产物搜不到"。
+    let (_, by_member) = get_json(router_for(state.clone()), "/api/media?collapse=1&q=a.png").await;
+    assert_eq!(
+        by_member["total"], 1,
+        "搜索命中的是集合里的老成员时，也要返回这一组：{by_member}"
+    );
+    assert_eq!(
+        by_member["items"][0]["id"],
+        serde_json::json!(newest_id),
+        "返回的仍是集合代表（最新成员）"
+    );
     // 标签过滤是**精确匹配 normalized**（与 Kotlin `TagRepo.promptTagFilter` 一致，
     // 不是 LIKE）：所以要么给全名，要么筛不到 —— 这里给全名「赛博朋克」
     let (_, by_tag) = get_json(

@@ -12,7 +12,7 @@ import 'nsfw_blur.dart';
 
 /// 画廊里的**集合格子**：同一批微调的产物叠成一张，右下角标总数。
 ///
-/// 层叠形状为 `口」」` —— 最上面那张（集合中**最早**的一张，也是列表代表）
+/// 层叠形状为 `口」」` —— 最上面那张（集合中**最新**的一张，也是列表代表）
 /// 占满格子，后面几张从右侧与下侧各露出一条边。
 ///
 /// # 三条别踩
@@ -28,7 +28,7 @@ class CollectionThumb extends StatelessWidget {
   /// 列表里代表这条（也是叠放时最上面那张）。
   final MediaAsset media;
 
-  /// 集合**头三张**成员的 id（后端 `collectionPreview` 给的，已经按时间升序）。
+  /// 集合**最新三张**成员的 id（后端 `collectionPreview` 给的，已经按时间降序）。
   final List<int> previewIds;
 
   final VoidCallback onTap;
@@ -54,7 +54,7 @@ class CollectionThumb extends StatelessWidget {
     final theme = Theme.of(context);
     final store = context.read<LibraryStore>();
     final ids = previewIds.take(maxLayers).toList();
-    // 至少要有代表自己；后端理论上一定给（代表是集合里最早那条），拿不到就退化成单图。
+    // 至少要有代表自己；后端理论上一定给（代表是集合里最新那条），拿不到就退化成单图。
     final layers = ids.isEmpty ? [media.id] : ids;
     final count = media.collectionSize;
 
@@ -70,8 +70,8 @@ class CollectionThumb extends StatelessWidget {
           clipBehavior: Clip.none,
           children: [
             // 从**最里层**开始画：露得最多的那张先画，最上面那张最后画。
-            // `layers` 是时间升序，所以最后画的是最早那张 —— 它盖在最上面，
-            // 与"列表代表 = 最早那条"一致（点开详情也是从它开始往右切）。
+            // `layers` 是时间降序，所以最后画的是最新那张 —— 它盖在最上面，
+            // 与"列表代表 = 最新那条"一致（刚入库的产物不会藏在旧封面底下）。
             for (var i = layers.length - 1; i >= 0; i--)
               Positioned(
                 left: 0,
