@@ -91,7 +91,10 @@ async fn run_kit_ships_every_rule_the_phone_needs() {
     //   靠它取回），描述逐字下发到手机 kit 与系统提示 → bump。
     // v107（2026-12-21）：提问必须给选项或 freeTextOnly；load_skill 正文 sticky；
     //   新增 read_history；自检闸门扩到文本交付；卡片示例编号写进 mention 正文。
-    assert_eq!(body["promptVersion"], "v107");
+    // v108（2026-12-22）：`comfy_submit` 超时后不要再轮询（系统提示第 8 条 + 工具说明）。
+    // v109（2026-12-23）：交付完之后的收尾只能用 `ask_follow_up`，不许用阻塞式
+    //   `ask_user_question`（系统提示第 4 条 + 工具说明）。
+    assert_eq!(body["promptVersion"], "v110");
     assert_eq!(body["nsfwEnabled"], false, "夹具里没开 NSFW");
     assert_eq!(body["inlineBudget"]["perImageBytes"], 8388608, "单图 8MB");
     assert_eq!(body["inlineBudget"]["totalBytes"], 20971520, "合计 20MB");
@@ -184,6 +187,11 @@ async fn run_kit_ships_every_rule_the_phone_needs() {
     assert!(
         prompt.contains("事实纪律（不要猜本机状态）"),
         "常驻段必须在"
+    );
+    assert!(
+        prompt.contains("禁止再用它开卡收尾")
+            && prompt.contains("只用 `ask_follow_up` 给 2~5 个具体选项"),
+        "交付完不许再用阻塞式提问卡收尾，这条规则要逐字下发"
     );
     assert!(
         !prompt.contains("[MODE: UNRESTRICTED SANDBOX"),
@@ -1178,6 +1186,7 @@ async fn memory_endpoints_round_trip_and_report_stable_codes() {
             "maxChars",
             "maxEntries",
             "path",
+            "review",
             "updatedAt"
         ]
     );
@@ -1607,4 +1616,151 @@ async fn memory_search_endpoint_is_read_only_and_shares_the_tool_semantics() {
         std::fs::read_to_string(dir.join("memory.md")).unwrap(),
         before
     );
+}
+
+/// 2026-12-23：老记忆进「待复核」→ 用户点「确认」→ 离列；
+/// 手机 AI 走 `/api/ai/memory/entries` 的写入同样只收两档（推测被拒）。
+#[tokio::test]
+async fn memory_review_confirm_and_ai_entry_guard() {
+    let state = state();
+    let dir = memory_dir(&state);
+    let legacy = "- [2026-11-25] [推测] 旧猜测\n- [2026-11-26] [实测] 旧实测 [证据: #1]\n- 用户手写的一条\n";
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("memory.md"), legacy).unwrap();
+
+    // 待复核：只列两条老 AI 条目；只给日期 / 内容 / 证据，不带来源或确认状态。
+    let (status, body) = get_json(router_for(state.clone()), "/api/ai/memory").await;
+    assert_eq!(status, StatusCode::OK);
+    let review = body["review"].as_array().expect("review 必须是数组");
+    assert_eq!(review.len(), 2, "{body}");
+    assert_eq!(review[0]["date"], "2026-11-25");
+    assert_eq!(review[0]["content"], "旧猜测");
+    assert_eq!(review[0]["evidence"], "");
+    assert_eq!(review[0]["kind"], "推测");
+    assert_eq!(review[1]["date"], "2026-11-26");
+    assert_eq!(review[1]["content"], "旧实测");
+    assert_eq!(review[1]["evidence"], "#1");
+    for key in ["author", "confirmedAt", "conversationId", "runId"] {
+        assert!(review[0].get(key).is_none(), "界面不该拿到来源字段 {key}");
+    }
+
+    // 确认第 1 条（下标 0）：正文不动，待复核里只剩第 2 条。
+    let (status, body) = send_json(
+        router_for(state.clone()),
+        "POST",
+        "/api/ai/memory/confirm",
+        serde_json::json!({ "indices": [0] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["content"], legacy.trim());
+    assert_eq!(body["review"].as_array().unwrap().len(), 1);
+    assert_eq!(body["review"][0]["content"], "旧实测");
+
+    // 越界下标忽略，不报错。
+    let (status, body) = send_json(
+        router_for(state.clone()),
+        "POST",
+        "/api/ai/memory/confirm",
+        serde_json::json!({ "indices": [99] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["review"].as_array().unwrap().len(), 1);
+
+    // 手机 AI 的 remember 走同一个入口：推测已退役。
+    let (status, body) = send_json(
+        router_for(state.clone()),
+        "POST",
+        "/api/ai/memory/entries",
+        serde_json::json!({
+            "content": "猜的结论",
+            "kind": "hypothesis",
+            "conversationId": "c1",
+            "runId": "r1"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "MEMORY_HYPOTHESIS_RETIRED");
+
+    // 实测证据查不到 → 拒写。
+    let (status, body) = send_json(
+        router_for(state.clone()),
+        "POST",
+        "/api/ai/memory/entries",
+        serde_json::json!({
+            "content": "结论A",
+            "kind": "measured",
+            "evidence": "#999999",
+            "conversationId": "c1",
+            "runId": "r1"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "MEMORY_EVIDENCE_NOT_FOUND");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("memory.md")).unwrap(),
+        legacy,
+        "被拒的写入不能动正文"
+    );
+
+    // 手机 AI 的成功写入：带 kind / evidence / 来源的请求走核对并落来源记录。
+    state
+        .with(|conn| {
+            conn.execute("INSERT INTO ai_conversations (id) VALUES ('c1')", [])?;
+            conn.execute(
+                "INSERT INTO ai_messages (id, conversation_id, seq, role, text) \
+                 VALUES ('m1', 'c1', 1, 'user', '以后画幅一律 4:3 画幅')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let (status, body) = send_json(
+        router_for(state.clone()),
+        "POST",
+        "/api/ai/memory/entries",
+        serde_json::json!({
+            "content": "用户偏好 4:3 画幅",
+            "kind": "preference",
+            "evidence": "画幅一律 4:3 画幅",
+            "conversationId": "c1",
+            "runId": "r1"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["written"], 1);
+    assert!(body["content"].as_str().unwrap().contains("[偏好]"));
+    assert!(body["content"].as_str().unwrap().contains("[证据: 画幅一律 4:3 画幅]"));
+    let review = body["review"].as_array().unwrap();
+    assert_eq!(review.len(), 2, "老条目 + 新写的偏好");
+    let meta: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("memory-meta.json")).unwrap(),
+    )
+    .unwrap();
+    let preference = meta["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["line"].as_str().unwrap_or("").contains("[偏好]"))
+        .expect("新写的偏好要有来源记录");
+    assert_eq!(preference["author"], "ai");
+    assert_eq!(preference["conversationId"], "c1");
+    assert_eq!(preference["runId"], "r1");
+    let after_preference = body["content"].as_str().unwrap().to_string();
+
+    // 没有 kind = 界面手动加一条，仍然不加日期前缀、不进待复核。
+    let (status, body) = send_json(
+        router_for(state.clone()),
+        "POST",
+        "/api/ai/memory/entries",
+        serde_json::json!({ "content": "再加一条" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["content"], format!("{after_preference}\n- 再加一条"));
+    assert_eq!(body["review"].as_array().unwrap().len(), 2);
 }

@@ -581,6 +581,21 @@ async fn main() {
         Err(e) => eprintln!("[ai] 产物入口回填失败（不影响使用）：{}", e.human()),
     }
 
+    // ---- 主动提交超时后的迟到产物归属（2026-12-22）-------------------------
+    //
+    // `comfy_submit` 等超时后，AI 以前会自己轮询到用完查询额度；即使后台后来
+    // 把图收进了画廊，那条回复也没有产物入口。新建的关系表让捕获完成时能补回
+    // `mediaIds`；这里补上老数据缺的那段关系（能取到产物就当场补，没跑完就挂
+    // `pendingArtifacts` 让界面接着等）。只补缺，不改已有 mediaIds 的记录。
+    match comfyhub_server_rs::ai::artifact_links::backfill(&state) {
+        Ok(report) if report.linked > 0 || report.attached > 0 => println!(
+            "[ai] 迟到产物归属回填：补了 {} 条超时提交的关系，其中 {} 条当场挂上了产物",
+            report.linked, report.attached
+        ),
+        Ok(_) => {}
+        Err(e) => eprintln!("[ai] 迟到产物归属回填失败（下次启动重试）：{}", e.human()),
+    }
+
     // ---- 后台捕获轮询器（P4 第 47 步 = O5/O6）-------------------------------
     //
     // 与 Kotlin `ComfyCapture.start()` 一致：**在 ComfyUI 中手动运行的任务同样需要捕获**。

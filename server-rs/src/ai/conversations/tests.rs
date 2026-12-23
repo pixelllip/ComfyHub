@@ -400,3 +400,60 @@ fn 追加消息读回的是完整正文() {
     assert!(appended.parts_total.is_none());
     assert!(appended.parts[0].text.as_deref().unwrap().chars().count() > BODY_PART_KEEP_CHARS);
 }
+
+/// 2026-12-23：旧版本把 `（会话状态里的计划：…）` 拼进助手正文，纯 JSON 因此整体非法。
+/// 新消息不再拼；**老消息**读出来时也只清掉末尾那段宿主脚注，模型自己写过的同样句式要留着。
+#[test]
+fn 旧版宿主计划脚注在读取时被清掉而模型自己的正文不动() {
+    let state = body_test_state();
+    state
+        .with(|conn| {
+            conn.execute("INSERT INTO ai_conversations (id, title) VALUES ('c1', 't')", [])?;
+            Ok(())
+        })
+        .unwrap();
+    let model_text = "{\"任务\":\"MOSS 杂志封面\"}\n\n（会话状态里的计划：第四批全部完成 3/3。）";
+    let stored = format!(
+        "{model_text}\n\n（会话状态里的计划：计划全部完成（5/5）。这份计划已经 2 跑没再更新过，\
+         任务文本还停在「写一张封面」。）"
+    );
+    let appended = append_message(
+        &state,
+        "c1",
+        &MessageAppend {
+            role: "assistant".to_string(),
+            text: stored.clone(),
+            status: "complete".to_string(),
+            provider_id: None,
+            model_id: None,
+            id: None,
+            parts: vec![AiMessagePartDto {
+                r#type: "text".to_string(),
+                text: Some(stored),
+                attachment_id: None,
+                tool_call_id: None,
+                json_payload: None,
+            }],
+        },
+    )
+    .unwrap();
+    assert_eq!(appended.text, model_text, "写侧读回也不该再带宿主脚注");
+    assert_eq!(appended.parts[0].text.as_deref(), Some(model_text));
+
+    let ui = list_messages_for_ui(&state, "c1").unwrap();
+    let shown = ui.iter().find(|m| m.id == appended.id).unwrap();
+    assert_eq!(shown.text, model_text);
+    assert_eq!(shown.parts[0].text.as_deref(), Some(model_text));
+
+    let run = list_messages_for_run(&state, "c1").unwrap();
+    let replayed = run.iter().find(|m| m.id == appended.id).unwrap();
+    assert_eq!(replayed.text, model_text, "回放给模型的历史也要干净");
+    assert_eq!(replayed.parts[0].text.as_deref(), Some(model_text));
+
+    let full = list_body_parts(&state, &appended.id).unwrap();
+    assert_eq!(
+        full[0].text.as_deref(),
+        Some(model_text),
+        "展开全文也不许把脚注带回来"
+    );
+}

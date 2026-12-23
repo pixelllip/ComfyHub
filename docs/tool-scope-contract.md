@@ -47,7 +47,7 @@
 | `civitai_search` | 同上 |
 | `list_skills` | skill 目录真源在本地磁盘，两端各有一份 |
 | `load_skill` | 同上（正文从本地读） |
-| `remember` | 长期记忆的**真源在桌面** `memory.md`；手机经 `POST /api/ai/memory/entries` 写它，桌面离线时如实失败（`MEMORY_OFFLINE`）。⚠ 2026-11-28 起桌面那条路要求**证据等级**（`kind` / `evidence` / `supersedes`，实测必须带证据）；手机这条走的是"手动添加"语义（`append_user`：不加日期与等级标记），**还没接等级**——手机记下的条目在桌面看来是"无标记的历史条目"，界面里照样能改能删 |
+| `remember` | 长期记忆的**真源在桌面** `memory.md`；手机经 `POST /api/ai/memory/entries` 写它，桌面离线时如实失败（`MEMORY_OFFLINE`）。**2026-12-23 起手机与桌面同一条核对路**：手机工具把 `content` / `kind` / `evidence` / `supersedes` / `conversationId` / `runId` 送上去，带 `kind` 的请求在桌面走 `ai::memory_audit`（实测证据查库、偏好原话查用户消息）与 `append_meta_auto_from`，只收 `measured` / `preference`（`hypothesis` 回 `MEMORY_HYPOTHESIS_RETIRED`）；不带 `kind` 的才是界面"手动添加"（`append_user`，不加日期与等级标记）。是否加日期 / 等级 / 来源由桌面统一落盘，手机不再自己拼 `[日期]` 前缀。拆分落盘时响应多 `written` / `skipped` / `skippedChars` / `skipReason`，手机必须把没写进去的原文照实交回 |
 | `recall_memory` | **读侧**（2026-12-08 补上手机这一端）：真源同样只在桌面；手机走只读检索端点 `GET /api/ai/memory/search`，返回桌面拼好的正文（与桌面工具共用 `memory::search` 的语义与措辞）。桌面不在线如实失败 `MEMORY_OFFLINE`，不读本机第二份 |
 | `ask_user_question` | 走**本端**事件流（`user.question` / `.answered`），不需要桌面在场 |
 | **`comfy_queue_submit`** | **只有手机有**（`scope = MOBILE`）：它只把"提交意图"排进本机 `_outbox`，**不是提交**（R11）。真正提交由桌面在它自己的审批通过后执行 —— 所以它**不进桌面的 `implemented()`**，但**必须在 run-kit 的手机清单里**：`declaredTo = kit ∩ 本地实现`，不在 kit 里的话手机 harness 实现了也**不会被宣称**，模型永远看不到它（2026-09-27 实测踩到过） |

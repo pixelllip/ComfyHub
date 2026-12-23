@@ -145,11 +145,21 @@
 
 - 真源 `storage/ai/memory.md`，一行一条，可手改；不在 SQLite。
 - 条目形如 `- [YYYY-MM-DD] [实测|推测|偏好] 正文 [证据: …]`（`memory.rs:434-439`）。
+- **2026-12-23 起只收两档**：`[实测]`（证据在库里查得到）与 `[偏好]`（用户原话在
+  `ai_messages` 的 user 消息里对得上）；`hypothesis` 退役，推测 / 单次观察写到会话状态的
+  `facts` / `openQuestions`。写入前 `ai::memory_audit` 真查库核对（证据指针要存在、
+  最近 30 天、彼此一致），两种都必填 `evidence`。
+- 来源与确认记录在侧车 `storage/ai/memory-meta.json`（按行匹配）：`author` / 会话 /
+  Run / `createdAt` / `confirmedAt` / `lastVerifiedAt`，**只用于规则与排查，
+  不进提示词、不显示为界面话术**。AI 写的未确认条目进 `review[]`（界面「待复核」）；
+  `POST /api/ai/memory/confirm` 确认后受保护 —— AI 的 `supersedes` 不能替换
+  （`MEMORY_PROTECTED`）。升级前无记录的老条目按 `[日期]` 前缀 / `[推测]` 认作老 AI 条目。
 - 写入只有两条路：AI 的 `remember`（每轮最多 4 条）与用户界面的手工增改
   （整篇替换 / 追加 / 按下标删 / 清空，`web/routes.rs:2005-2051`）。
 - **没有"会话结束自动总结并沉淀"的机制**：自动摘要只用于会话标题。
 - 判重剥掉日期 / 等级 / 证据后忽略大小写全等（`memory.rs:314-350`）；
-  `supersedes` 是 1 起、先删旧再追加（`:453-470`）。
+  `supersedes` 是 1 起、先删旧再追加（`:453-470`）；用户自己写或用户确认过的条目
+  不能被 AI 替换。
 
 ### 4.2 读取
 
@@ -171,8 +181,8 @@
 
 Skills 是文件、角色卡/画风卡/提示词库是 SQLite 表、工具结果缓存是进程内存；
 它们都不进系统提示，也都与 `memory.md` 不互通。记忆条目没有来源指针
-（conversation / message / tool_call id）、没有分层（用户 / 项目 / 会话）、
-没有使用频率与衰减。
+（conversation / message / tool_call id）—— **2026-12-23 补了侧车来源**（会话 / Run，
+见 4.1）但还没有分层（用户 / 项目 / 会话）、使用频率与衰减。
 
 ---
 
@@ -419,3 +429,16 @@ Skills 是文件、角色卡/画风卡/提示词库是 SQLite 表、工具结果
   - 用例：`executor/tests.rs` 3 条（陈旧回执的分支与上限、收尾那句把陈旧说出来、按库里的
     `started_at` 数陈旧度且扣掉本跑）、`nsfw_prompt/tests.rs` 1 条（四步顺序与反例都在）、
     `run_kit` 版本断言。lib 1070 passed / 0 failed。
+- **2026-12-23 收尾计划脚注移除**：现场交付的 MOSS 封面 JSON 本身合法，但执行器收尾又把
+  `（会话状态里的计划：…）` 拼进助手正文（`sink.push_text` → `ai_messages.text` / text 块），
+  整条回复因此不是合法 JSON；历史回放还把这段宿主文字当成模型上一轮的输出，模型每轮都
+  以为是自己没删干净。现在收尾不再补这段脚注；计划进度只走工具结果回执与右侧状态卡。
+  用例：`api_test/ai_executor.rs` 的「没调工具的一跑不再补计划」与「裸 JSON 原样落库」。
+- **2026-12-23 长期记忆审核规则**：只收实测 / 偏好两档，推测退役（写 `session_state`）；
+  `ai::memory_audit` 在写入前真查库（实测证据指针 / 偏好用户原话）；
+  `memory-meta.json` 记来源与确认状态（不进提示词）；`GET /api/ai/memory` 多 `review[]`，
+  界面加「待复核」与「确认 / 删掉」；`POST /api/ai/memory/confirm`；AI 不能
+  `supersedes` 用户确认过的条目（`MEMORY_PROTECTED`）；手机 `remember` 同一条路。
+  `PROMPT_VERSION` v109 → v110；用例：`memory/tests.rs`、`memory_audit/tests.rs`、
+  `tools/tests.rs` 的 `remember_只收实测与偏好_证据要真查库`、`api_test/ai_run_kit.rs` 的
+  `memory_review_confirm_and_ai_entry_guard`、Flutter `(a3d)`、Kotlin `remember` 用例。

@@ -632,11 +632,23 @@ async fn timeout_is_reported_as_timeout_not_failure() {
         outcome.payload
     );
     assert_eq!(outcome.payload["mediaIds"], json!([]));
+    let hint = outcome.payload["hint"].as_str().unwrap();
+    assert!(hint.contains("还没跑完"), "{}", outcome.payload);
     assert!(
-        outcome.payload["hint"]
+        hint.contains("不要再调用") && hint.contains("自动把产物挂到本条回复下方"),
+        "超时回执不能再引模型去轮询：{}",
+        outcome.payload
+    );
+    assert!(
+        !hint.contains("可以隔一会儿用 comfy_get_run"),
+        "旧提示词仍在叫模型轮询：{}",
+        outcome.payload
+    );
+    assert!(
+        outcome.payload["message"]
             .as_str()
             .unwrap()
-            .contains("还没跑完"),
+            .contains("不要轮询"),
         "{}",
         outcome.payload
     );

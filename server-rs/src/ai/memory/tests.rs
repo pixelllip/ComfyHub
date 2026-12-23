@@ -272,16 +272,15 @@ fn 三类超限的稳定码各不相同() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 2026-11-28：**"实测"必须有证据**，写不出证据就必须自己声明是推测。
-///
-/// 这条闸是防"AI 把臆想当实测记下来"的第一道：真库里 79 条 remember 有 35 条
-/// 被用户删改，典型样本是从失败推断因果、两天后被推翻的那种。
+/// 2026-12-23 用户定稿：长期记忆只收两档 —— 实测（证据在库里查得到）与偏好
+/// （用户明确说过的话）。**推测已退役**，不再有"改个 kind 就能写"的后门。
 #[test]
-fn 实测必须带证据_推测不需要() {
+fn 实测与偏好都要证据_推测已退役() {
     let dir = crate::infra::testpaths::scratch("memory-evidence");
     let _ = std::fs::remove_dir_all(&dir);
 
-    // 声明实测却没给证据 → 专门一个码（不是 INVALID_ARGUMENT：处置办法是改 kind 或补证据）
+    // 声明实测却没给证据 → 专门一个码；提示里说的是"写到 session_state"，
+    // 不再说"改成 hypothesis"（那一档已经不能写了）。
     let e = append_meta(
         &dir,
         "krea2 上全景压不住",
@@ -292,20 +291,28 @@ fn 实测必须带证据_推测不需要() {
     )
     .unwrap_err();
     assert_eq!(e.code, "MEMORY_NEEDS_EVIDENCE");
-    assert!(e.message.contains("hypothesis"), "{}", e.message);
+    assert!(e.message.contains("session_state"), "{}", e.message);
+    assert!(!e.message.contains("改成 \"hypothesis\""), "{}", e.message);
 
-    // 同样的内容声明成推测就写得进去，且条目带 `[推测]` 标记
-    append_meta(
+    // 偏好没给用户原话也不行。
+    let e = append_meta(
         &dir,
-        "krea2 上全景压不住",
-        "2026-11-28",
-        MemoryKind::Hypothesis,
+        "用户偏好竖幅",
+        "2026-12-23",
+        MemoryKind::Preference,
         "",
         &[],
     )
-    .unwrap();
-    let text = read(&dir);
-    assert!(text.contains("[推测]"), "{text}");
+    .unwrap_err();
+    assert_eq!(e.code, "MEMORY_NEEDS_EVIDENCE");
+    assert!(e.message.contains("原话"), "{}", e.message);
+
+    // `hypothesis` / `推测` 已退役：解析不出来，但能被单独认出来（给明确说法）。
+    assert!(MemoryKind::parse("hypothesis").is_none());
+    assert!(MemoryKind::parse("推测").is_none());
+    assert!(MemoryKind::is_retired_hypothesis("hypothesis"));
+    assert!(MemoryKind::is_retired_hypothesis("推测"));
+    assert!(!MemoryKind::is_retired_hypothesis("preference"));
 
     // 实测 + 证据：标记与证据都落进同一条
     append_meta(
@@ -320,6 +327,20 @@ fn 实测必须带证据_推测不需要() {
     let text = read(&dir);
     assert!(text.contains("[实测]"), "{text}");
     assert!(text.contains("[证据: #2074, seed 20261205]"), "{text}");
+
+    // 偏好 + 用户原话：也带 `[偏好]` 标记与证据。
+    append_meta(
+        &dir,
+        "用户偏好 2:3 竖幅",
+        "2026-12-23",
+        MemoryKind::Preference,
+        "用户说：2:3 竖幅",
+        &[],
+    )
+    .unwrap();
+    let text = read(&dir);
+    assert!(text.contains("[偏好]"), "{text}");
+    assert!(text.contains("[证据: 用户说：2:3 竖幅]"), "{text}");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -390,7 +411,7 @@ fn 等级标记不参与判重() {
         "用户偏好 2:3 竖幅",
         "2026-11-28",
         MemoryKind::Preference,
-        "",
+        "用户说：2:3 竖幅",
         &[],
     )
     .unwrap();
@@ -415,23 +436,11 @@ fn 等级标记不参与判重() {
 fn supersedes_替换旧条目而不是堆叠() {
     let dir = crate::infra::testpaths::scratch("memory-supersede");
     let _ = std::fs::remove_dir_all(&dir);
-
-    append_meta(
-        &dir,
-        "这套 LoRA 先验锁死构图，提示词压不住",
-        "2026-11-25",
-        MemoryKind::Hypothesis,
-        "",
-        &[],
-    )
-    .unwrap();
-    append_meta(
-        &dir,
-        "用户偏好 4:3 画幅",
-        "2026-11-25",
-        MemoryKind::Preference,
-        "",
-        &[],
+    std::fs::create_dir_all(&dir).unwrap();
+    // 升级前留下的老条目（没有来源记录）：一条旧推测 + 一条旧偏好。
+    std::fs::write(
+        dir.join(FILE_NAME),
+        "- [2026-11-25] [推测] 这套 LoRA 先验锁死构图，提示词压不住\n- [2026-11-25] [偏好] 用户偏好 4:3 画幅\n",
     )
     .unwrap();
 
@@ -457,7 +466,7 @@ fn supersedes_替换旧条目而不是堆叠() {
         "再记一条",
         "2026-11-28",
         MemoryKind::Preference,
-        "",
+        "用户说：再记一条",
         &[99],
     )
     .unwrap();
@@ -486,7 +495,7 @@ fn 超长的记忆自动拆条且一条都不丢() {
         &content,
         "2026-12-13",
         MemoryKind::Preference,
-        "",
+        "用户说：照这个顺序开工",
         &[],
     )
     .expect("超长内容应该被自动拆条，而不是报错");
@@ -513,8 +522,10 @@ fn 超长的记忆自动拆条且一条都不丢() {
     // 拆条优先在句读处断：除最后一条外，每条都以句号收尾。
     let lines: Vec<&str> = text.lines().collect();
     for line in &lines[..lines.len() - 1] {
+        // 证据是统一追加在每条末尾的，断点判断看证据之前的那段正文。
+        let body = line.split(" [证据:").next().unwrap_or(line);
         assert!(
-            line.trim_end().ends_with('。'),
+            body.trim_end().ends_with('。'),
             "拆分点应该落在句号上：{line}"
         );
     }
@@ -544,7 +555,7 @@ fn 拆条写到一半满额时如实交出剩余原文() {
         &content,
         "2026-12-13",
         MemoryKind::Preference,
-        "",
+        "用户说：照这个顺序开工",
         &[],
     )
     .unwrap();
@@ -587,7 +598,7 @@ fn 相关条目按工作流名与主题词命中() {
         "用户偏好竖幅",
         "2026-11-20",
         MemoryKind::Preference,
-        "",
+        "用户说：竖幅",
         &[],
     )
     .unwrap();
@@ -655,4 +666,169 @@ fn 更早的相关条目按问题挑出来_且只挑被省略的那部分() {
     assert!(block.contains("recall_memory"));
     // 没有省略 → 不挑（系统提示里就是整篇，挑出来是重复）
     assert!(related_block(&dir, "KOALA_MARKER", 0, 5).is_empty());
+}
+
+/// 2026-12-23：来源记录只放在后台；待复核只列 AI 写过、用户还没确认的；
+/// 确认后 → 不再待复核，而且 AI 的 supersedes 不能替换它。
+#[test]
+fn 待复核_确认_来源与保护() {
+    let dir = crate::infra::testpaths::scratch("memory-review");
+    let _ = std::fs::remove_dir_all(&dir);
+    let source = WriteSource {
+        conversation_id: Some("c1".to_string()),
+        run_id: Some("r1".to_string()),
+    };
+
+    append_meta_from(
+        &dir,
+        "画风结论",
+        "2026-12-23",
+        MemoryKind::Measured,
+        "#3434",
+        &[],
+        &source,
+    )
+    .unwrap();
+
+    // 侧车里有来源、确认状态、上次核对时间。
+    let meta = read_meta_file(&dir).unwrap();
+    assert_eq!(meta.entries.len(), 1);
+    let entry = &meta.entries[0];
+    assert_eq!(entry.author, MemoryAuthor::Ai);
+    assert_eq!(entry.conversation_id.as_deref(), Some("c1"));
+    assert_eq!(entry.run_id.as_deref(), Some("r1"));
+    assert!(entry.confirmed_at.is_none());
+    assert!(entry.last_verified_at.is_some());
+
+    // 待复核：日期、内容、证据都在；来源 / 确认状态不出现在返回结构里。
+    let dto = read_dto(&dir);
+    assert_eq!(dto.review.len(), 1);
+    let row = &dto.review[0];
+    assert_eq!(row.index, 0);
+    assert_eq!(row.date, "2026-12-23");
+    assert_eq!(row.kind, "实测");
+    assert_eq!(row.content, "画风结论");
+    assert_eq!(row.evidence, "#3434");
+    let value = serde_json::to_value(row).unwrap();
+    assert!(value.get("author").is_none());
+    assert!(value.get("confirmedAt").is_none());
+
+    // 用户点「确认」：正文一个字不动，状态变成已确认。
+    let before = read(&dir);
+    let dto = confirm_entries(&dir, &[0]).unwrap();
+    assert_eq!(read(&dir), before);
+    assert!(dto.review.is_empty());
+    let meta = read_meta_file(&dir).unwrap();
+    assert!(meta.entries[0].confirmed_at.is_some());
+    assert!(meta.entries[0].last_verified_at.is_some());
+
+    // 确认过的条目：AI 想 supersedes 会被拒。
+    let e = append_meta_from(
+        &dir,
+        "换个说法",
+        "2026-12-23",
+        MemoryKind::Measured,
+        "#3434",
+        &[1],
+        &source,
+    )
+    .unwrap_err();
+    assert_eq!(e.code, "MEMORY_PROTECTED");
+    assert!(read(&dir).contains("画风结论"));
+    assert!(!read(&dir).contains("换个说法"));
+
+    // 用户手写的一条：不进待复核，同样受保护。
+    let dto = append_user(&dir, "用户自己写的一条").unwrap();
+    assert!(dto.review.is_empty());
+    let e = append_meta_from(
+        &dir,
+        "另一个说法",
+        "2026-12-23",
+        MemoryKind::Measured,
+        "#3434",
+        &[2],
+        &source,
+    )
+    .unwrap_err();
+    assert_eq!(e.code, "MEMORY_PROTECTED");
+
+    // 还没被确认的 AI 条目：AI 仍然可以拿 supersedes 替换它。
+    append_meta_from(
+        &dir,
+        "一条没确认的结论",
+        "2026-12-23",
+        MemoryKind::Measured,
+        "#3434",
+        &[],
+        &source,
+    )
+    .unwrap();
+    assert_eq!(read_dto(&dir).review.len(), 1);
+    append_meta_from(
+        &dir,
+        "按实测改正后的说法",
+        "2026-12-23",
+        MemoryKind::Measured,
+        "#3434",
+        &[3],
+        &source,
+    )
+    .unwrap();
+    let text = read(&dir);
+    assert!(!text.contains("一条没确认的结论"), "{text}");
+    assert!(text.contains("按实测改正后的说法"), "{text}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 升级前的文件没有来源记录：带日期 / `[推测]` 的老条目列进「待复核」；
+/// 整篇保存不会替用户把它们当成已确认；用户改过的行才算用户自己的。
+#[test]
+fn 老条目进待复核_整篇保存不替用户确认() {
+    let dir = crate::infra::testpaths::scratch("memory-legacy-review");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let legacy =
+        "- [2026-11-25] [推测] 旧猜测\n- [2026-11-26] [实测] 旧实测 [证据: #1]\n- 用户手写的一条\n";
+    std::fs::write(dir.join(FILE_NAME), legacy).unwrap();
+
+    let dto = read_dto(&dir);
+    assert_eq!(dto.review.len(), 2, "老推测 + 老实测都等用户决定");
+    assert_eq!(dto.review[0].date, "2026-11-25");
+    assert_eq!(dto.review[0].kind, "推测");
+    assert_eq!(dto.review[0].content, "旧猜测");
+    assert_eq!(dto.review[1].evidence, "#1");
+    assert!(
+        !dto.review.iter().any(|row| row.content == "用户手写的一条"),
+        "没有日期、不是推测的手写条目不该进待复核"
+    );
+
+    // 原样整篇保存：不能把老 AI 条目顺手变成已确认。
+    write(&dir, legacy).unwrap();
+    assert_eq!(read_dto(&dir).review.len(), 2);
+
+    // 改掉一条 = 用户自己写的了；另一条原样的仍在待复核。
+    let edited = legacy.replace("旧猜测", "用户改过的话");
+    write(&dir, &edited).unwrap();
+    let dto = read_dto(&dir);
+    assert_eq!(dto.review.len(), 1);
+    assert_eq!(dto.review[0].content, "旧实测");
+    // 被改过的那条现在受保护。
+    let e = append_meta(
+        &dir,
+        "新的结论",
+        "2026-12-23",
+        MemoryKind::Measured,
+        "#2",
+        &[1],
+    )
+    .unwrap_err();
+    assert_eq!(e.code, "MEMORY_PROTECTED");
+
+    // 确认剩下的那条 → 待复核清空。
+    let index = dto.review[0].index;
+    confirm_entries(&dir, &[index]).unwrap();
+    assert!(read_dto(&dir).review.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

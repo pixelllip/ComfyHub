@@ -191,6 +191,10 @@ class MemoryFile(private val file: File) {
  * 结果三处各说各话：AI 说"记住了"，下一轮系统提示里根本没有它；用户去界面清理，
  * 编辑的又是桌面那份。**一份真源在桌面**，这里就写到桌面。
  *
+ * 2026-12-23 起：只收 `measured` / `preference` 两档，`hypothesis` 已退役。
+ * 内容、`kind`、`evidence`、`supersedes` 与会话 / Run 一起交桌面核对 ——
+ * 证据要真查到、原话要真在用户消息里；核对与落盘只在桌面做一份。
+ *
  * 桌面不在线时**如实失败**（`MEMORY_OFFLINE`），不再假装成功 —— 写了没人读的记忆
  * 比"这次没记住"更糟。
  */
@@ -198,8 +202,29 @@ class RememberTool : MobileTool {
     override val name = "remember"
 
     override suspend fun invoke(args: JsonObject, ctx: ToolContext): ToolOutcome {
-        val text = args.str("text") ?: args.str("content") ?: args.str("entry")
-            ?: return ToolOutcome.failure("INVALID_ARGUMENT", "remember 需要 text 参数")
+        val content = args.str("content") ?: args.str("text") ?: args.str("entry")
+            ?: return ToolOutcome.failure("INVALID_ARGUMENT", "remember 需要 content 参数")
+        if (content.isBlank()) {
+            return ToolOutcome.failure("INVALID_ARGUMENT", "记的内容不能为空")
+        }
+        val kindRaw = (args.str("kind") ?: "").trim().lowercase()
+        val kind = when (kindRaw) {
+            "", "measured", "实测" -> "measured"
+            "preference", "偏好", "pref" -> "preference"
+            "hypothesis", "推测", "推断" -> return ToolOutcome.failure(
+                "MEMORY_HYPOTHESIS_RETIRED",
+                "推测不进长期记忆。长期记忆只收实测（证据能在电脑的库里查到）与用户明确说过的偏好；" +
+                    "猜测、单次观察或推断写进当前会话的会话状态（session_state 的 facts / openQuestions）。",
+            )
+            else -> return ToolOutcome.failure(
+                "INVALID_ARGUMENT",
+                "kind 只能是 measured 或 preference（不传按 measured 处理，那时必须给 evidence）",
+            )
+        }
+        val evidence = (args.str("evidence") ?: "").trim()
+        val supersedes = (args["supersedes"] as? JsonArray)?.mapNotNull {
+            (it as? JsonPrimitive)?.content?.toIntOrNull()
+        } ?: emptyList()
         if (ctx.memoryWrites >= ctx.memoryWritesLimit) {
             return ToolOutcome.failure(
                 "RATE_LIMITED",
@@ -215,9 +240,19 @@ class RememberTool : MobileTool {
                     "这次没有记下。连上电脑后再记。",
             )
         }
-        // 手动入口不加日期前缀；AI 这条要加（与桌面 `memory::append` 同语义）。
+        // 日期前缀 / 等级标记 / 来源记录都由桌面落盘时统一加（与桌面 remember 走同一套核对）。
         val body = buildJsonObject {
-            put("content", "[${MemoryFile.today()}] ${text.trim()}")
+            put("content", content.trim())
+            put("kind", kind)
+            if (evidence.isNotEmpty()) put("evidence", evidence)
+            if (supersedes.isNotEmpty()) {
+                put(
+                    "supersedes",
+                    buildJsonArray { supersedes.forEach { add(JsonPrimitive(it)) } },
+                )
+            }
+            ctx.conversationId.takeIf { it.isNotBlank() }?.let { put("conversationId", it) }
+            ctx.runId.takeIf { it.isNotBlank() }?.let { put("runId", it) }
         }.toString()
         val headers = buildMap {
             put("Content-Type", "application/json")
@@ -246,12 +281,31 @@ class RememberTool : MobileTool {
                 "电脑拒绝了这条记忆（HTTP ${reply.status}）：$detail",
             )
         }
-        val count = runCatching {
-            Json.parseToJsonElement(reply.body).jsonObject["entryCount"]?.jsonPrimitive?.content
-        }.getOrNull()
-        ctx.memoryWrites++
+        val json = runCatching { Json.parseToJsonElement(reply.body).jsonObject }.getOrNull()
+        val count = json?.get("entryCount")?.jsonPrimitive?.contentOrNull
+        val written = json?.get("written")?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 1
+        val skipped = json?.get("skipped")?.jsonPrimitive?.contentOrNull
+        val skippedChars = json?.get("skippedChars")?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0
+        if (written > 0) ctx.memoryWrites += written
+        if (!skipped.isNullOrBlank()) {
+            // 拆条写到一半撞上上限：已经写进去的照实算，剩下的原文必须交回去。
+            val reason = json?.get("skipReason")?.jsonPrimitive?.contentOrNull ?: "长期记忆已满"
+            val preview = skipped.take(200)
+            return ToolOutcome.success(
+                "已记住 $written 条（电脑上的长期记忆${count?.let { "共 $it 条" } ?: "已更新"}），" +
+                    "但还有 $skippedChars 字没写进去：$reason。没写进去的那段是「$preview" +
+                    "${if (skipped.length > 200) "…" else ""}」。" +
+                    "不要对用户说这段已经记住 —— 先请用户去电脑的「长期记忆」里清理出空间，或把剩下的拆短后重记。",
+            )
+        }
+        if (written == 0) {
+            return ToolOutcome.success(
+                "这条已经记过了，这次没有新增（电脑上的长期记忆${count?.let { "共 $it 条" } ?: "已更新"}）。",
+            )
+        }
+        val split = if (written > 1) "内容较长，自动拆成 $written 条写入；" else ""
         return ToolOutcome.success(
-            "已记住（电脑上的长期记忆${count?.let { "共 $it 条" } ?: "已更新"}）。",
+            "已记住（${split}电脑上的长期记忆${count?.let { "共 $it 条" } ?: "已更新"}）。",
         )
     }
 }

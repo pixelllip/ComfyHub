@@ -1008,15 +1008,11 @@ async fn run_once(
     // 光有旗标没人去读，界面就停在"已请求停止…"（见 `Executor` 的注释）。
     let cancel_watch = state.executor.cancel_watch(run_id);
 
-    // 计划进度是否**本轮还给模型看过**（R2 的覆盖判据）。
-    //
-    // 系统提示整个 Run 只渲染一次，模型改完状态在本轮看不到任何回报；进度附在
-    // **工具结果**后面是唯一不破前缀缓存的挂点。但"最后一张工具卡之后直接收口"、
-    // "这一跑根本没调工具"这两条路上一行都看不到 —— 2026-12-11 审计：85 张收尾卡
-    // 78 张永久 pending，挂点漏掉的那两条正是最常停住的地方。
-    // 所以收尾时如果本轮从没给模型看过计划，就在回复末尾**如实说一句**（也给用户看）。
-    let mut plan_seen_this_run = false;
-    let mut reported_plan_this_run = String::new();
+    // 收尾**不再**把计划进度拼进助手正文（2026-12-23）。
+    // 这里原来用 `plan_seen_this_run` / `reported_plan_this_run` 判断是否补一句
+    // `（会话状态里的计划：…）`。那是宿主生成的说明，不是模型输出；混进
+    // `ai_messages.text` / text 块后，纯 JSON 交付会多出一段尾注而整体非法，
+    // 历史回放又会把它当成模型自己说过的话。进度只走工具结果回执与右侧状态卡。
 
     // 这个会话还没有任务与计划时，成功工具结果后面那行**催开工**的回执（2026-12-13）。
     //
@@ -1879,8 +1875,6 @@ async fn run_once(
                         "\n\n（{line}；做完就用 `session_state` 把状态改掉）"
                     ));
                     receipt_added = true;
-                    plan_seen_this_run = true;
-                    reported_plan_this_run = line;
                 }
                 // 计划已经跨了几跑没动、而这一跑到现在**还没写过状态** → 再催一次。
                 // 以磁盘为准：这一跑写过状态（`updated_at` 变了）就不再算"没动"。
@@ -1993,40 +1987,9 @@ async fn run_once(
         if !pending.is_empty() {
             sink.push_text(&pending);
         }
-        // 当前计划（R2/R3 的兜底挂点，2026-12-11 审计补）：这一跑从头到尾没给模型看过
-        // 计划（没调工具 / 工具在收尾前没报过进度）时，把**当前计划**如实接在正文末尾。
-        // 它同时是给用户看的："这一轮结束时计划停在哪"—— 状态卡上那个 0/2 不再是谜。
-        // 只报告状态，不改状态（语义字段永远由模型写）。
-        let note = {
-            let (snapshot, warning) = crate::ai::session_state::read(
-                &crate::ai::session_state::dir(&storage.join("ai")),
-                &conversation_id,
-            );
-            if let Some(warning) = warning {
-                eprintln!("[ai] {warning}");
-            }
-            // 这一跑已经有卡片（收尾提问）时不补：问题必须落在回复最后，卡片后面再挂一段
-            // 文字就把卡片挤到中间了（`ask_follow_up` 的契约）。
-            if sink.has_question_card() {
-                None
-            } else {
-                plan_tail_note(
-                    &snapshot,
-                    plan_seen_this_run,
-                    &reported_plan_this_run,
-                    stale_plan_runs,
-                )
-            }
-        };
-        if let Some(note) = note {
-            sink.push_text(&note);
-            state.bus.emit(
-                state,
-                run_id,
-                event_type::TEXT_DELTA,
-                &json!({ "messageId": assistant_id, "text": note }),
-            )?;
-        }
+        // 收尾不再往正文里补计划脚注（2026-12-23）：宿主文本混进助手正文后，
+        // 用户拿到的纯 JSON 会被尾注破坏，历史回放还会把它当成模型自己的输出。
+        // 计划进度只在工具结果回执与右侧会话状态卡里出现。
         // 正文里声称"已记住"、而这一跑**一次成功的 `remember` 都没有**：记忆文件一个字都没变。
         // 这种"报了假成功"必须当场更正，判据只看工具计数，不靠提示词自觉
         // （2026-12-13 真库：那一跑工具调用数为 0，回复却写着"记了四条"并列了张表）。
@@ -2101,48 +2064,6 @@ async fn run_once(
         total_usage,
     )?;
     Ok(())
-}
-
-/// 收尾补计划进度的**判据**（纯函数：落库路径与单元用例共用一份）。
-///
-/// 补的三种情形（2026-12-11 审计：R2 的挂点漏掉了最容易停住的几条路）：
-/// 1. 这一跑**完全没给模型看过计划**（没调工具，或工具结果还没报过进度）；
-/// 2. 报过，但报的是**旧进度** —— 本轮某次工具结果之后计划又变了（模型改完状态，
-///    `session_state` 的工具结果自己就是整份读数，进度行被刻意排除），收尾补最新的；
-/// 3. 计划里还挂着 `doing` 时的说明：最后一步做完却没改状态，这里明说"可能已经做完"。
-///
-/// 已经报过**同一份**进度时不再补 —— 重复报同一份计划只是噪音。
-fn plan_tail_note(
-    snapshot: &crate::ai::session_state::SessionState,
-    seen_this_run: bool,
-    reported: &str,
-    stale_runs: usize,
-) -> Option<String> {
-    let line = crate::ai::session_state::progress_line(snapshot);
-    if line.is_empty() || (seen_this_run && reported == line) {
-        return None;
-    }
-    let mut note = format!("\n\n（会话状态里的计划：{line}");
-    // 这份计划已经跨了几跑没动过：让用户也看得见（否则界面上的"更新于"与
-    // 「4/5 完成」会一起撒谎 —— 计划停在旧任务上，回复却像在报最新进度）。
-    if stale_runs >= STALE_PLAN_RUNS {
-        note.push_str(&format!("。这份计划已经 {stale_runs} 跑没再更新过"));
-        let task = snapshot.task.trim();
-        if !task.is_empty() {
-            note.push_str(&format!(
-                "，任务文本还停在「{}」",
-                task.chars().take(40).collect::<String>()
-            ));
-        }
-    }
-    if snapshot.plan.iter().any(|step| step.status == "doing") {
-        note.push_str(
-            "。最后一步如果已经做完，用 `session_state` 把它的 status 改成 done；\
-             还卡着就改成 blocked，别让计划停在「进行中」",
-        );
-    }
-    note.push_str("。）");
-    Some(note)
 }
 
 /// 正文声称"已记住"、但这一跑没有成功写入长期记忆时，追加的那句**更正**（纯函数、可单测）。
@@ -2565,6 +2486,15 @@ fn may_attach_reference_images(name: &str) -> bool {
     )
 }
 
+/// 本 Run 刚有 `comfy_submit` 等超时：后面的 ComfyUI 查询 / 找产物调用一律拒。
+///
+/// `comfy_submit` 本身不算（提交是动作不是查询），`comfy_view_outputs` 归"资料库"类
+/// 不在 `is_comfy_query` 里，但它在现场正是模型用来找刚出图片的那一条，也要拦。
+fn is_post_timeout_poll(session: &crate::tools::tools::ToolSession, name: &str) -> bool {
+    session.awaiting_artifact_submit
+        && (crate::ai::ai_settings::is_comfy_query(name) || name == "comfy_view_outputs")
+}
+
 /// 工具调用已经作为 `tool_call` 块提交、但取消时还没轮到执行：给每个没执行的调用补一条
 /// `ABORTED_BEFORE_DISPATCH` 结果，保证助手轮里的 `tool_calls` 和后续 `tool` 轮一一配对；
 /// 从未提交过的调用（工具前安全点之前就取消了）不在这里，也不制造记录。
@@ -2804,6 +2734,30 @@ async fn handle_call(
         )
         .await;
     }
+    // 刚提交的工作流等超时了：本 Run 后面的 ComfyUI 查询 / 找产物调用当场拒绝。
+    // 后台捕获会在跑完后自动把产物挂到本轮回复下方，模型继续轮询只会烧掉查询额度
+    // （2026-12-22 真库：等了 420 秒后模型连查 9 次直到额度耗尽）。
+    if is_post_timeout_poll(session, &call.name) {
+        let run_key = if session.awaiting_artifact_run_key.is_empty() {
+            String::new()
+        } else {
+            format!("（runKey={}）", session.awaiting_artifact_run_key)
+        };
+        let message = format!(
+            "工作流{run_key}刚刚等待超时，还在 ComfyUI 里跑；后台捕获完成后会自动把产物\
+             挂到本条回复下方。本次回复不要再查询它的状态或找产物——直接告诉用户仍在生成即可。"
+        );
+        return finish_failure(
+            state,
+            run_id,
+            assistant_id,
+            call_id,
+            &call,
+            sink,
+            CallOutcome::failure("SUBMISSION_PENDING", &message, "not_required", 0),
+        )
+        .await;
+    }
     if !session.has_calls_left(max_calls) {
         return finish_failure(
             state,
@@ -2931,7 +2885,7 @@ async fn handle_call(
 
     // ⑥ 执行 —— **或者取缓存**（只读工具、参数完全相同、还在新鲜期内）
     let started = std::time::Instant::now();
-    let outcome = match cached {
+    let mut outcome = match cached {
         // 命中：不执行、不烧那两条额度。正文与摘要由 `into_wire` **如实标注**
         // （"同一工具 + 同一组参数在 N 秒前跑过一次，没有重新执行"）——
         // 悄悄返回旧数据会让模型把几分钟前的队列状态当成此刻的事实，见 `tool_cache` 纪律 2。
@@ -3005,6 +2959,86 @@ async fn handle_call(
         }
     };
 
+    // 主动提交超时（或 wait=false）时，这一跑最终生产的产物现在还拿不到。
+    // 把 (runKey → 发起它的消息 / 工具调用) 落库：后台捕获完成时再补回 mediaIds 等；
+    // 这里先并在结果里一个 pendingArtifacts，前端据此开始等产物（不是让 AI 轮询）。
+    // 若登记时产物恰好已经入库，就当场并入本次结果，回执与界面都直接带上产物。
+    let mut pending_run_key: Option<String> = None;
+    if outcome.ok && call.name == "comfy_submit" {
+        let run_key = outcome
+            .result
+            .get("runKey")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .map(str::to_string);
+        let status = outcome
+            .result
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let media_empty = outcome
+            .result
+            .get("mediaIds")
+            .and_then(Value::as_array)
+            .map(Vec::is_empty)
+            .unwrap_or(true);
+        if let Some(run_key) = run_key {
+            if media_empty && status != "error" {
+                match crate::ai::artifact_links::note_pending(
+                    state,
+                    &run_key,
+                    conversation_id,
+                    Some(run_id),
+                    assistant_id,
+                    call_id,
+                ) {
+                    Ok(Some(artifacts)) => {
+                        artifacts.merge_into(&mut outcome.result);
+                        outcome.content = crate::tools::tools::truncate_for_tool_named(
+                            &call.name,
+                            &outcome.result.to_string(),
+                            false,
+                        )
+                        .0;
+                        outcome.preview = crate::tools::tools::preview_of(&outcome.content);
+                    }
+                    Ok(None) => {
+                        if let Some(map) = outcome.result.as_object_mut() {
+                            map.insert(
+                                crate::ai::artifact_links::PENDING_KEY.into(),
+                                Value::Bool(true),
+                            );
+                        }
+                        outcome.content = crate::tools::tools::truncate_for_tool_named(
+                            &call.name,
+                            &outcome.result.to_string(),
+                            false,
+                        )
+                        .0;
+                        outcome.preview = crate::tools::tools::preview_of(&outcome.content);
+                        if status == "timeout" {
+                            session.awaiting_artifact_submit = true;
+                            session.awaiting_artifact_run_key = run_key.clone();
+                        }
+                        pending_run_key = Some(run_key);
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "[ai] 记录超时提交的产物归属失败（runKey={run_key}，提交本身不受影响）：{}",
+                            error.human()
+                        );
+                        if status == "timeout" {
+                            session.awaiting_artifact_submit = true;
+                            session.awaiting_artifact_run_key = run_key.clone();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // 写类工具跑成功 → 缓存里那份"世界的描述"就过期了（纪律 4：清空是唯一的失效动作）。
     // ⚠ 放在 `store` 之后也无妨：写类工具**本来就不在** `freshness` 名单里，两者不会互相打架。
     if outcome.ok && crate::tools::tool_cache::invalidates(&call.name) {
@@ -3061,6 +3095,16 @@ async fn handle_call(
     sink.lock()
         .unwrap_or_else(|e| e.into_inner())
         .push_tool_result(call_id, &call.name, &outcome);
+    // 捕获有极小概率恰好发生在 note_pending 返回之后、record_tool_call 之前：
+    // 那时它改不到刚记录的 ai_tool_calls。这里再复核一次已挂上的关系。
+    if let Some(run_key) = pending_run_key {
+        if let Err(error) = crate::ai::artifact_links::reapply_attached(state, &run_key) {
+            eprintln!(
+                "[ai] 复核超时提交的迟到产物失败（runKey={run_key}）：{}",
+                error.human()
+            );
+        }
+    }
     Ok(outcome)
 }
 
@@ -3363,6 +3407,15 @@ impl Sink {
             if let Some(nsfw_ids) = outcome.result.get("nsfwMediaIds") {
                 map.insert("nsfwMediaIds".into(), nsfw_ids.clone());
             }
+            // 主动提交还在等产物 / 超时：重开 App 之后前端仍要靠这几个键认出
+            //「这条回复还在等后台补产物」并继续等（不能让模型自己轮询）。
+            if name == "comfy_submit" {
+                for key in ["runKey", "status", "pendingArtifacts"] {
+                    if let Some(value) = outcome.result.get(key) {
+                        map.insert(key.into(), value.clone());
+                    }
+                }
+            }
             // 提问卡：问题与作答内容一并落库
             if let Some(asked) = outcome.result.get("asked") {
                 map.insert("question".into(), asked.clone());
@@ -3547,7 +3600,10 @@ fn sink_now(state: &AppState, assistant_id: &str, sink: &Sink) -> Result<(), Api
     if assistant_id.is_empty() || sink.is_empty() {
         return Ok(());
     }
-    let parts = parts_of(sink);
+    let mut parts = parts_of(sink);
+    // 捕获可能发生在「工具结果已落库、sink 还没重建」之间：把已经挂上的迟到产物
+    // 再叠回内存块，否则下一次 sink 会把刚补好的 mediaIds 覆盖回空表。
+    crate::ai::artifact_links::apply_to_parts(state, assistant_id, &mut parts)?;
     state.write(move |tx| {
         // 重试复用同一条消息时可能已经有块了：先删再按当前内容重建（幂等）
         tx.execute("DELETE FROM ai_message_parts WHERE message_id = ?1", rusqlite::params![assistant_id])?;
@@ -4274,13 +4330,12 @@ fn replayed_tool_content(text: &str) -> String {
 
 /// 工具结果块里**原样那一份**（去掉本轮内附加的回执）。
 ///
-/// `executor` 往 `role = tool` 的正文尾部追加过两种回执（都在空行之后、整段包在括号里）：
-/// - `（计划进度 …；做完就用 …）` —— R2；
-/// - `（会话状态里的计划：…）` —— 收尾补的那句（它跟着 sink 一起落在同一个块里）。
+/// `executor` 往 `role = tool` 的正文尾部追加过一种回执（在空行之后、整段包在括号里）：
+/// `（计划进度 …；做完就用 …）` —— R2。
 ///
-/// 这两种都**不是工具本来返回的内容**：它们描述的是"执行那一刻"的计划。
+/// 它**不是工具本来返回的内容**：它描述的是"执行那一刻"的计划。
 fn receipt_of(content: &str) -> Option<(&str, &str)> {
-    const MARKERS: [&str; 2] = ["\n\n（计划进度 ", "\n\n（会话状态里的计划："];
+    const MARKERS: [&str; 1] = ["\n\n（计划进度 "];
     let start = MARKERS
         .iter()
         .filter_map(|marker| content.rfind(marker))

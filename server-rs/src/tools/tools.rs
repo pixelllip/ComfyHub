@@ -356,6 +356,13 @@ pub struct ToolSession {
     /// 判据是**类别**（[`crate::ai::ai_settings::category_of`] 回 `"comfy"`），不是名字前缀 ——
     /// 与界面分组、与联网那份预算都是同一份清单。
     pub comfy_queries_in_window: i64,
+    /// 刚提交的工作流等超时了（`comfy_submit` 返回 `status=timeout`）。
+    ///
+    /// 超时不是失败：后台捕获会在跑完后自动把产物挂到本轮回复下方。这一位让本 Run
+    /// 后面的 ComfyUI 查询 / 找产物调用当场被拒，不让模型拿查询额度当轮询计时器。
+    pub awaiting_artifact_submit: bool,
+    /// 那条超时提交的 runKey（只用于给模型的拒绝说明里指明是哪一跑）。
+    pub awaiting_artifact_run_key: String,
     /// 这一窗已经开过几张提问卡（阈值制：每窗最多 [`crate::ai::questions::MAX_ASK_CARDS_PER_WINDOW`]）
     pub ask_cards_in_window: i64,
     /// 本 Run 里**自动提交**（不经审批）工作流的次数。
@@ -965,7 +972,7 @@ pub async fn execute(
             crate::tools::tool_groups::load_tool_group(arguments, &mut session.loaded_tool_groups)
         }
         "load_skill" => load_skill(state, conversation_id, arguments, session).await,
-        "remember" => remember(state, arguments, session),
+        "remember" => remember(state, arguments, session, conversation_id, run_id),
         // 长期记忆的**读侧**：提示词里只放最新一截，更早的按关键词 / 翻页在这里查
         "recall_memory" => recall_memory(state, arguments),
         // 会话级状态（跨 Run）：当前任务 / 计划 / 事实 / 未决问题
@@ -1758,24 +1765,41 @@ fn read_skill_file(state: &AppState, arguments: &Value) -> Result<ToolOutcome, T
 ///
 /// 2026-11-28 加三件事（用户报"AI 把臆想当实测写进长期记忆，只能自己删掉"）：
 ///
-/// * `kind`：证据等级。缺省为 `measured`，于是**写不出证据就必须自己声明是推测**；
-/// * `evidence`：`measured` 必填（产物 id / seed / promptId），让条目可复核；
+/// * `kind`：证据等级。缺省为 `measured`。**2026-12-23 起只有两档**：
+///   `measured`（有可核证据的实测）与 `preference`（用户明确说过的偏好）；
+///   `hypothesis` 已退役 —— 推测 / 单次观察写在会话状态里，不进长期记忆；
+/// * `evidence`：`measured` 填库里查得到的产物 id / promptId / runKey / 产物文件名，
+///   由 [`crate::ai::memory_audit`] 真去查库；`preference` 填用户消息里的原话摘录；
 /// * `supersedes`：推翻旧结论时指回旧条目下标 —— 一次替换，而不是留下两条相反的记忆。
+///   用户自己写的 / 用户确认过的条目**不能被 AI 替换**（`MEMORY_PROTECTED`）。
 ///
 /// 另外写入前会把"可能相关的旧条目"回给模型，逼它在"覆盖"和"另记一条"之间选。
 fn remember(
     state: &AppState,
     arguments: &Value,
     session: &mut ToolSession,
+    conversation_id: &str,
+    run_id: &str,
 ) -> Result<ToolOutcome, ToolFailure> {
     let content = string_arg(arguments, "content")?;
     let kind_raw = arguments.get("kind").and_then(Value::as_str).unwrap_or("");
-    let kind = crate::ai::memory::MemoryKind::parse(kind_raw).ok_or_else(|| {
-        ToolFailure::new(
-            "INVALID_ARGUMENT",
-            "kind 只能是 measured / hypothesis / preference（不传按 measured 处理，那时必须给 evidence）",
-        )
-    })?;
+    let kind = match crate::ai::memory::MemoryKind::parse(kind_raw) {
+        Some(kind) => kind,
+        None if crate::ai::memory::MemoryKind::is_retired_hypothesis(kind_raw) => {
+            return Err(ToolFailure::new(
+                "MEMORY_HYPOTHESIS_RETIRED",
+                "推测不进长期记忆（2026-12-23 起）。长期记忆只收两类：实测（evidence 能在库里查到）\
+                 与用户明确说过的偏好（evidence 填用户原话）。猜测、单次观察或从现象推出来的解释，\
+                 写进当前会话的会话状态（session_state 的 facts / openQuestions），不要写进 remember。",
+            ))
+        }
+        None => {
+            return Err(ToolFailure::new(
+                "INVALID_ARGUMENT",
+                "kind 只能是 measured 或 preference（不传按 measured 处理，那时必须给 evidence）",
+            ))
+        }
+    };
     let evidence = arguments
         .get("evidence")
         .and_then(Value::as_str)
@@ -1805,14 +1829,37 @@ fn remember(
     // 先看"已有的类似条目"：这条是重复、是修订、还是新事，模型得当场回答这个问题
     let related = crate::ai::memory::related_entries(&dir, &content, 3);
     let today = today(state)?;
+    // 2026-12-23：写入前机械核对 —— 实测的证据要真能在库里查到，偏好的原话要真在
+    // 用户消息里。查不过就这一次不写（不是让它改个 kind 再试）。
+    match kind {
+        crate::ai::memory::MemoryKind::Measured => {
+            crate::ai::memory_audit::verify_measured_evidence(state, &evidence)
+                .map_err(|e| ToolFailure::new(e.code, e.message))?;
+        }
+        crate::ai::memory::MemoryKind::Preference => {
+            crate::ai::memory_audit::verify_preference_quote(state, conversation_id, &evidence)
+                .map_err(|e| ToolFailure::new(e.code, e.message))?;
+        }
+    }
     // ⚠ 失败是**结构化**的（`code` + 人话），不要拿人话去 `contains("上限 100")` 反推码 ——
     // 那种猜法在新增一条错误文案时静默失效（猜错档 → 模型/界面拿到指错方向的码）。
     //
     // 超长内容由 `append_meta_auto` **自动拆条**（一条都不丢）：以前这里直接回
     // `INVALID_ARGUMENT`，模型那一跑就再也没写第二次，用户要记的东西当天一条都没落盘。
-    let outcome =
-        crate::ai::memory::append_meta_auto(&dir, &content, &today, kind, &evidence, &supersedes)
-            .map_err(|e| ToolFailure::new(e.code, e.message))?;
+    let source = crate::ai::memory::WriteSource {
+        conversation_id: Some(conversation_id.to_string()),
+        run_id: Some(run_id.to_string()),
+    };
+    let outcome = crate::ai::memory::append_meta_auto_from(
+        &dir,
+        &content,
+        &today,
+        kind,
+        &evidence,
+        &supersedes,
+        &source,
+    )
+    .map_err(|e| ToolFailure::new(e.code, e.message))?;
     let count = outcome.entry_count;
     let max = outcome.max_entries;
     let path = outcome.path.clone();
@@ -1853,8 +1900,9 @@ fn remember(
             text.push_str(&format!("#{index} {line}\n"));
         }
         text.push_str(
-            "如果这条推翻了上面某一条，下一次就别再新增一条 —— 让用户删掉旧的，或者你自己\
-             用 `supersedes` 指回它的编号写成一条替换。两条相反的记忆同时存在，比不记更糟。",
+            "如果这条推翻了上面某一条，下一次就别再新增一条 —— 它不是你写的、或已经被用户\
+             确认过的，就不要自己 `supersedes`（会被拒），如实告诉用户，由用户自己修改或删除；\
+             其余的可以用 `supersedes` 指回它的编号写成一条替换。两条相反的记忆同时存在，比不记更糟。",
         );
     }
     let payload = json!({

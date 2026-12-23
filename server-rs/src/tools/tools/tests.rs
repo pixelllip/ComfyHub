@@ -119,6 +119,124 @@ fn recall_memory_按关键词与翻页取回被省略的条目() {
     std::fs::remove_dir_all(dir).ok();
 }
 
+/// 2026-12-23：remember 的写入前核对 —— 只收两类，证据 / 用户原话真查库。
+#[test]
+fn remember_只收实测与偏好_证据要真查库() {
+    use crate::web::routes::AppState;
+
+    let dir = crate::infra::testpaths::scratch("remember-audit");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("media")).unwrap();
+    let conn = crate::infra::db::open_memory().unwrap();
+    let schema = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("db")
+            .join("schema.sqlite.sql"),
+    )
+    .unwrap();
+    conn.execute_batch(&schema).unwrap();
+    let state = AppState::new(conn, ":memory:", dir.join("media"));
+    state
+        .with(|conn| {
+            conn.execute(
+                "INSERT INTO prompts (id, positive_prompt) VALUES (3458, 'x')",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO media_assets (id, prompt_id, kind, original_name, stored_name) \
+                 VALUES (3434, 3458, 'IMAGE', 'shot.png', 'stored.png')",
+                [],
+            )?;
+            conn.execute("INSERT INTO ai_conversations (id) VALUES ('c1')", [])?;
+            conn.execute(
+                "INSERT INTO ai_messages (id, conversation_id, seq, role, text) \
+                 VALUES ('m1', 'c1', 1, 'user', '以后画幅一律 4:3 带字幕')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let memory_file = dir.join("ai").join("memory.md");
+    let meta_file = dir.join("ai").join("memory-meta.json");
+
+    let mut session = ToolSession::default();
+    // 推测已退役：明确说写到 session_state，不再有"改个 kind 就能写"的路。
+    let e = remember(
+        &state,
+        &json!({"content": "猜的结论", "kind": "hypothesis"}),
+        &mut session,
+        "c1",
+        "r1",
+    )
+    .unwrap_err();
+    assert_eq!(e.code, "MEMORY_HYPOTHESIS_RETIRED");
+    assert!(e.message.contains("session_state"), "{}", e.message);
+
+    // 实测证据在库里查不到 → 拒写。
+    let e = remember(
+        &state,
+        &json!({"content": "结论A", "kind": "measured", "evidence": "#999999"}),
+        &mut session,
+        "c1",
+        "r1",
+    )
+    .unwrap_err();
+    assert_eq!(e.code, "MEMORY_EVIDENCE_NOT_FOUND");
+
+    // 偏好原话在用户消息里找不到 → 拒写。
+    let e = remember(
+        &state,
+        &json!({"content": "用户偏好竖幅", "kind": "preference", "evidence": "用户偏好竖幅"}),
+        &mut session,
+        "c1",
+        "r1",
+    )
+    .unwrap_err();
+    assert_eq!(e.code, "MEMORY_PREFERENCE_UNVERIFIED");
+    assert!(!memory_file.exists(), "被拒的调用不能写进文件");
+
+    // 实测：证据在库里 → 写入，并带上来源（会话 / Run）。
+    let out = remember(
+        &state,
+        &json!({"content": "结论A", "kind": "measured", "evidence": "shot.png (#3434, promptId 3458)"}),
+        &mut session,
+        "c1",
+        "r1",
+    )
+    .unwrap();
+    assert_eq!(out.payload["written"], 1);
+    let text = std::fs::read_to_string(&memory_file).unwrap();
+    assert!(text.contains("[实测]"), "{text}");
+    let meta: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&meta_file).unwrap()).unwrap();
+    assert_eq!(meta["entries"][0]["author"], "ai");
+    assert_eq!(meta["entries"][0]["conversationId"], "c1");
+    assert_eq!(meta["entries"][0]["runId"], "r1");
+    let dto = crate::ai::memory::read_dto(&dir.join("ai"));
+    assert_eq!(dto.review.len(), 1);
+    assert_eq!(dto.review[0].evidence, "shot.png (#3434, promptId 3458)");
+
+    // 偏好：用户原话对得上 → 写入。
+    let out = remember(
+        &state,
+        &json!({"content": "用户偏好 4:3 画幅", "kind": "preference", "evidence": "画幅一律 4:3"}),
+        &mut session,
+        "c1",
+        "r1",
+    )
+    .unwrap();
+    assert_eq!(out.payload["written"], 1);
+    let dto = crate::ai::memory::read_dto(&dir.join("ai"));
+    assert_eq!(dto.review.len(), 2);
+    assert!(std::fs::read_to_string(&memory_file)
+        .unwrap()
+        .contains("[偏好]"));
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// `read_history`（2026-12-21）：上下文裁掉早期消息后，按序号 / 关键词取回原文。
 ///
 /// 真库现场：用户说「72 存在服装与姿势冲突，重写」，模型却看不到第 72 条原文，

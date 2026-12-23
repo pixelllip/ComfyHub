@@ -403,6 +403,32 @@ CREATE INDEX IF NOT EXISTS idx_ai_tool_run  ON ai_tool_calls(run_id, started_at)
 CREATE INDEX IF NOT EXISTS idx_ai_tool_name ON ai_tool_calls(name);
 
 -- ---------------------------------------------------------------------
+-- 主动提交超时后的「迟到产物」归属（2026-12-22）
+--
+-- `comfy_submit` 等满 `waitSeconds` 只说明这一次运行还在 ComfyUI 里，不是失败。
+-- 这条关系把它和发起它的那条助手消息 / 工具调用钉在一起：后台捕获完成时，
+-- 按 `run_key` 找到这里，把 `mediaIds` / `nsfwMediaIds` / `capturedPromptId`
+-- 补回工具结果，气泡最下方的产物入口才会认得这是这一轮的产物。
+-- `attached_at` 为空 = 还在等；附件字段为空 = 还没补过。
+-- 不进同步范围：它是桌面执行器的接线，只跟本机的捕获 / 会话表配合。
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS ai_artifact_links (
+  run_key            TEXT    NOT NULL,
+  conversation_id    TEXT    NOT NULL REFERENCES ai_conversations(id) ON DELETE CASCADE,
+  run_id             TEXT    NULL REFERENCES ai_runs(id) ON DELETE CASCADE,
+  message_id         TEXT    NOT NULL REFERENCES ai_messages(id) ON DELETE CASCADE,
+  tool_call_id       TEXT    NOT NULL,
+  media_ids_json     TEXT    NULL,
+  nsfw_ids_json      TEXT    NULL,
+  captured_prompt_id INTEGER NULL,
+  attached_at        TEXT    NULL,
+  created_at         TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  updated_at         TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  PRIMARY KEY (run_key)
+);
+CREATE INDEX IF NOT EXISTS idx_ai_artifact_links_message ON ai_artifact_links(message_id);
+
+-- ---------------------------------------------------------------------
 -- 提问闸门落库（M1）
 -- 状态机：pending → answered / skipped / expired
 -- ⚠ 这张表**不进同步范围**（手机看实时提问走 GET /api/ai/pending）
@@ -941,4 +967,6 @@ BEGIN INSERT INTO _sync_log(tbl,pk,op,at) VALUES ('ai_tool_calls', OLD.id, 'dele
 -- `option_cards_json`（与 `options_json` 一一对应的只读快照数组，null = 该项没有卡片）。
 -- 加列 → 同时写进 `infra::db` 的 `NEW_COLUMNS`；手机镜像不收录 `ai_questions` 表，
 -- 但镜像版本号必须跟着桌面同值（`MobileSchema.VERSION`）。
-PRAGMA user_version = 19;
+-- 2026-12-22 由 19 提到 20：新表 `ai_artifact_links`（主动提交超时后的迟到产物归属）。
+-- 只加表、不加列；老库靠版本号 bump 后的收敛式 DDL 建表。
+PRAGMA user_version = 20;

@@ -1153,7 +1153,7 @@ async fn approval_gate_opens_before_the_user_can_click() {
     // 用 `civitai_search` 那种要出网的工具会让用例因为网络抖动而红。
     let (base_url, gateway) = fake_tool_gateway(
         "remember",
-        r#"{"content":"用户偏好 4:3 画幅","kind":"preference"}"#,
+        r#"{"content":"用户偏好 4:3 画幅","kind":"preference","evidence":"画幅偏好"}"#,
     )
     .await;
     let state = state();
@@ -1283,7 +1283,7 @@ async fn approval_gate_opens_before_the_user_can_click() {
 async fn a_denied_call_is_recorded_and_never_runs() {
     let (base_url, gateway) = fake_tool_gateway(
         "remember",
-        r#"{"content":"用户偏好 4:3 画幅","kind":"preference"}"#,
+        r#"{"content":"用户偏好 4:3 画幅","kind":"preference","evidence":"画幅偏好"}"#,
     )
     .await;
     let state = state();
@@ -3741,7 +3741,9 @@ async fn consecutive_session_state_writes_are_blocked_after_the_limit() {
 }
 
 /// 假网关：全程**一个工具都不调**（第 1 轮就直接正文收口），记录每一轮请求体。
-async fn plain_reply_gateway() -> (
+async fn plain_reply_gateway(
+    reply: &str,
+) -> (
     String,
     tokio::task::JoinHandle<()>,
     std::sync::Arc<std::sync::Mutex<Vec<String>>>,
@@ -3752,20 +3754,26 @@ async fn plain_reply_gateway() -> (
     let addr = listener.local_addr().unwrap();
     let seen: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
     let recorder = seen.clone();
+    let reply = reply.to_string();
     let handle = tokio::spawn(async move {
         loop {
             let Ok((mut socket, _)) = listener.accept().await else {
                 break;
             };
             let recorder = recorder.clone();
+            let reply = reply.clone();
             tokio::spawn(async move {
                 let request = String::from_utf8_lossy(&read_request(&mut socket).await).to_string();
                 recorder.lock().unwrap().push(request);
                 let _ = socket
                     .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n")
                     .await;
+                let content_frame = serde_json::json!({
+                    "choices": [{ "delta": { "content": reply } }]
+                })
+                .to_string();
                 for frame in [
-                    r#"{"choices":[{"delta":{"content":"这一轮不用工具。"}}]}"#,
+                    content_frame.as_str(),
                     r#"{"choices":[{"finish_reason":"stop"}]}"#,
                     "[DONE]",
                 ] {
@@ -3973,30 +3981,49 @@ async fn a_stale_plan_is_nudged_after_the_first_tool() {
     gateway.abort();
 }
 
-/// R2 的**兜底**：这一跑一个工具都没调（模型直接被要求收尾）时，结尾要把计划如实说出来。
+/// 一跑没调工具时，收尾也**不能**把计划进度拼进助手正文（2026-12-23 用户报）。
 ///
-/// 以前这条路上模型一行计划都看不到 —— 模型没有理由去改状态，用户看到的计划就永远
-/// 停在 doing（审计现场：85 张收尾卡里 78 张永久 pending）。
+/// 现场：模型已经交付裸 JSON，宿主又在末尾补了
+/// `（会话状态里的计划：计划全部完成（5/5）。…）`，整条回复因此不是合法 JSON。
+/// 计划进度只该出现在工具结果回执与右侧会话状态卡里。
 #[tokio::test]
-async fn a_run_without_tools_still_reports_the_plan_at_the_end() {
+async fn a_run_without_tools_does_not_append_the_plan_to_the_reply() {
     let state = state();
     seed_provider_and_model(&state);
     seed_state_plan(&state, "写两组提示词");
-    let (base_url, gateway, _seen) = plain_reply_gateway().await;
+    let (base_url, gateway, _seen) = plain_reply_gateway("这一轮不用工具。").await;
     point_at_gateway(&state, &base_url);
 
     let (_run_id, assistant_id, run) = start_run_and_wait(&state, "随便聊聊").await;
     assert_eq!(run["status"], "completed", "{run}");
 
     let text = assistant_text(&state, &assistant_id);
-    assert!(
-        text.starts_with("这一轮不用工具。") && text.contains("会话状态里的计划：计划进度 1/2"),
-        "没调工具的一跑也要在结尾如实报计划：{text}"
+    assert_eq!(
+        text, "这一轮不用工具。",
+        "计划进度是宿主的内部回执，不能拼进给用户的正文：{text}"
     );
-    assert!(
-        text.contains("改成 done") && text.contains("别让计划停在「进行中」"),
-        "还挂着 doing 时要给出下一步：{text}"
-    );
+    gateway.abort();
+}
+
+/// 回归：计划里还挂着 doing、这一跑又没有调工具时，模型交付的裸 JSON 也必须原样落库，
+/// 不能因为宿主追加尾注而整体解析失败。
+#[tokio::test]
+async fn a_json_reply_without_tools_is_stored_verbatim_without_a_plan_tail() {
+    let state = state();
+    seed_provider_and_model(&state);
+    seed_state_plan(&state, "写两组提示词");
+    let reply = r#"{"任务":"MOSS 杂志封面","画布":{"宽":1536,"高":2048}}"#;
+    let (base_url, gateway, _seen) = plain_reply_gateway(reply).await;
+    point_at_gateway(&state, &base_url);
+
+    let (_run_id, assistant_id, run) = start_run_and_wait(&state, "交付中文 JSON").await;
+    assert_eq!(run["status"], "completed", "{run}");
+
+    let text = assistant_text(&state, &assistant_id);
+    assert_eq!(text, reply, "宿主不能在模型正文后面追加计划脚注：{text}");
+    let parsed: serde_json::Value =
+        serde_json::from_str(&text).expect("整条助手正文必须是合法 JSON");
+    assert_eq!(parsed["画布"]["宽"], 1536);
     gateway.abort();
 }
 

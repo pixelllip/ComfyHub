@@ -7,12 +7,14 @@
 #[allow(clippy::module_inception)]
 pub mod ai;
 pub mod ai_settings;
+pub mod artifact_links;
 pub mod context;
 pub mod conversations;
 pub mod entry_backfill;
 pub mod events;
 pub mod executor;
 pub mod memory;
+pub mod memory_audit;
 pub mod nsfw_prompt;
 pub mod pending;
 pub mod questions;

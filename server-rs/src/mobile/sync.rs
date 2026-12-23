@@ -89,6 +89,10 @@ pub const NOT_SYNCED: &[(&str, &str)] = &[
         "submit_jobs",
         "排队提交是桌面侧的工作单；结果经会话消息下行（契约 §4.1）",
     ),
+    (
+        "ai_artifact_links",
+        "超时提交到消息的归属关系只在桌面端使用；产物经 ai_message_parts 下行",
+    ),
 ];
 
 /// `app_settings` 里 run-kit 版本号的键（与 Kotlin `RunKit.KEY_VERSION` 同值）。

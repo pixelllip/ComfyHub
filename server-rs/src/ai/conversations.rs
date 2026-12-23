@@ -31,6 +31,8 @@
 use serde::Serialize;
 use serde_json::Value;
 
+use rusqlite::OptionalExtension;
+
 use crate::infra::iso_time::iso_time;
 use crate::web::routes::{ApiError, AppState};
 
@@ -206,28 +208,37 @@ pub fn list_body_parts(
     state: &AppState,
     message_id: &str,
 ) -> Result<Vec<AiMessagePartDto>, ApiError> {
-    let exists: i64 = state.with(|conn| {
-        Ok(conn.query_row(
-            "SELECT COUNT(*) FROM ai_messages WHERE id = ?1",
-            rusqlite::params![message_id],
-            |row| row.get(0),
-        )?)
+    let role: Option<String> = state.with(|conn| {
+        Ok(conn
+            .query_row(
+                "SELECT role FROM ai_messages WHERE id = ?1",
+                rusqlite::params![message_id],
+                |row| row.get(0),
+            )
+            .optional()?)
     })?;
-    if exists == 0 {
+    let Some(role) = role else {
         return Err(ApiError::ai(
             "CONFIG_ERROR",
             format!("消息不存在: {message_id}"),
         ));
-    }
+    };
     state.with(|conn| {
         let mut stmt = conn.prepare(
             "SELECT p.* FROM ai_message_parts p
               WHERE p.message_id = ?1
               ORDER BY p.ordinal",
         )?;
-        let rows = stmt
+        let mut rows = stmt
             .query_map(rusqlite::params![message_id], part_from_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        if role == "assistant" {
+            for part in rows.iter_mut().filter(|part| part.r#type == "text") {
+                if let Some(text) = part.text.as_mut() {
+                    strip_legacy_plan_tail(text);
+                }
+            }
+        }
         Ok(rows)
     })
 }
@@ -298,7 +309,13 @@ fn placeholder_part(part: &AiMessagePartDto) -> AiMessagePartDto {
                 if let Some(ok) = src.get("ok") {
                     map.insert("ok".into(), ok.clone());
                 }
-                for key in ["mediaIds", "nsfwMediaIds"] {
+                for key in [
+                    "mediaIds",
+                    "nsfwMediaIds",
+                    "runKey",
+                    "status",
+                    "pendingArtifacts",
+                ] {
                     if let Some(v) = src.get(key) {
                         map.insert(key.into(), v.clone());
                     }
@@ -423,6 +440,20 @@ pub(crate) fn list_messages_full(
             }
             for message in messages.iter_mut() {
                 message.parts = parts.remove(&message.id).unwrap_or_default();
+                // 旧版本收尾时拼进助手正文的计划脚注：老消息已经落库，读出来时清掉
+                // （2026-12-23）。否则它既会继续显示给用户，也会被当成模型上一轮的话回放。
+                if message.role == "assistant" {
+                    strip_legacy_plan_tail(&mut message.text);
+                    for part in message
+                        .parts
+                        .iter_mut()
+                        .filter(|part| part.r#type == "text")
+                    {
+                        if let Some(text) = part.text.as_mut() {
+                            strip_legacy_plan_tail(text);
+                        }
+                    }
+                }
             }
 
             // 失败原因：**挂回那条失败的助手消息**（否则界面只能写一句"生成失败"，
@@ -543,6 +574,22 @@ pub fn part_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AiMessagePartD
         tool_call_id: row.get("tool_call_id")?,
         json_payload: parse_json_any(row.get::<_, Option<String>>("json_payload")?.as_deref()),
     })
+}
+
+/// 旧版本收尾时会把 `（会话状态里的计划：…）` 拼进助手正文（2026-12-23 移除）。
+///
+/// 老消息已经落库，读出来时只去掉**最后一段**宿主脚注：不能按第一次出现的位置删 ——
+/// 真库里有模型自己在正文里引用过类似句子的消息。只处理助手正文的 text 块，
+/// 用户输入与工具结果一个字都不动。
+fn strip_legacy_plan_tail(text: &mut String) {
+    const MARKER: &str = "\n\n（会话状态里的计划：计划";
+    let Some(start) = text.rfind(MARKER) else {
+        return;
+    };
+    let tail = &text[start..];
+    if tail.trim_end().ends_with('）') {
+        text.truncate(start);
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -1075,7 +1075,7 @@ fn classify(payload: &Value, elapsed_ms: i64) -> Terminal {
             ok: true,
             code: Some(code::TIMEOUT.to_string()),
             message: "这次提交已经送进 ComfyUI 队列了，但等到超时还没跑完；\
-                      跑完之后会自动入库，稍后在画廊里就能看到。"
+                      跑完之后会自动出现在这条回复下方。"
                 .to_string(),
             media_ids: Vec::new(),
             comfy_prompt_id: run_key,
@@ -1160,6 +1160,7 @@ fn deliver_reply(state: &AppState, queue_id: &str) -> Result<bool, ApiError> {
     })?;
     if existed {
         mark_reply(state, queue_id, "delivered", None, Some(&message_id))?;
+        link_timeout_reply(state, &job, &message_id);
         return Ok(true);
     }
     // ② 会话在不在：不在就**如实记一条**，一个字都不假（别假装成功）
@@ -1223,6 +1224,7 @@ fn deliver_reply(state: &AppState, queue_id: &str) -> Result<bool, ApiError> {
     match crate::ai::conversations::append_message(state, &job.conversation_id, &append) {
         Ok(_) => {
             mark_reply(state, queue_id, "delivered", None, Some(&message_id))?;
+            link_timeout_reply(state, &job, &message_id);
             Ok(true)
         }
         Err(error) => {
@@ -1231,6 +1233,44 @@ fn deliver_reply(state: &AppState, queue_id: &str) -> Result<bool, ApiError> {
             mark_reply(state, queue_id, "blocked", Some(&reason), None)?;
             Ok(false)
         }
+    }
+}
+
+/// 手机排队提交等超时：后台捕获完成时也要能把产物挂回这条回执。
+///
+/// 回执已经写过（上次崩溃在挂关系之前）时也调一次，保证只补关系、不重发消息。
+fn link_timeout_reply(state: &AppState, job: &Job, message_id: &str) {
+    if job.outcome_code.as_deref() != Some(code::TIMEOUT) {
+        return;
+    }
+    let run_key: Option<String> = state
+        .with(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT comfy_prompt_id FROM submit_jobs WHERE queue_id = ?1",
+                    rusqlite::params![&job.queue_id],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .flatten())
+        })
+        .unwrap_or(None);
+    let Some(run_key) = run_key.filter(|key| !key.trim().is_empty()) else {
+        return;
+    };
+    if let Err(error) = crate::ai::artifact_links::note_pending(
+        state,
+        &run_key,
+        &job.conversation_id,
+        None,
+        message_id,
+        &job.call_id,
+    ) {
+        eprintln!(
+            "[submit-queue] 记录超时提交的产物归属失败（queueId={}，回执本身不受影响）：{}",
+            job.queue_id,
+            error.human()
+        );
     }
 }
 
@@ -1262,6 +1302,9 @@ fn compose_reply(
     payload.insert("elapsedMs".into(), json!(job_elapsed_ms(job)));
     payload.insert("approval".into(), json!(job.approval));
     payload.insert("mediaIds".into(), json!(job.media_ids));
+    if job.outcome_code.as_deref() == Some(code::TIMEOUT) {
+        payload.insert(crate::ai::artifact_links::PENDING_KEY.into(), json!(true));
+    }
     // 文件名：手机端回给模型的回执也要能对用户说出界面上的名字（`#id` 只是参数）。
     // 同一份也写进 `detail`（那是历史回放时模型读到的工具结果正文）。
     let media_files = crate::comfy::media_view::file_names_of(state, &job.media_ids);

@@ -24,44 +24,52 @@
 
 use std::path::Path;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-/// 一条记忆的**证据等级**（2026-11-28 加）。
+/// 一条记忆的**证据等级**（2026-11-28 加；2026-12-23 起只剩两档）。
 ///
 /// 为什么加：用户发现 AI 会把"由现象推出来的解释"写成"实测结论"进长期记忆
 /// （真库实测：79 条 `remember` 调用里 35 条后来被用户删掉或改写，占 44%）。
 /// 典型样本是 2026-11-25 那条"该 LoRA 先验锁死构图、提示词层面压不住"——
 /// 那是从连续失败推出来的因果，两天后被一句"减少人物描写"推翻。
 ///
-/// 所以每条记忆自带等级，界面与提示词都能看见，**推测可以被后续实测推翻**，
-/// 而不是和实测混在一起、让下一个人（或下一次的自己）当成硬规则用。
+/// 2026-12-23 用户定稿：**推测不进长期记忆**。长期记忆只留两档 ——
+/// 有可核对证据的实测，以及用户明确说过的偏好。猜测、单次观察、从现象推出来的
+/// 解释留在当前会话的会话状态（`facts` / `openQuestions`），不跨对话沉淀。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemoryKind {
     /// 有可复核指针（产物 id / seed / promptId）的实测结论。
     Measured,
-    /// 由现象推出来的解释，或只试过一次的观察；可以被后来的实测推翻。
-    Hypothesis,
     /// 用户明确说过的偏好 / 约定。
     Preference,
 }
 
 impl MemoryKind {
-    /// 解析工具参数。**空 = `Measured`**：默认要求证据，写不出证据的就必须自己声明是推测
-    /// （这道闸是"防臆想"的关键，别把它改成默认 `Hypothesis` —— 那等于取消约束）。
+    /// 解析工具参数。**空 = `Measured`**：默认要求证据。
+    ///
+    /// `hypothesis` / `推测` 已经退役（见 [`Self::is_retired_hypothesis`]），
+    /// 这里返回 `None`：新的写入不能把推测放进长期记忆。
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "" | "measured" | "实测" => Some(Self::Measured),
-            "hypothesis" | "推测" | "推断" => Some(Self::Hypothesis),
             "preference" | "偏好" | "pref" => Some(Self::Preference),
             _ => None,
         }
+    }
+
+    /// 是不是已经退役的「推测」档 —— 单独认出来，才能说清"它该记到哪去"，
+    /// 而不是丢一句参数非法。
+    pub fn is_retired_hypothesis(raw: &str) -> bool {
+        matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "hypothesis" | "推测" | "推断"
+        )
     }
 
     /// 落在条目里的标记（中文，界面里直接可读）。
     pub fn marker(self) -> &'static str {
         match self {
             Self::Measured => "实测",
-            Self::Hypothesis => "推测",
             Self::Preference => "偏好",
         }
     }
@@ -111,7 +119,7 @@ pub struct MemoryFailure {
 }
 
 impl MemoryFailure {
-    fn new(code: &'static str, message: impl Into<String>) -> Self {
+    pub(crate) fn new(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
@@ -132,6 +140,30 @@ pub struct MemoryDto {
     pub max_entries: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
+    /// 「待复核」列表（2026-12-23）：AI 写过、还没被用户确认的条目。
+    ///
+    /// 界面的「待复核」页只显示日期 / 内容 / 证据与「确认」「删掉」两个动作，
+    /// 不写任何"这是 AI 记的、还没核过"式的解释文字。来源与确认时间只在这份
+    /// 结构化数据与磁盘上的 `memory-meta.json` 里，不进提示词。
+    pub review: Vec<ReviewEntry>,
+}
+
+/// 界面的「待复核」一行：日期、内容、证据（外加待复核需要的两个时间字段）。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewEntry {
+    /// 与 [`entries`] 同序的下标（0 起）；「确认」「删掉」都用它。
+    pub index: i64,
+    pub date: String,
+    pub kind: String,
+    pub content: String,
+    pub evidence: String,
+    /// 来源记录里的写入时间（老条目没有来源记录，可能缺省）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    /// 上一次核对证据的时间（用于排序 / 筛选；界面不据此写"可能已过期"）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_verified_at: Option<String>,
 }
 
 /// 读正文：文件不存在 / 读坏了一律当空 —— **不能让记忆文件坏了就整个端点 500**
@@ -284,6 +316,271 @@ pub fn take_utf16(text: &str, limit: usize) -> String {
 //  写侧（`remember` 工具，P4 第 31 步）
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+//  来源与确认记录（2026-12-23）
+// ---------------------------------------------------------------------------
+//
+// 真源仍是 `memory.md`（用户能直接手改）。来源 / 确认时间放在同目录的
+// `memory-meta.json`：**只给规则与排查用**，不进系统提示、不在界面上说
+// "这是 AI 写的、还没核过"。文件按行匹配；用户改了某一行，那一行就算用户
+// 自己写的（旧来源记录随行消失）。
+//
+// 两个字段分别管两件事：
+//   * `author == ai && confirmed_at.is_none()` → 界面「待复核」里的条目；
+//   * 用户确认过的 / 用户自己写的条目 → AI 的 `supersedes` 不能替换它。
+
+/// 来源与确认记录的侧车文件名（与 `memory.md` 同目录）。
+pub const META_FILE_NAME: &str = "memory-meta.json";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum MemoryAuthor {
+    Ai,
+    User,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EntryMeta {
+    /// 与 `memory.md` 里那一条**原样**（去掉首尾空白）匹配。
+    line: String,
+    author: MemoryAuthor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    conversation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    confirmed_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_verified_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MetaFile {
+    #[serde(default = "meta_version")]
+    version: u32,
+    #[serde(default)]
+    entries: Vec<EntryMeta>,
+}
+
+fn meta_version() -> u32 {
+    1
+}
+
+impl Default for MetaFile {
+    fn default() -> Self {
+        Self {
+            version: meta_version(),
+            entries: Vec::new(),
+        }
+    }
+}
+
+fn meta_path(dir: &Path) -> std::path::PathBuf {
+    dir.join(META_FILE_NAME)
+}
+
+/// 读来源记录。`Ok(默认空)` = 还没有这个文件；`Err` = 文件在但读不了 / 解析失败。
+///
+/// 读不了时**写入路径必须拒绝**（否则会拿一份空记录做判断，可能覆盖用户确认过的条目）。
+/// 读侧（提示词 / 界面）则回落到"按行里的日期前缀当老条目"，不让整个记忆功能 500。
+fn read_meta_file(dir: &Path) -> Result<MetaFile, String> {
+    let path = meta_path(dir);
+    if !path.is_file() {
+        return Ok(MetaFile::default());
+    }
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if text.trim().is_empty() {
+        return Ok(MetaFile::default());
+    }
+    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn read_meta_or_log(dir: &Path) -> MetaFile {
+    read_meta_file(dir).unwrap_or_else(|error| {
+        eprintln!("[ai] 长期记忆的来源记录读不了，待复核列表按行里的日期前缀判断：{error}");
+        MetaFile::default()
+    })
+}
+
+fn write_meta_file(dir: &Path, meta: &MetaFile) -> Result<(), String> {
+    if !dir.is_dir() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("建目录失败：{e}"))?;
+    }
+    let text = serde_json::to_string_pretty(meta).map_err(|e| e.to_string())?;
+    std::fs::write(meta_path(dir), format!("{text}\n"))
+        .map_err(|e| format!("{}: {e}", meta_path(dir).display()))
+}
+
+fn now_iso() -> String {
+    crate::infra::iso_time::from_system_time(std::time::SystemTime::now())
+}
+
+fn normal_lines(content: &str) -> Vec<String> {
+    content
+        .lines()
+        .map(|line| line.trim().to_string())
+        .filter(|line| !line.is_empty())
+        .collect()
+}
+
+/// 行首的 `[YYYY-MM-DD]`（只认 ASCII 日期形状，别误伤 `[STYLE SPEC]` 这类开头）。
+fn date_prefix(text: &str) -> Option<&str> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 12 || bytes[0] != b'[' || bytes[11] != b']' {
+        return None;
+    }
+    let body = &bytes[1..11];
+    let digits = |from: usize, to: usize| body[from..to].iter().all(u8::is_ascii_digit);
+    if digits(0, 4) && body[4] == b'-' && digits(5, 7) && body[7] == b'-' && digits(8, 10) {
+        Some(&text[1..11])
+    } else {
+        None
+    }
+}
+
+/// 一行拆成日期 / 等级 / 正文 / 证据 —— 给「待复核」与来源判断共用。
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct LineParts {
+    date: Option<String>,
+    kind: Option<String>,
+    body: String,
+    evidence: Option<String>,
+}
+
+fn parse_line(line: &str) -> LineParts {
+    let mut text = line.trim();
+    if let Some(rest) = text.strip_prefix("- ").or_else(|| text.strip_prefix("* ")) {
+        text = rest.trim_start();
+    }
+    let mut out = LineParts::default();
+    if let Some(date) = date_prefix(text) {
+        out.date = Some(date.to_string());
+        text = text[12..].trim_start();
+    }
+    for marker in ["实测", "推测", "偏好"] {
+        let tag = format!("[{marker}]");
+        if let Some(rest) = text.strip_prefix(&tag) {
+            out.kind = Some(marker.to_string());
+            text = rest.trim_start();
+            break;
+        }
+    }
+    let mut body = text.trim().to_string();
+    if body.ends_with(']') {
+        if let Some(at) = body.rfind("[证据:") {
+            let evidence = &body[at + "[证据:".len()..body.len() - 1];
+            out.evidence = Some(evidence.trim().to_string());
+            body = body[..at].trim_end().to_string();
+        }
+    }
+    out.body = body;
+    out
+}
+
+/// 升级前就写在文件里、没有来源记录的行，看起来是不是 AI 写的？
+///
+/// AI 写的行一定有 `[YYYY-MM-DD]` 日期前缀（手动加的那条从来不加日期，见
+/// [`append_user`]）；更老的 `[推测]` 条目也可能没有日期。两者都按
+/// "AI 写过、还没被用户确认"处理 —— 它们会出现在「待复核」里，等用户决定。
+fn legacy_ai_looks_like(line: &str) -> bool {
+    let parts = parse_line(line);
+    parts.date.is_some() || parts.kind.as_deref() == Some("推测")
+}
+
+/// 内容变了之后，把来源记录对齐到新的行集合。
+///
+/// * 原样还在的行：保留原记录（确认状态不变）；
+/// * 这次由 AI 写入的新行：用调用方给的 `added`；
+/// * 升级前就有的行（`before` 里逐字存在、但没有记录）：按日期前缀认作老 AI 条目；
+/// * 其余新行（用户在界面上改的 / 加的）：算用户自己写的，直接确认。
+fn meta_after_change(
+    dir: &Path,
+    before: &str,
+    after: &str,
+    added: Option<&EntryMeta>,
+) -> Result<MetaFile, MemoryFailure> {
+    let meta = read_meta_file(dir).map_err(|error| {
+        MemoryFailure::new(
+            "MEMORY_META_UNREADABLE",
+            format!(
+                "记忆的来源记录读不了（{error}）；这次没有写。修好或删掉 {} 再试。",
+                meta_path(dir).display()
+            ),
+        )
+    })?;
+    let before_lines: std::collections::BTreeSet<String> =
+        normal_lines(before).into_iter().collect();
+    let mut old: std::collections::HashMap<String, EntryMeta> = meta
+        .entries
+        .into_iter()
+        .map(|entry| (entry.line.trim().to_string(), entry))
+        .collect();
+    let now = now_iso();
+    let mut next = Vec::new();
+    for line in normal_lines(after) {
+        if let Some(existing) = old.remove(&line) {
+            next.push(existing);
+        } else if let Some(entry) = added.filter(|entry| entry.line == line) {
+            next.push(entry.clone());
+        } else if before_lines.contains(&line) && legacy_ai_looks_like(&line) {
+            next.push(EntryMeta {
+                line,
+                author: MemoryAuthor::Ai,
+                conversation_id: None,
+                run_id: None,
+                created_at: None,
+                confirmed_at: None,
+                last_verified_at: None,
+            });
+        } else {
+            next.push(EntryMeta {
+                line,
+                author: MemoryAuthor::User,
+                conversation_id: None,
+                run_id: None,
+                created_at: Some(now.clone()),
+                confirmed_at: Some(now.clone()),
+                last_verified_at: None,
+            });
+        }
+    }
+    Ok(MetaFile {
+        version: meta_version(),
+        entries: next,
+    })
+}
+
+/// 写 `memory.md` 的同时落来源记录。来源记录写不进去就把正文还原回 `before` ——
+/// 不能留下一条"正文在、来历却没记上"的条目（那等于把 AI 写的当成用户确认过的）。
+fn persist_with_meta(
+    dir: &Path,
+    before: &str,
+    after: &str,
+    added: Option<&EntryMeta>,
+) -> Result<(), MemoryFailure> {
+    let next_meta = meta_after_change(dir, before, after, added)?;
+    persist(dir, after)?;
+    if let Err(error) = write_meta_file(dir, &next_meta) {
+        let _ = persist(dir, before);
+        return Err(MemoryFailure::new(
+            "MEMORY_META_WRITE_FAILED",
+            format!("记忆的来源记录写不了（{error}）；这次没有写成，正文已还原。"),
+        ));
+    }
+    Ok(())
+}
+
+/// AI 写这条记忆时带上的来源（会话 / Run）—— 用户手输的没有。
+#[derive(Debug, Clone, Default)]
+pub struct WriteSource {
+    pub conversation_id: Option<String>,
+    pub run_id: Option<String>,
+}
+
 /// 一条记忆的**证据等级标记**（`[实测]` / `[推测]` / `[偏好]`）。
 ///
 /// 判重与"正文是什么"都要先剥掉它 —— 否则同一件事换个等级再记一次会被当成新条目，
@@ -377,7 +674,28 @@ pub fn append_meta(
     evidence: &str,
     supersedes: &[i64],
 ) -> Result<(i64, i64, String), MemoryFailure> {
-    let dto = push(dir, entry, Some(today), kind, evidence, supersedes)?;
+    append_meta_from(
+        dir,
+        entry,
+        today,
+        kind,
+        evidence,
+        supersedes,
+        &WriteSource::default(),
+    )
+}
+
+/// 与 [`append_meta`] 相同，但带上来源（会话 / Run）写进侧车记录。
+pub fn append_meta_from(
+    dir: &Path,
+    entry: &str,
+    today: &str,
+    kind: MemoryKind,
+    evidence: &str,
+    supersedes: &[i64],
+    source: &WriteSource,
+) -> Result<(i64, i64, String), MemoryFailure> {
+    let dto = push(dir, entry, Some(today), kind, evidence, supersedes, source)?;
     Ok((dto.entry_count, MAX_ENTRIES, dto.path))
 }
 
@@ -417,6 +735,27 @@ pub fn append_meta_auto(
     kind: MemoryKind,
     evidence: &str,
     supersedes: &[i64],
+) -> Result<AppendOutcome, MemoryFailure> {
+    append_meta_auto_from(
+        dir,
+        entry,
+        today,
+        kind,
+        evidence,
+        supersedes,
+        &WriteSource::default(),
+    )
+}
+
+/// 与 [`append_meta_auto`] 相同，但带上来源（会话 / Run）写进侧车记录。
+pub fn append_meta_auto_from(
+    dir: &Path,
+    entry: &str,
+    today: &str,
+    kind: MemoryKind,
+    evidence: &str,
+    supersedes: &[i64],
+    source: &WriteSource,
 ) -> Result<AppendOutcome, MemoryFailure> {
     // 与 `push` 同一套归一（先把正文压成一行，再按它的长度切）
     let line = entry
@@ -478,6 +817,7 @@ pub fn append_meta_auto(
             kind,
             &evidence_line,
             supersedes_now,
+            source,
         ) {
             Ok(dto) => {
                 if dto.entry_count > outcome.entry_count {
@@ -547,7 +887,15 @@ fn split_entry(body: &str, limit: usize) -> Vec<String> {
 
 /// 界面的「+ 添加一条」：**不加日期前缀、不加等级标记**（手动输入的内容不应被改写）。
 pub fn append_user(dir: &Path, entry: &str) -> Result<MemoryDto, MemoryFailure> {
-    push(dir, entry, None, MemoryKind::Preference, "", &[])
+    push(
+        dir,
+        entry,
+        None,
+        MemoryKind::Preference,
+        "",
+        &[],
+        &WriteSource::default(),
+    )
 }
 
 /// 追加的**唯一实现**（AI 的 `remember` 与界面的「+ 添加一条」共用同一套判据）。
@@ -564,6 +912,7 @@ fn push(
     kind: MemoryKind,
     evidence: &str,
     supersedes: &[i64],
+    source: &WriteSource,
 ) -> Result<MemoryDto, MemoryFailure> {
     let line = entry
         .replace("\r\n", "\n")
@@ -588,10 +937,19 @@ fn push(
             return Err(MemoryFailure::new(
                 "MEMORY_NEEDS_EVIDENCE",
                 format!(
-                    "「{date}」这条声明是**实测**，但没有给 evidence。实测必须能复核：把产物 id / \
-                     seed / promptId / 出图的日期填进 evidence（例如 \"#2042, seed 20261205\"）。\
-                     如果没有可查的证据、或者只是从现象推出来的解释，就把 kind 改成 \"hypothesis\" \
-                      —— 推测是可以记的，但不能冒充实测。"
+                    "「{date}」这条声明是**实测**，但没有给 evidence。实测必须能核对：evidence 填\
+                     库里查得到的产物 id（#N）/ promptId / runKey / 产物文件名（例如 \"#2042, seed 20261205\"）。\
+                     没有可核对证据的结论不进长期记忆；猜测或单次观察写到当前会话的 \
+                     session_state（facts / openQuestions），不要写进长期记忆。"
+                ),
+            ))
+        }
+        Some(date) if kind == MemoryKind::Preference && evidence.is_empty() => {
+            return Err(MemoryFailure::new(
+                "MEMORY_NEEDS_EVIDENCE",
+                format!(
+                    "「{date}」这条是**偏好**，但没有给 evidence。偏好必须是用户明确说过的话：\
+                     evidence 填用户消息里的原话摘录（逐字）。找不到原话的，不要写成偏好。"
                 ),
             ))
         }
@@ -625,6 +983,46 @@ fn push(
             .filter(|index| **index >= 1)
             .map(|index| index - 1)
             .collect();
+        // 2026-12-23：用户自己写的 / 用户确认过的条目，AI 不能替换。
+        // 要删改由用户自己在界面里做 —— AI 只能如实告诉用户。
+        let metadata = read_meta_file(dir).map_err(|error| {
+            MemoryFailure::new(
+                "MEMORY_META_UNREADABLE",
+                format!(
+                    "记忆的来源记录读不了（{error}）；这次不能判断哪些条目是用户确认过的，所以没有写。"
+                ),
+            )
+        })?;
+        let meta_by_line: std::collections::HashMap<&str, &EntryMeta> = metadata
+            .entries
+            .iter()
+            .map(|entry| (entry.line.trim(), entry))
+            .collect();
+        let mut blocked = Vec::new();
+        for index in &wanted {
+            if let Some(line) = kept.get(*index as usize) {
+                let protected = match meta_by_line.get(line.as_str()) {
+                    Some(entry) => {
+                        entry.author == MemoryAuthor::User || entry.confirmed_at.is_some()
+                    }
+                    // 没有来源记录的老条目：认得出是 AI 写的才允许替换。
+                    None => !legacy_ai_looks_like(line),
+                };
+                if protected {
+                    blocked.push(format!("#{}", index + 1));
+                }
+            }
+        }
+        if !blocked.is_empty() {
+            return Err(MemoryFailure::new(
+                "MEMORY_PROTECTED",
+                format!(
+                    "{} 是用户自己写的或用户确认过的记忆，不能由 AI 替换。\
+                     把这条旧结论的冲突如实告诉用户，由用户自己修改或删除；不要绕过。",
+                    blocked.join("、")
+                ),
+            ));
+        }
         kept = kept
             .into_iter()
             .enumerate()
@@ -645,7 +1043,7 @@ fn push(
     }
     let bullet = format!("- {stamped}");
     let next = if kept_text.is_empty() {
-        bullet
+        bullet.clone()
     } else {
         format!("{kept_text}\n{bullet}")
     };
@@ -655,7 +1053,38 @@ fn push(
             format!("长期记忆已满（{MAX_CHARS} 字符上限）；告诉用户去右侧栏的「长期记忆」里清理，不要丢内容"),
         ));
     }
-    persist(dir, &next)?;
+    let now = now_iso();
+    let added = EntryMeta {
+        line: bullet.clone(),
+        author: if today.is_some() {
+            MemoryAuthor::Ai
+        } else {
+            MemoryAuthor::User
+        },
+        conversation_id: if today.is_some() {
+            source.conversation_id.clone()
+        } else {
+            None
+        },
+        run_id: if today.is_some() {
+            source.run_id.clone()
+        } else {
+            None
+        },
+        created_at: Some(now.clone()),
+        confirmed_at: if today.is_some() {
+            None
+        } else {
+            Some(now.clone())
+        },
+        // 实测在写入前刚核对过库里的证据，记作「上次复核时间」。
+        last_verified_at: if today.is_some() && kind == MemoryKind::Measured {
+            Some(now.clone())
+        } else {
+            None
+        },
+    };
+    persist_with_meta(dir, &current, &next, Some(&added))?;
     Ok(dto(dir, &next, None))
 }
 
@@ -766,6 +1195,7 @@ pub fn related_entries(dir: &Path, content: &str, limit: usize) -> Vec<(usize, S
 /// 整篇替换（界面上的「保存」走这里）。
 pub fn write(dir: &Path, content: &str) -> Result<MemoryDto, MemoryFailure> {
     let text = content.replace("\r\n", "\n").trim().to_string();
+    let before = read(dir);
     // Kotlin 的 `String.length` 是 **UTF-16 码元**数
     let len = text.encode_utf16().count();
     if len > MAX_CHARS {
@@ -774,7 +1204,9 @@ pub fn write(dir: &Path, content: &str) -> Result<MemoryDto, MemoryFailure> {
             format!("记忆太长（{len} > {MAX_CHARS} 字符），请删掉一些再保存"),
         ));
     }
-    persist(dir, &text)?;
+    // 整篇保存也是界面编辑的一条路：改动过的 / 新加的行算用户自己写的，
+    // 原样保留的老 AI 条目仍按原状态处理（不能靠"全选再保存"一次把待复核清空）。
+    persist_with_meta(dir, &before, &text, None)?;
     Ok(dto(dir, &text, None))
 }
 
@@ -1037,6 +1469,7 @@ pub fn delete_entries(dir: &Path, indices: &[i64]) -> Result<MemoryDto, MemoryFa
         let current = read(dir);
         return Ok(dto(dir, &current, None));
     }
+    let before = read(dir);
     let kept: Vec<String> = entries(dir)
         .into_iter()
         .enumerate()
@@ -1044,14 +1477,100 @@ pub fn delete_entries(dir: &Path, indices: &[i64]) -> Result<MemoryDto, MemoryFa
         .map(|(_, line)| line)
         .collect();
     let next = kept.join("\n");
-    persist(dir, &next)?;
+    persist_with_meta(dir, &before, &next, None)?;
     Ok(dto(dir, &next, None))
 }
 
 /// 清空（界面上的「清空」）。
 pub fn clear(dir: &Path) -> Result<MemoryDto, MemoryFailure> {
-    persist(dir, "")?;
+    let before = read(dir);
+    persist_with_meta(dir, &before, "", None)?;
     Ok(dto(dir, "", None))
+}
+
+/// 界面上的「确认」：把选中的待复核条目标记为用户已确认，并记下这次核对时间。
+///
+/// 下标与 [`entries`] 同序（0 起）；越界的忽略掉（与删除同口径：界面手里的列表
+/// 可能和磁盘差一瞬间）。**不改正文** —— 只是用户明确表示"这条我看过了，留着"。
+pub fn confirm_entries(dir: &Path, indices: &[i64]) -> Result<MemoryDto, MemoryFailure> {
+    let content = read(dir);
+    let wanted: std::collections::BTreeSet<i64> = indices.iter().copied().collect();
+    if wanted.is_empty() {
+        return Ok(dto(dir, &content, None));
+    }
+    let mut meta = meta_after_change(dir, &content, &content, None)?;
+    let lines = entries(dir);
+    let now = now_iso();
+    let mut changed = false;
+    for (index, line) in lines.iter().enumerate() {
+        if !wanted.contains(&(index as i64)) {
+            continue;
+        }
+        if let Some(entry) = meta
+            .entries
+            .iter_mut()
+            .find(|entry| entry.line == line.trim())
+        {
+            // 用户确认过的条目从此受保护：AI 的 supersedes 不能再替换它。
+            if entry.confirmed_at.is_none()
+                || (entry.author == MemoryAuthor::Ai && entry.last_verified_at.is_none())
+            {
+                entry.confirmed_at = Some(now.clone());
+                entry.last_verified_at = Some(now.clone());
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        write_meta_file(dir, &meta).map_err(|error| {
+            MemoryFailure::new(
+                "MEMORY_META_WRITE_FAILED",
+                format!("记忆的来源记录写不了（{error}）；这次确认没有记上。"),
+            )
+        })?;
+    }
+    Ok(dto(dir, &content, None))
+}
+
+/// 界面的「待复核」列表：AI 写过、用户还没确认的条目（含升级前的老条目）。
+///
+/// 只返回事实（日期 / 内容 / 证据）；来源与确认状态本身不写进任何给用户看的话术。
+pub fn review_entries(dir: &Path) -> Vec<ReviewEntry> {
+    let meta = read_meta_or_log(dir);
+    let by_line: std::collections::HashMap<&str, &EntryMeta> = meta
+        .entries
+        .iter()
+        .map(|entry| (entry.line.trim(), entry))
+        .collect();
+    let mut out = Vec::new();
+    for (index, line) in entries(dir).iter().enumerate() {
+        let parts = parse_line(line);
+        let meta = by_line.get(line.as_str()).copied();
+        let (author, confirmed) = match meta {
+            Some(entry) => (entry.author, entry.confirmed_at.is_some()),
+            // 没有来源记录：按行首日期认升级前的老条目。
+            None => {
+                if legacy_ai_looks_like(line) {
+                    (MemoryAuthor::Ai, false)
+                } else {
+                    (MemoryAuthor::User, true)
+                }
+            }
+        };
+        if author != MemoryAuthor::Ai || confirmed {
+            continue;
+        }
+        out.push(ReviewEntry {
+            index: index as i64,
+            date: parts.date.unwrap_or_default(),
+            kind: parts.kind.unwrap_or_default(),
+            content: parts.body,
+            evidence: parts.evidence.unwrap_or_default(),
+            created_at: meta.and_then(|entry| entry.created_at.clone()),
+            last_verified_at: meta.and_then(|entry| entry.last_verified_at.clone()),
+        });
+    }
+    out
 }
 
 /// 界面 DTO（`MemoryStore.read()`）。
@@ -1088,6 +1607,7 @@ fn dto(dir: &Path, content: &str, updated_at_override: Option<String>) -> Memory
         max_chars: MAX_CHARS as i64,
         max_entries: MAX_ENTRIES,
         updated_at,
+        review: review_entries(dir),
     }
 }
 

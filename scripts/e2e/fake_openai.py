@@ -116,7 +116,7 @@ SCENARIOS = [
     # (关键词, 工具名, arguments JSON 字符串)
     ("注册", "register_skill", _args(SKILL_ARGS)),
     ("加载", "load_skill", _args({"name": "e2e-tool-demo"})),
-    ("记住", "remember", _args({"content": "E2E 记一条：用户偏好 4:3 画幅", "kind": "preference"})),
+    ("记住", "remember", _args({"content": "E2E 记一条：用户偏好 4:3 画幅", "kind": "preference", "evidence": "用户偏好 4:3 画幅"})),
     ("越界", "write_file", _args({"path": "storage/e2e-hack.txt", "content": "should be denied"})),
     ("目录内", "write_file", _args({"path": "comfyui/e2e-ok.txt", "content": "hello from tool"})),
     ("同步", "comfy_sync_history", _args({})),

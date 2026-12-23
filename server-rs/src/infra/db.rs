@@ -119,7 +119,11 @@ pub const SCHEMA_SQL: &str = include_str!("../../../db/schema.sqlite.sql");
 /// 2026-12-20 由 18 提到 19：**Skills 目录的追加式投影** —— 新表 `ai_skill_catalogs`，
 /// 把目录从系统提示前缀里搬出来，变化时追加一条替换消息；老库靠版本号 bump 后的
 /// 收敛式 DDL 建表（`CREATE TABLE IF NOT EXISTS`），无需补列。
-pub const SCHEMA_VERSION: i64 = 19;
+///
+/// 2026-12-22 由 19 提到 20：**主动提交超时后的迟到产物归属** —— 新表 `ai_artifact_links`。
+/// `comfy_submit` 超时后后台捕获完成时，靠它把 `mediaIds` 补回发起那条消息 / 工具调用；
+/// 老库靠版本号 bump 后的收敛式 DDL 建表。
+pub const SCHEMA_VERSION: i64 = 20;
 
 /// **"这一列必须存在"的声明式清单**（2026-09-30 起）。
 ///

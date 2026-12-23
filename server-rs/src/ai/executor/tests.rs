@@ -583,6 +583,27 @@ fn take_reason_strips_the_ui_only_field() {
     assert_eq!(array, "[1,2]");
 }
 
+/// 2026-12-22 真库：`comfy_submit` 等 420 秒超时后，模型连查 9 次（get_run /
+/// get_status / view_outputs）直到查询额度耗尽。超时后本 Run 的这些调用必须当场拒，
+/// 让模型直接收尾；`comfy_submit` 与其它工具不受影响。
+#[test]
+fn 超时提交之后本run的comfy轮询调用被拦() {
+    let mut session = crate::tools::tools::ToolSession::default();
+    assert!(!is_post_timeout_poll(&session, "comfy_get_status"));
+    session.awaiting_artifact_submit = true;
+    for name in [
+        "comfy_get_status",
+        "comfy_get_run",
+        "comfy_view_outputs",
+        "comfy_recent_successes",
+    ] {
+        assert!(is_post_timeout_poll(&session, name), "{name} 应被拦");
+    }
+    assert!(!is_post_timeout_poll(&session, "comfy_submit"));
+    assert!(!is_post_timeout_poll(&session, "search_prompts"));
+    assert!(!is_post_timeout_poll(&session, "write_file"));
+}
+
 /// 首轮模型未生成标题时的兜底（现象：两轮都显示「新对话」，列表中无法区分）。
 #[test]
 fn 首条用户消息兜底成标题且去掉卡片标记() {
@@ -908,24 +929,6 @@ fn 计划跨跑没动时工具结果后面会催更新() {
     // 一跑最多催两条：再多只是把每条工具结果刷满。
     assert!(stale_plan_nudge(&snapshot, 3, MAX_STALE_PLAN_NUDGES - 1).is_some());
     assert_eq!(stale_plan_nudge(&snapshot, 3, MAX_STALE_PLAN_NUDGES), None);
-}
-
-/// 收尾补计划的那句要**把陈旧说出来**：否则界面上的"4/5 完成"看着像最新进度。
-#[test]
-fn 收尾补计划时说明这份计划已经几跑没更新() {
-    let snapshot = 陈旧计划快照();
-    let note = plan_tail_note(&snapshot, false, "", 2).expect("有没做完的步骤就要补一句");
-    assert!(note.contains("会话状态里的计划："), "{note}");
-    assert!(note.contains("已经 2 跑没再更新过"), "{note}");
-    assert!(
-        note.contains("任务文本还停在「审读并修订 2.5D 纸面画风全身提示词」"),
-        "旧任务要原样念出来：{note}"
-    );
-    assert!(note.trim().ends_with('）'), "仍然是一句括注：{note}");
-
-    // 没跨跑：说法与以前一致，不额外念陈旧。
-    let fresh = plan_tail_note(&snapshot, false, "", 0).expect("有没做完的步骤就要补一句");
-    assert!(!fresh.contains("没再更新过"), "{fresh}");
 }
 
 /// 陈旧度按 `ai_runs.started_at` 与状态文件 `updated_at` 数：**不含本跑**。

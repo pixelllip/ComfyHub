@@ -434,6 +434,12 @@ pub fn router(state: AppState) -> Router {
             "/api/ai/memory/delete",
             axum::routing::post(delete_memory_entries),
         )
+        // 「待复核」→「确认」（2026-12-23）：把选中的 AI 条目记为用户已确认，
+        // 从此 AI 的 supersedes 不能再替换它。下标与 entries 同序。
+        .route(
+            "/api/ai/memory/confirm",
+            axum::routing::post(confirm_memory_entries),
+        )
         // 界面端点第五批（P4 第 38 步）：**内置模型目录**的状态与同步。
         // 它是"出厂默认值"的唯一来源（冻结副本编译进二进制），已修改的行**永不覆盖**。
         .route("/api/ai/builtin/status", get(ai_builtin_status))
@@ -2176,10 +2182,25 @@ struct MemoryUpdateRequest {
 }
 
 /// 追加一条的请求体（`MemoryEntryRequest`）。
+///
+/// `kind` 为空 = 界面「+ 添加一条」的手动输入（原文照存、不加日期与等级）；
+/// `kind` 非空 = AI 写入（手机 `remember` 也走这里）：与桌面 `remember` 同一套核对 ——
+/// 实测证据查库、偏好原话查用户消息、来源记进侧车。
 #[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct MemoryEntryRequest {
     #[serde(default)]
     content: String,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    evidence: Option<String>,
+    #[serde(default)]
+    supersedes: Option<Vec<i64>>,
+    #[serde(default)]
+    run_id: Option<String>,
+    #[serde(default)]
+    conversation_id: Option<String>,
 }
 
 /// 按下标删若干条的请求体（`MemoryDeleteRequest`）。
@@ -2240,11 +2261,94 @@ async fn put_memory(
 async fn add_memory_entry(
     State(state): State<AppState>,
     Json(body): Json<MemoryEntryRequest>,
-) -> Result<Json<crate::ai::memory::MemoryDto>, ApiError> {
-    Ok(Json(
-        crate::ai::memory::append_user(&memory_dir(&state), &body.content)
-            .map_err(memory_failed)?,
-    ))
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if let Some(kind_raw) = body.kind.as_deref() {
+        // AI 写入（手机 remember）：与桌面 remember 工具共用同一套校验与落盘。
+        use crate::ai::memory::{MemoryKind, WriteSource};
+        let kind = match MemoryKind::parse(kind_raw) {
+            Some(kind) => kind,
+            None if MemoryKind::is_retired_hypothesis(kind_raw) => {
+                return Err(ApiError::ai(
+                    "MEMORY_HYPOTHESIS_RETIRED",
+                    "推测不进长期记忆。长期记忆只收实测（证据能在库里查到）与用户明确说过的偏好；\
+                     猜测、单次观察或推断写进当前会话的会话状态（session_state 的 facts / openQuestions）。",
+                ))
+            }
+            None => {
+                return Err(ApiError::ai(
+                    "INVALID_ARGUMENT",
+                    "kind 只能是 measured 或 preference（不传按 measured 处理，那时必须给 evidence）",
+                ))
+            }
+        };
+        let evidence = body.evidence.unwrap_or_default().trim().to_string();
+        match kind {
+            MemoryKind::Measured => {
+                crate::ai::memory_audit::verify_measured_evidence(&state, &evidence)
+                    .map_err(memory_failed)?;
+            }
+            MemoryKind::Preference => {
+                crate::ai::memory_audit::verify_preference_quote(
+                    &state,
+                    body.conversation_id.as_deref().unwrap_or(""),
+                    &evidence,
+                )
+                .map_err(memory_failed)?;
+            }
+        }
+        let today = state
+            .with(|conn| {
+                conn.query_row("SELECT date('now','localtime')", [], |row| {
+                    row.get::<_, String>(0)
+                })
+            })
+            .map_err(|error| {
+                ApiError::ai(
+                    "MEMORY_WRITE_FAILED",
+                    format!("拿不到本机日期：{}", error.human()),
+                )
+            })?;
+        let source = WriteSource {
+            conversation_id: body.conversation_id.clone(),
+            run_id: body.run_id.clone(),
+        };
+        let outcome = crate::ai::memory::append_meta_auto_from(
+            &memory_dir(&state),
+            &body.content,
+            &today,
+            kind,
+            &evidence,
+            body.supersedes.as_deref().unwrap_or(&[]),
+            &source,
+        )
+        .map_err(memory_failed)?;
+        let mut value = serde_json::to_value(crate::ai::memory::read_dto(&memory_dir(&state)))
+            .map_err(|error| ApiError::internal(format!("长期记忆序列化失败：{error}")))?;
+        // 手机端拿到的是这一次实际写成了几条、有没有剩下没写进去的段（不许把部分成功说成全部记住）。
+        value["written"] = serde_json::Value::from(outcome.written);
+        value["duplicated"] = serde_json::Value::from(outcome.duplicated);
+        value["skippedChars"] = serde_json::Value::from(
+            outcome
+                .skipped
+                .as_ref()
+                .map(|text| text.chars().count())
+                .unwrap_or(0),
+        );
+        value["skipped"] = match &outcome.skipped {
+            Some(text) => serde_json::Value::String(text.clone()),
+            None => serde_json::Value::Null,
+        };
+        value["skipReason"] = match &outcome.skip_reason {
+            Some(text) => serde_json::Value::String(text.clone()),
+            None => serde_json::Value::Null,
+        };
+        return Ok(Json(value));
+    }
+    let dto = crate::ai::memory::append_user(&memory_dir(&state), &body.content)
+        .map_err(memory_failed)?;
+    serde_json::to_value(dto)
+        .map(Json)
+        .map_err(|error| ApiError::internal(format!("长期记忆序列化失败：{error}")))
 }
 
 /// `POST /api/ai/memory/delete` —— 按下标删（下标是 `entries` 的顺序，越界忽略）。
@@ -2264,6 +2368,20 @@ async fn clear_memory(
 ) -> Result<Json<crate::ai::memory::MemoryDto>, ApiError> {
     Ok(Json(
         crate::ai::memory::clear(&memory_dir(&state)).map_err(memory_failed)?,
+    ))
+}
+
+/// `POST /api/ai/memory/confirm` —— 「待复核」里的「确认」（2026-12-23）。
+///
+/// 只记"用户看过了、留着"：写 `confirmed_at` / `last_verified_at`，**不改正文**。
+/// 确认过的条目从此受保护，AI 的 `supersedes` 不能替换它。
+async fn confirm_memory_entries(
+    State(state): State<AppState>,
+    Json(body): Json<MemoryDeleteRequest>,
+) -> Result<Json<crate::ai::memory::MemoryDto>, ApiError> {
+    Ok(Json(
+        crate::ai::memory::confirm_entries(&memory_dir(&state), &body.indices)
+            .map_err(memory_failed)?,
     ))
 }
 

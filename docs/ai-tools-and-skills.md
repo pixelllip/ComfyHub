@@ -40,7 +40,7 @@ DSH 暴露给模型的东西分五类。对照结论（`docs/archive/dsh-tool-la
 | `register_skill_from_url` | web | **ask** | **从公开网页直接装 Skill**（2026-12-16）：网页本身是完整 SKILL.md（frontmatter 带 `name` + `description`）时自动注册；普通文章不注册，把正文按不可信数据回给模型，由它提炼后再 `register_skill(sourceUrl=…)`。超长被截断的页面也不注册 |
 | `delete_skill` | skill | **ask** | 不可逆，默认要用户点批准 |
 | `diagnose_provider` | provider | allow | **只读诊断一个 Provider**（2026-11-11）：收集配置事实、凭据是否已配置（不显示值）、模型目录是否为空、模型列表探测的稳定错误码与脱敏原文，以及已配置的请求头 / 查询参数名称（不显示值）。**不写库、不改配置、不生成厂商预设**；解释与可选的修改建议交给当前可用的模型，结合 `web_search` / `web_fetch` 查公开文档后给出。会明确说明"连接测试通过不代表对话可用"。 |
-| `remember` | memory | allow | 把一条跨对话成立的事实写进长期记忆（M6）；写的是应用自己的 `memory.md`，不是用户文件系统。**每条要交代证据等级**（2026-11-28）：`kind=measured`（缺省）必须给 `evidence`（产物 id / seed / promptId），推断或单次观察写 `kind=hypothesis` 并说明什么情况会推翻它，用户偏好写 `kind=preference`；条目落盘形如 `- [日期] [实测] 正文 [证据: …]`。推翻旧结论用 `supersedes`（1 起，与 `#N` 同号）替换旧条目，不要堆出两条相反的记忆 |
+| `remember` | memory | allow | 把一条跨对话成立的事实写进长期记忆（M6）；写的是应用自己的 `memory.md`，不是用户文件系统。**2026-12-23 起只收两档**：`kind=measured`（缺省）必须有 `evidence`，其中的产物 id（`#N`）/ `promptId` / `runKey` / 产物文件名由后端**真去库里核对**（存在、最近 30 天、指针彼此不矛盾）；`kind=preference` 的 `evidence` 填**当前会话的用户原话摘录**，后端到 `ai_messages` 的 user 消息里核对。**推测 / 单次观察不进长期记忆**（`kind=hypothesis` 回 `MEMORY_HYPOTHESIS_RETIRED`，这类内容写到 `session_state` 的 `facts` / `openQuestions`）。条目落盘形如 `- [日期] [实测|偏好] 正文 [证据: …]`。推翻旧结论用 `supersedes`（1 起，与 `#N` 同号）替换旧条目；**用户自己写或用户确认过的条目不能被 AI 替换**（`MEMORY_PROTECTED`）。每次 AI 写入在同目录 `memory-meta.json` 记来源（会话 / Run）与确认状态 |
 | `recall_memory` | memory | allow | **按需查长期记忆全文**（2026-11-14）：系统提示只注入最新 8000 字符，更早的条目在这里查 —— 给 `query` 按关键词检索（多词取交集），不给就按 `offset` 从最新往回翻；每条带 `#N`（与界面列表行序一致）。只读，出厂 allow。**2026-12-08 起手机也有这件**：走桌面只读端点 `GET /api/ai/memory/search`，与桌面共用 `memory::search` 的语义与措辞；桌面不在线如实失败 `MEMORY_OFFLINE` |
 | `session_state` | state | allow | **读写这个会话的状态**（S2，2026-12-08）：当前任务 / 计划 / 已确认的事实 / 未决问题，落在 `<storage>\ai\sessions\<会话 id>.json`，跨 Run 保留，下一次回复注入系统提示。`action="read"` 读；`action="update"` 只改给的字段（`plan` 与 `openQuestions` 整段替换、`facts` 按 key 合并、`removeFacts` 删除）。每轮最多写 20 次；超限 / 非法字段一律报错，不截断。**非模型字段**：`facts` 的 `source` / `at` 由写入方填（模型写的标「模型」，收尾沉淀标「自动沉淀 Run xxxxxxxx」），`loadedSkills`（`load_skill` 时自动记名称 + digest + 时间，满 24 条挤出最旧一条并说明）与 `counters`（`runs` / `toolCalls`，只给界面、不进提示词）都由系统维护。它只作用于**这个会话**，跨对话成立的偏好用 `remember`。桌面专属；界面只读（右侧栏「会话状态」卡） |
 | `list_dir` | files | allow | 列目录（默认 ComfyUI 目录，深度 ≤2） |
@@ -153,15 +153,15 @@ DSH 的 Skill 不是数据库里的一条记录：文件系统提供方扫描 `~
   经 `user.question` / `GET /api/ai/questions/{id}` / pending / 工具结果 `asked` / `askedAll` 的
   `optionCards` 原样返回；之后记录被改 / 删，历史里仍是提问那一刻那一版。
 - 不存在的 id、不认识的 `kind`、非正整数 id 一律 `INVALID_ARGUMENT`（不静默退化成纯文字，不编内容）。
-- 界面：`AiQuestion.optionCards` → 选项行里的 `_AskCardSnapshotPreview`（种类图标 + 标题 + **完整正文**
-  + 全部示例图）；点预览打开只读详情弹窗（同样显示全部示例图与完整分段），**不算作答**，点选项文字 /
-  行的其余部分才作答。预览与详情的示例图都按库里的 `width / height` 算真实比例（缺尺寸才退回 1:1 并
-  `BoxFit.contain`），**不再压进 1:1 方块裁切**。已回答的提问卡按 `optionIndex` / `optionIndexes`
-  把当时那张快照一起回看。
+- 界面：`AiQuestion.optionCards` → 选项行里的 `_AskCardSnapshotPreview` 只做一行入口（种类图标 +
+  标题 + 打开详情图标）；正文和示例图只在点入口打开的只读详情弹窗里展示（全部示例图与完整分段），
+  **不算作答**，点选项文字 / 行的其余部分才作答。详情里的示例图按库里的 `width / height` 算真实比例
+  （缺尺寸才退回 1:1 并 `BoxFit.contain`），**不再压进 1:1 方块裁切**。已回答的提问卡按
+  `optionIndex` / `optionIndexes` 把当时那张快照一起回看。
 - 手机端工具清单没有这个参数（手机没有本机库可查）；移动镜像 `MobileSchema.VERSION` 仍须与桌面
   `SCHEMA_VERSION` 同值（18；`ai_questions` 不进镜像表，无需补列）。
 - 回归：`server-rs` 的「提问选项指向库记录时后端现查快照并校验真实id」+ `test/ai_ask_question_test.dart`
-  的「选项指向库记录：显示只读快照预览，点预览看详情不算作答」。
+  的「选项指向库记录：只露一行入口，点入口看详情不算作答」。
 
 实现要点（改这块之前先读 `AskGate.kt` 的注释）：
 
@@ -456,7 +456,7 @@ D:\Comfy-Desktop\ComfyUI-Installs\ComfyUI\ComfyUI\user\default\workflows\krea2SF
   `tolerateUnsupported=true` 时会把纯前端节点摘掉并给出缺口清单（`runnable=false` +
   `openInputs` + `unresolvedInputs`），模型照着清单补线再提交。**猜的那部分没有变多** ——
   线接错了 ComfyUI 自己的校验会当场拒绝（`node_errors`，不入队），比服务端瞎猜一个语义安全得多。
-- **等待有上限**：默认 240 秒、最多 900 秒；超时报 `timeout` 并提示"跑完会自动入库"，
+- **等待有上限**：默认 240 秒、最多 900 秒；超时报 `timeout` 并提示"跑完会自动把产物挂到本条回复下方"（**不要继续轮询**：超时回执与系统提示都说明了，执行器也会拒掉本 Run 后续的 ComfyUI 查询 / 找产物工具调用；后台捕获完成时补回 `mediaIds` 等，产物自动挂在气泡最下方），
   **不假装完成也不假装失败**。
 - **产物入库与手动出图完全同路**：`capture.captureRun()`（幂等靠 `prompt_id` + 文件 SHA-256），
   所以"AI 提交的产出"和"用户自己点的产出"在库里是同一种东西，画廊里都能看到；
@@ -935,6 +935,30 @@ skill，写进预览只会显示成红条）；`AiSkillBundle.enabledFor` 与后
   不是用户文件系统 —— 所以不走 `ToolPolicy.resolveWrite`，也不需要审批）；
   界面走 `PUT /api/ai/memory`（整篇）、`POST /api/ai/memory/entries`（追加一条）
   与 `POST /api/ai/memory/delete`（按下标删单条 / 批量）。
+  手机 AI 的 `remember` 也走 `POST /api/ai/memory/entries`：带 `kind` / `evidence` /
+  `supersedes` / `conversationId` / `runId` 时走与桌面 `remember` **同一套核对与落盘**
+  （不带 `kind` 才是界面的手动添加）。
+- **只收两档（2026-12-23 用户定稿）**：`measured`（实测，证据在库里查得到）与
+  `preference`（用户明确说过的话）。**推测、单次观察、从现象推出来的解释不进长期记忆** ——
+  `kind=hypothesis` 已退役（`MEMORY_HYPOTHESIS_RETIRED`），这类内容写到当前会话的
+  `session_state`（`facts` / `openQuestions`）。写入前的核对在 `ai::memory_audit`：
+  * 实测：`evidence` 里的 `#N`（media id，查不到再试 prompts.id）/ `promptId` / `runKey` /
+    产物文件名必须真的在库里、属于最近 30 天内的运行；给出来的指针要全部查得到、
+    指向同一个 prompt（`MEMORY_EVIDENCE_NOT_FOUND` / `_STALE` / `_MISMATCH` 拒写）；
+  * 偏好：`evidence` 是当前会话用户消息的逐字摘录（忽略空白与引号差异），
+    只认 `role='user'` 的消息（`MEMORY_PREFERENCE_UNVERIFIED` 拒写）；
+  * 两种都必须给 `evidence`（`MEMORY_NEEDS_EVIDENCE`）。
+- **来源与确认记录只放后台**：同目录 `memory-meta.json`（按行匹配）记 `author`（ai / user）、
+  `conversationId` / `runId`、`createdAt`、`confirmedAt`、`lastVerifiedAt`；
+  `memory.md` 仍是正文真源，用户改掉某一行就算用户自己写的（来源记录随行消失）。
+  AI 写的、还没被用户确认的条目会出现在 `GET /api/ai/memory` 的 `review[]` 里
+  （只给日期 / 内容 / 证据 / 种类与两个时间字段，**不给 author / confirmedAt**），
+  界面「待复核」只写"待复核"标题与"确认""删掉"两个动作，不写任何"AI 记的、还没核过"式的话。
+  `POST /api/ai/memory/confirm`（`indices` 0 起，与 entries 同序）写 `confirmedAt` /
+  `lastVerifiedAt`（**不改正文**）；确认后 AI 的 `supersedes` 不能替换它（`MEMORY_PROTECTED`）。
+  升级前无来源记录的老条目：带 `[YYYY-MM-DD]` 日期前缀或 `[推测]` 的按"AI 写过、待复核"处理
+  —— **不会自动删**；整篇保存未改动的老条目仍是待复核，用户改过的行才算用户自己的。
+  `lastVerifiedAt` 只是字段（确认时更新、写入实测时记下首次核对时间），不据此写"可能已过期"提醒。
 - **规则限制（2026-09-18，用户要求）**：用户的顾虑是"条数太多，想查找、改动、删除会比较困难"，
   所以除了字符上限再压三道闸：
   ① **总条数硬上限 100**（`MAX_ENTRIES`），满了 `remember` 报 `MEMORY_FULL` 并**请用户去界面清理**
@@ -948,7 +972,8 @@ skill，写进预览只会显示成红条）；`AiSkillBundle.enabledFor` 与后
 - **不做静默截断**：单条 > 500 字、总量 > 50099 字（= 100 条 × 500 字，含条间换行）都是**报错**，
   并提示用户去界面里清理；重复内容（忽略 `- `/`[日期] ` 前缀与大小写）不会写两遍。
 - **为什么是文件而不是表**：用户随时能打开看、能手改、能整篇删掉。
-  代价是"按类别检索 / 谁写的审计"这类能力暂时没有（见第 6 节）。
+  代价是"按类别检索"这类能力暂时没有；来源与确认记录已由同目录 `memory-meta.json` 侧车补上
+  （2026-12-23），不由数据库维护。
 
 ## 5. 接口一览（新增）
 
@@ -1017,7 +1042,9 @@ SSE 新增事件：`reasoning.delta`、`tool.requested`、`tool.started`、`tool
    官方原文逐字放在 `skills\builtin\krea-2\references\`，出处 / 采集日期 / 许可见那里的 `SOURCES.md`。
 4. **"记住这次允许"**：现在每次 `ask` 都要点一次；之后可以在工具卡上给"本次会话都允许"。
 5. **审批与工具卡的断线续传**：Run 被后端重启打断时，等待中的审批会随 Run 一起失败（如实报错，不会静默执行）。
-6. **长期记忆的进阶**：按类别分组、命中检索（现在是全量注入 + 截断）、"这条是谁写的"审计。
+6. **长期记忆的进阶**：按类别分组、命中检索（现在是全量注入 + 截断）；
+  来源 / 确认记录（`memory-meta.json`）与「待复核」已在 2026-12-23 补上，
+  `lastVerifiedAt` 还没有界面排序 / 筛选入口。
 7. **Civitai 搜索只做了"查"**：查到的模型信息现在由模型自己调 `remember` 登记进长期记忆，
    还没有一张**结构化的模型表**（用户建议 ⑦ 里"登记在数据库中"的完整形态）。
    要做的话，落点是一张 `ai_model_notes`（civitai_id / name / type / baseModel / description /

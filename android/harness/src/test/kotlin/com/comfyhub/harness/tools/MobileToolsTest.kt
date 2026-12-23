@@ -395,23 +395,53 @@ class MobileToolsTest {
     // --- 长期记忆 -----------------------------------------------------------
 
     @Test
-    fun `remember 写桌面长期记忆：带日期前缀与配对令牌`() = runBlocking {
+    fun `remember 写桌面长期记忆：带 kind、evidence、来源与配对令牌`() = runBlocking {
         val transport = FakeTransport(
             mutableMapOf(
-                "http://desk/api/ai/memory/entries" to HttpReply(200, """{"entryCount":3}"""),
+                "http://desk/api/ai/memory/entries" to HttpReply(200, """{"entryCount":3,"written":1}"""),
             ),
         )
         val ctx = context(transport, desktopBaseUrl = "http://desk/", authToken = "token-1")
-        val out = RememberTool().invoke(buildJsonObject { put("text", "用户偏好赛博朋克") }, ctx)
+        val out = RememberTool().invoke(
+            buildJsonObject {
+                put("content", "用户偏好赛博朋克")
+                put("kind", "preference")
+                put("evidence", "用户说：赛博朋克")
+            },
+            ctx,
+        )
         assertTrue(out.content, out.ok)
         assertEquals(1, ctx.memoryWrites)
         assertTrue("回执要说清共几条：${out.content}", out.content.contains("3 条"))
 
         val (url, body, headers) = transport.posts.single()
         assertEquals("http://desk/api/ai/memory/entries", url)
-        assertTrue("AI 记的要带日期前缀：$body", body.contains("] 用户偏好赛博朋克"))
+        assertTrue("内容原样交给桌面：$body", body.contains("\"content\":\"用户偏好赛博朋克\""))
+        assertTrue("要带上证据等级：$body", body.contains("\"kind\":\"preference\""))
+        assertTrue("要带上原话证据：$body", body.contains("\"evidence\":\"用户说：赛博朋克\""))
+        assertTrue("要带会话 id：$body", body.contains("\"conversationId\":\"c1\""))
+        assertTrue("要带 Run id：$body", body.contains("\"runId\":\"r1\""))
+        assertFalse("日期前缀由桌面落盘时统一加：$body", body.contains("[20"))
         assertEquals("token-1", headers["X-ComfyHub-Token"])
         assertFalse("本机不再写第二份记忆", files.memoryFile.exists())
+    }
+
+    @Test
+    fun `remember 推测已退役，不发请求`() = runBlocking {
+        val transport = FakeTransport()
+        val ctx = context(transport, desktopBaseUrl = "http://desk", authToken = "t")
+        val out = RememberTool().invoke(
+            buildJsonObject {
+                put("content", "猜的结论")
+                put("kind", "hypothesis")
+            },
+            ctx,
+        )
+        assertFalse(out.ok)
+        assertEquals("MEMORY_HYPOTHESIS_RETIRED", out.errorCode)
+        assertTrue("要指出写到 session_state：${out.content}", out.content.contains("session_state"))
+        assertTrue(transport.posts.isEmpty())
+        assertEquals(0, ctx.memoryWrites)
     }
 
     @Test

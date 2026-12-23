@@ -1883,8 +1883,8 @@ pub async fn tool_submit(
             submission.status = "timeout".to_string();
             submission.elapsed_ms = started.elapsed().as_millis() as i64;
             submission.message = Some(format!(
-                "等待超过 {wait_seconds} 秒，任务可能还在 ComfyUI 里跑，\
-                 稍后可以在画廊里看到。"
+                "等待超过 {wait_seconds} 秒，任务还在 ComfyUI 里跑；\
+                 不要轮询，完成后后台会自动把产物挂到本条回复下方。"
             ));
             state.submissions.record(submission.to_json());
         }
@@ -1992,7 +1992,9 @@ pub async fn tool_submit(
         out.insert(
             "hint".into(),
             json!(format!(
-                "还没跑完，可以隔一会儿用 comfy_get_run runKey={} 查",
+                "还没跑完（runKey={}）。**不要再调用 comfy_get_status / comfy_get_run / \
+                 comfy_view_outputs 等工具轮询它**——后台捕获完成后会自动把产物挂到本条回复下方，\
+                 并更新这次工具结果。现在直接向用户说明仍在生成即可。",
                 submission.prompt_id
             )),
         );
