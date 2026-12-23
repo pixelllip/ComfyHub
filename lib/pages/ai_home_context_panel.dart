@@ -280,8 +280,6 @@ class _ContextPanelState extends State<_ContextPanel> {
             Text('暂无数据', style: theme.textTheme.bodySmall)
           else ...[
             _KV('连通性', status.comfyReachable ? '可达' : '不可达'),
-            _KV('运行中', '${status.queueRunning}'),
-            _KV('等待中', '${status.queuePending}'),
             _KV(
               '已捕获',
               '${status.capturedRuns} 次 / ${status.capturedMedia} 个产物',

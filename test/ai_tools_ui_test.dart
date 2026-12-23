@@ -1531,6 +1531,17 @@ void main() {
     expect(bar.value, closeTo(0.4, 0.001));
     // 进度是真的打到了后端那个接口（不是界面自己编的）
     expect(rec.calls.any((c) => c.contains('/api/capture/jobs')), isTrue);
+    // 队列数只在实时进度卡上说一次：ComfyUI 卡不再重复「运行中 / 等待中」。
+    for (final label in const ['运行中', '等待中']) {
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('ai-panel-card-comfy')),
+          matching: find.text(label),
+        ),
+        findsNothing,
+        reason: '「$label」只留在实时进度卡上',
+      );
+    }
   });
 
   testWidgets('(e4b) 后端只给了节点、没给 value/max → 不画假百分比，如实说进度未知', (tester) async {
@@ -1610,6 +1621,25 @@ void main() {
 
     final button = find.byKey(const Key('comfy-stop-button'));
     expect(button, findsOneWidget, reason: '有任务在跑时卡片上要有停止按钮');
+    // 与其它卡片的动作同一套：只有图标、不带文字、同尺寸、右缘对齐。
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('ai-comfy-progress-a2ui-surface')),
+        matching: find.text('停止'),
+      ),
+      findsNothing,
+      reason: '停止是图标按钮，不再带文字',
+    );
+    final stopRect = tester.getRect(button);
+    final refreshRect = tester.getRect(
+      find.byKey(const Key('ai-comfy-refresh')),
+    );
+    expect(stopRect.size, refreshRect.size, reason: '与其它卡的动作同尺寸');
+    expect(
+      stopRect.right,
+      closeTo(refreshRect.right, 0.001),
+      reason: '与其它卡的动作落在同一条右缘',
+    );
     await tester.tap(button);
     await tester.pumpAndSettle();
 

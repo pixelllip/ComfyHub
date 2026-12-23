@@ -80,8 +80,6 @@ final a2ui_flutter.ComponentImplementation _comfyStatusBodyComponent =
           'error': a2ui.CommonSchemasV1.dynamicString,
           'hasStatus': a2ui.CommonSchemasV1.dynamicBoolean,
           'reachable': a2ui.CommonSchemasV1.dynamicBoolean,
-          'queueRunning': a2ui.CommonSchemasV1.dynamicNumber,
-          'queuePending': a2ui.CommonSchemasV1.dynamicNumber,
           'capturedRuns': a2ui.CommonSchemasV1.dynamicNumber,
           'capturedMedia': a2ui.CommonSchemasV1.dynamicNumber,
           'lastError': a2ui.CommonSchemasV1.dynamicString,
@@ -120,8 +118,6 @@ final a2ui_flutter.ComponentImplementation _comfyStatusBodyComponent =
                 '连通性',
                 props.boolean('reachable') == true ? '可达' : '不可达',
               ),
-              _KV('运行中', '${(props.number('queueRunning') ?? 0).round()}'),
-              _KV('等待中', '${(props.number('queuePending') ?? 0).round()}'),
               _KV(
                 '已捕获',
                 '${(props.number('capturedRuns') ?? 0).round()} 次 / '
@@ -197,6 +193,7 @@ final a2ui_flutter.ComponentImplementation _comfyProgressCardComponent =
                     // 卡片可拖动后标题行多了把手；窄侧栏里让标题让位并省略，
                     // 右侧的状态与「停止」按钮不能被挤出卡片。
                     Flexible(
+                      flex: 0,
                       child: Text(
                         '实时进度',
                         maxLines: 1,
@@ -204,6 +201,7 @@ final a2ui_flutter.ComponentImplementation _comfyProgressCardComponent =
                         style: theme.textTheme.labelLarge,
                       ),
                     ),
+                    const Spacer(),
                     if (queuePending > 0)
                       Text(
                         '队列 $queuePending',
@@ -213,30 +211,9 @@ final a2ui_flutter.ComponentImplementation _comfyProgressCardComponent =
                       ),
                     if (queueRunning > 0 || active.isNotEmpty) ...[
                       const SizedBox(width: 6),
-                      TextButton.icon(
-                        key: const Key('comfy-stop-button'),
-                        onPressed: interrupting || scope == null
-                            ? null
-                            : scope.onInterrupt,
-                        style: TextButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                          minimumSize: const Size(0, 30),
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                        icon: interrupting
-                            ? const SizedBox(
-                                width: 14,
-                                height: 14,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : const Icon(Icons.stop_circle_outlined, size: 17),
-                        label: Text(
-                          interrupting ? '正在停止' : '停止',
-                          style: theme.textTheme.labelSmall,
-                        ),
+                      _comfyStopAction(
+                        interrupting: interrupting,
+                        onPressed: scope?.onInterrupt,
                       ),
                     ],
                   ],
@@ -413,8 +390,6 @@ final List<Map<String, Object?>> _comfyStatusSurfaceComponents = [
     'error': {'@path': '/error'},
     'hasStatus': {'@path': '/hasStatus'},
     'reachable': {'@path': '/reachable'},
-    'queueRunning': {'@path': '/queueRunning'},
-    'queuePending': {'@path': '/queuePending'},
     'capturedRuns': {'@path': '/capturedRuns'},
     'capturedMedia': {'@path': '/capturedMedia'},
     'lastError': {'@path': '/lastError'},
@@ -465,8 +440,6 @@ Widget _comfyStatusA2uiBody({
       'error': error,
       'hasStatus': status != null,
       'reachable': status?.comfyReachable ?? false,
-      'queueRunning': status?.queueRunning ?? 0,
-      'queuePending': status?.queuePending ?? 0,
       'capturedRuns': status?.capturedRuns ?? 0,
       'capturedMedia': status?.capturedMedia ?? 0,
       'lastError': status?.lastError ?? '',

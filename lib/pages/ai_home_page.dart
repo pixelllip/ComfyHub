@@ -8845,6 +8845,7 @@ class _ComfyProgress extends StatelessWidget {
                 ),
                 const SizedBox(width: 6),
                 Flexible(
+                  flex: 0,
                   child: Text(
                     '实时进度',
                     maxLines: 1,
@@ -8852,6 +8853,7 @@ class _ComfyProgress extends StatelessWidget {
                     style: theme.textTheme.labelLarge,
                   ),
                 ),
+                const Spacer(),
                 if (jobs.queuePending > 0)
                   Text(
                     '队列 ${jobs.queuePending}',
@@ -8864,7 +8866,10 @@ class _ComfyProgress extends StatelessWidget {
                 // 判据是"**真的有东西在跑**"：只有排队任务时点停止没有意义。
                 if (jobs.queueRunning > 0 || active.isNotEmpty) ...[
                   const SizedBox(width: 6),
-                  _stopButton(context, store),
+                  _comfyStopAction(
+                    interrupting: store.comfyInterrupting,
+                    onPressed: () => unawaited(_interrupt(context)),
+                  ),
                 ],
               ],
             ),
@@ -8925,34 +8930,38 @@ class _ComfyProgress extends StatelessWidget {
       ),
     );
   }
+}
 
-  /// 「停止」：让 ComfyUI 停掉正在执行的那个任务，并把结果如实说出来。
-  Widget _stopButton(BuildContext context, AiWorkspaceStore store) {
-    final theme = Theme.of(context);
-    return TextButton.icon(
-      key: const Key('comfy-stop-button'),
-      onPressed: store.comfyInterrupting
-          ? null
-          : () => unawaited(_interrupt(context)),
-      style: TextButton.styleFrom(
-        visualDensity: VisualDensity.compact,
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        minimumSize: const Size(0, 30),
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      ),
-      icon: store.comfyInterrupting
-          ? const SizedBox(
-              width: 14,
-              height: 14,
+/// 实时进度卡标题行右侧的「停止」：与其它卡片同一个紧凑图标按钮，贴右缘。
+///
+/// 以前这里是带「停止」文字的 `TextButton.icon`，比其它卡的刷新 / 跳转按钮高、
+/// 宽，图标也小一号。正在停止时换成同尺寸的转圈，那一格宽度不变，标题不会左右跳。
+Widget _comfyStopAction({
+  required bool interrupting,
+  required VoidCallback? onPressed,
+}) {
+  // 与其它卡标题行的动作同一格：紧凑档宽 30（20 图标 + 两侧各 5），
+  // 高 28（M3TitleRow.height - M3TitleRow.gap），标题行因此和别的卡一样高。
+  return SizedBox(
+    width: 30,
+    height: M3TitleRow.height - M3TitleRow.gap,
+    child: interrupting
+        ? const Center(
+            child: SizedBox(
+              width: 18,
+              height: 18,
               child: CircularProgressIndicator(strokeWidth: 2),
-            )
-          : const Icon(Icons.stop_circle_outlined, size: 17),
-      label: Text(
-        store.comfyInterrupting ? '正在停止' : '停止',
-        style: theme.textTheme.labelSmall,
-      ),
-    );
-  }
+            ),
+          )
+        : M3IconAction(
+            key: const Key('comfy-stop-button'),
+            icon: Icons.stop_circle_outlined,
+            tooltip: '停止当前任务',
+            onPressed: onPressed,
+            iconSize: 20,
+            compact: true,
+          ),
+  );
 }
 
 /// 右侧栏卡片的统一外观。
