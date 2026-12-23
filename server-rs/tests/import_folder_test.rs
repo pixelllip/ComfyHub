@@ -421,16 +421,8 @@ async fn 启动补收_history_已丢失的产物与工作流_且跳过_history_�
         .unwrap();
     assert_eq!(total_media, 2, "普通图也要收进来，history 里那张不能重复");
 
-    // 把水位退回去再跑一次：同一批文件只会被判重，不会再多出提示词 / 产物
-    state
-        .write(|tx| {
-            tx.execute(
-                "UPDATE app_settings SET v = '2020-01-01T00:00:00Z' WHERE k = 'capture.outputWatermark'",
-                [],
-            )?;
-            Ok(())
-        })
-        .unwrap();
+    // 再跑一次：扫描窗口固定是最近 24 小时，同一批文件只会被判重，
+    // 不会再多出提示词 / 产物。
     let again =
         comfyhub_server_rs::comfy::capture_import::auto_import_recent_outputs(&state, &config)
             .await

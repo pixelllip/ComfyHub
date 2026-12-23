@@ -233,8 +233,8 @@ D:\dist\ComfyHub\ComfyHub.exe
 **自动捕获三条入口**：轮询 `/history`（默认 4s）、应用上线时的离线补收、以及手动目录导入
 （读 PNG 内嵌元数据）。轮询平时只看最近 100 条；窗口里最老的一条在库里从没见过时会改拉完整
 `/history`，所以离线期间跑再多条也能按生成顺序补回来。如果离线期间 ComfyUI 重启过（它的
-`/history` 是进程内的，重启即清空），上线后会按上次在线的水位扫描 output 目录，把期间生成的
-产物连同 PNG 内嵌的 prompt / workflow 补进库；仍挂在 `/history` 里的文件留给轮询按 prompt_id
+`/history` 是进程内的，重启即清空），上线后会扫描 output 目录里最近 24 小时的产物，把它们
+连同 PNG 内嵌的 prompt / workflow 补进库；仍挂在 `/history` 里的文件留给轮询按 prompt_id
 入库，不会重复建提示词。配置在设置页「ComfyUI 自动捕获」；一次运行到底怎么进来的，看
 `capture_runs.source_kind`。
 
