@@ -573,6 +573,15 @@ class ApiClient {
     ),
   );
 
+  /// 从产物自带的工作流里补录提示词（这条产物还没有关联提示词时用）。
+  ///
+  /// 返回后端的原样结果：`promptId` 非空 = 建好并挂上了；`recovered=false` 时读
+  /// `message`，其中 `workflowSaved=true` 表示工作流已存下，刷新后能打开蓝图手动复制。
+  Future<Map<String, dynamic>> backfillMediaPrompt(int id) async =>
+      Map<String, dynamic>.from(
+        await _send('POST', '/api/media/$id/prompt/backfill', null) as Map,
+      );
+
   /// 给库里已有的提示词与产物补一遍工作流标签（标签页的「补标签」按钮）。
   ///
   /// 后端只追加、不删除已有标签；返回的三个数字都是**新增**条数。
@@ -714,9 +723,7 @@ class ApiClient {
       final writeFailed = e.message.toLowerCase().contains('write failed');
       throw ApiException(
         0,
-        writeFailed
-            ? '上传中断，后端在接收文件时关闭了连接。文件可能太大，或后端已停止。'
-            : '无法连接后端 $baseUrl',
+        writeFailed ? '上传中断，后端在接收文件时关闭了连接。文件可能太大，或后端已停止。' : '无法连接后端 $baseUrl',
         writeFailed ? null : e.message,
       );
     }
@@ -879,5 +886,4 @@ class ApiClient {
       }) as Map,
     ),
   );
-
 }

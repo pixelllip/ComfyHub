@@ -26,6 +26,7 @@ import '../widgets/prompt_params.dart';
 import '../widgets/tag_editor.dart';
 import '../widgets/upload_sheet.dart';
 import '../widgets/video_view.dart';
+import '../widgets/workflow_blueprint_page.dart';
 import '../widgets/workflow_viewer.dart';
 import '../widgets/zoomable_image_view.dart';
 import 'prompt_detail_page.dart';
@@ -1582,11 +1583,38 @@ class _InfoPanel extends StatelessWidget {
                 ),
                 const SizedBox(height: 6),
                 if (p == null)
-                  Text(
-                    '这条产物还没有关联提示词。关联之后，点开图片就能直接看到当初用的提示词。',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.outline,
-                    ),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '这条产物还没有关联提示词。可以从它自带的工作流里补录；'
+                        '补录不到时，打开工作流蓝图能手动复制提示词。',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.outline,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        children: [
+                          FilledButton.tonalIcon(
+                            onPressed: () => _backfillPrompt(context),
+                            icon: const Icon(Icons.auto_fix_high, size: 16),
+                            label: const Text('从工作流补录'),
+                          ),
+                          if (media.hasWorkflow)
+                            TextButton.icon(
+                              onPressed: () => _openWorkflow(context),
+                              icon: const Icon(
+                                Icons.account_tree_outlined,
+                                size: 16,
+                              ),
+                              label: const Text('打开工作流蓝图'),
+                            ),
+                        ],
+                      ),
+                    ],
                   )
                 else ...[
                   AppPressable(
@@ -1911,6 +1939,51 @@ class _InfoPanel extends StatelessWidget {
     await store.api.updateMedia(media.id, clearPrompt: true);
     await onChanged();
     if (context.mounted) context.read<LibraryStore>().refreshAll();
+  }
+
+  /// 从产物自带的工作流（PNG 内嵌 / 库里保存的那份）补一条提示词。
+  Future<void> _backfillPrompt(BuildContext context) async {
+    final store = context.read<LibraryStore>();
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final result = await store.api.backfillMediaPrompt(media.id);
+      final promptId = (result['promptId'] as num?)?.toInt();
+      final message = result['message'] as String?;
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            promptId != null ? (message ?? '已补录提示词') : (message ?? '没有找到提示词正文'),
+          ),
+        ),
+      );
+      await onChanged();
+      if (context.mounted) await store.refreshAll();
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text('补录失败：$e')));
+    }
+  }
+
+  /// 打开这条产物绑定的工作流蓝图（只读）。
+  Future<void> _openWorkflow(BuildContext context) async {
+    final store = context.read<LibraryStore>();
+    final messenger = ScaffoldMessenger.of(context);
+    final raw = await store.api.mediaWorkflow(media.id);
+    if (raw == null || raw.trim().isEmpty) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('这条产物没有保存工作流，先补录一次再看蓝图。')),
+      );
+      return;
+    }
+    if (!context.mounted) return;
+    await showWorkflowBlueprint(
+      context,
+      title: media.title.isEmpty ? media.originalName : media.title,
+      raw: raw,
+      diagnose: (raw, {diagnose = true}) =>
+          store.api.workflowBlueprint(raw, diagnose: diagnose),
+      readOnly: true,
+      save: (raw, name) => store.api.saveWorkflow(raw: raw, name: name),
+    );
   }
 }
 

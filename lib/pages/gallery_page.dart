@@ -986,6 +986,12 @@ class GalleryPageState extends State<GalleryPage> {
       source,
       globalPosition: globalPosition,
       items: (_) => [
+        if (!media.hasPrompt)
+          MenuOption(
+            value: 'backfill',
+            icon: Icons.auto_fix_high,
+            label: '从工作流补录提示词…',
+          ),
         MenuOption(
           value: 'link',
           icon: Icons.link,
@@ -1037,6 +1043,25 @@ class GalleryPageState extends State<GalleryPage> {
     final messenger = ScaffoldMessenger.of(context);
 
     switch (action) {
+      case 'backfill':
+        try {
+          final result = await store.api.backfillMediaPrompt(media.id);
+          final promptId = (result['promptId'] as num?)?.toInt();
+          final message = result['message'] as String?;
+          await store.refreshAll();
+          messenger.showSnackBar(
+            SnackBar(
+              content: Text(
+                promptId != null
+                    ? (message ?? '已补录提示词')
+                    : (message ?? '没有找到提示词正文'),
+              ),
+            ),
+          );
+        } catch (e) {
+          messenger.showSnackBar(SnackBar(content: Text('补录失败：$e')));
+        }
+        break;
       case 'link':
         final picked = await showPromptPicker(context);
         if (picked == null || !mounted) return;
