@@ -338,6 +338,16 @@ class AiApiClient {
         ),
       );
 
+  /// 「待复核」里的「确认」：下标与 [AiMemory.entries] 同源。
+  /// 确认过的条目从此受保护，AI 的 supersedes 不能再替换它。
+  Future<AiMemory> confirmMemoryEntries(List<int> indices) async =>
+      AiMemory.fromJson(
+        Map<String, dynamic>.from(
+          await _send('POST', '/api/ai/memory/confirm', {'indices': indices})
+              as Map,
+        ),
+      );
+
   Future<AiMemory> clearMemory() async => AiMemory.fromJson(
     Map<String, dynamic>.from(await _send('DELETE', '/api/ai/memory') as Map),
   );

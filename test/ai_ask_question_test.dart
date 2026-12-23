@@ -316,6 +316,10 @@ class _Fake {
   /// 非空 = 用这段超长正文代替默认问题（测长问题折叠）。
   String? longQuestionText;
 
+  /// true = 回答 / 跳过请求先不返回，等用例逐题放行（测提交并发与等待态）。
+  bool holdQuestionResponses = false;
+  final List<Completer<void>> questionResponseGates = [];
+
   List<Map<String, dynamic>> _messages() => [
     {
       'id': 'u1',
@@ -417,10 +421,20 @@ class _Fake {
         'id': path.split('/')[4],
         ...jsonDecode(request.body) as Map<String, dynamic>,
       });
+      if (holdQuestionResponses) {
+        final gate = Completer<void>();
+        questionResponseGates.add(gate);
+        await gate.future;
+      }
       body = {'accepted': true};
     } else if (path.startsWith('/api/ai/questions/') &&
         path.endsWith('/skip')) {
       skipped.add(path.split('/')[4]);
+      if (holdQuestionResponses) {
+        final gate = Completer<void>();
+        questionResponseGates.add(gate);
+        await gate.future;
+      }
       body = {'accepted': true};
     } else if (path == '/api/ai/runs/r1/question') {
       body = {'pending': false};
@@ -780,6 +794,12 @@ void main() {
     // 答完默认展开：问题与答案都在
     expect(find.text(_question), findsOneWidget, reason: '答完默认展开，历史里要看得见问了什么');
     expect(find.text('已回答'), findsOneWidget);
+    expect(
+      find.text(_options[0]),
+      findsNothing,
+      reason: '答完后只留问题与答案，不能还挂着第一题的选项',
+    );
+    expect(find.text('自己输入答案'), findsNothing, reason: '答完后不再出现答案输入入口');
 
     // 收起：只剩标题行，问题整块消失
     await tester.tap(find.text('已回答'));
@@ -791,6 +811,44 @@ void main() {
     await tester.tap(find.text('已回答'));
     await tester.pump();
     expect(find.text(_question), findsOneWidget);
+  });
+
+  testWidgets('提交整张卡：各题同时发出，等待时按钮显示提交中', (tester) async {
+    final fake = _Fake()
+      ..paged = true
+      ..holdQuestionResponses = true;
+    final store = await _openAsk(
+      tester,
+      fake,
+      size: const Size(1400, 1400),
+      expectedQuestionId: _q3,
+    );
+
+    // 三道题都不选，直接翻到最后一页提交（未作答的题按"跳过"发）。
+    await tester.tap(find.byKey(const Key('ask-answer-submit')));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('ask-answer-submit')));
+    await tester.pump();
+    expect(find.text('第 3/3 题'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('ask-answer-submit')));
+    await tester.pump();
+    expect(
+      fake.questionResponseGates.length,
+      3,
+      reason: '三题一起发，不能等前一题返回才发下一题',
+    );
+    expect(find.text('提交中…'), findsOneWidget, reason: '等待期间按钮要说明正在提交');
+
+    for (final gate in fake.questionResponseGates) {
+      gate.complete();
+    }
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(skipped.toSet(), {_questionId, _q2, _q3});
+    expect(store.pendingQuestion, isNull, reason: '全部题收尾后答题卡让位给普通输入框');
+    expect(find.text('提交中…'), findsNothing);
   });
 
   testWidgets('上一题：翻回去还能改，答案跟着题走', (tester) async {
@@ -954,9 +1012,9 @@ void main() {
     expect(answered.single['optionIndex'], 0, reason: '点文字这一带还是作答');
   });
 
-  // 2026-12-20：问"本机库里已录入的东西"时，选项可指向那条记录的只读快照。
-  // 选项上直接看到卡名 + 摘要；点预览看详情不算作答，点选项文字才作答。
-  testWidgets('选项指向库记录：显示只读快照预览，点预览看详情不算作答', (tester) async {
+  // 2026-12-23：问"本机库里已录入的东西"时，选项可指向那条记录的只读快照。
+  // 选项上只露卡名入口；点入口看详情不算作答，点选项文字才作答。
+  testWidgets('选项指向库记录：只露一行入口，点入口看详情不算作答', (tester) async {
     final store = await _openAsk(
       tester,
       _Fake()..withCards = true,
@@ -968,7 +1026,11 @@ void main() {
     );
     expect(preview, findsOneWidget, reason: '选项里要画那张画风卡的只读快照预览');
     expect(find.text('画风卡 · 灰蓝·哑光细线'), findsOneWidget);
-    expect(find.text('灰蓝色调、哑光细线与柔和逆光。'), findsOneWidget);
+    expect(
+      find.text('灰蓝色调、哑光细线与柔和逆光。'),
+      findsNothing,
+      reason: '正文留到详情弹窗里展示，选项里不再铺开',
+    );
     expect(find.byKey(const Key('ask-option-image-0')), findsNothing);
 
     await tester.ensureVisible(preview);
@@ -991,7 +1053,7 @@ void main() {
     expect(answered.single['optionIndex'], 0, reason: '点文字这一带仍然作答');
   });
 
-  testWidgets('选项库记录快照：全文不省略，示例图按真实比例在预览与详情都显示', (
+  testWidgets('选项库记录快照：入口卡不铺正文和示例图，详情里完整展示', (
     tester,
   ) async {
     await _openAsk(
@@ -1007,35 +1069,19 @@ void main() {
     expect(find.text('角色卡 · 长文角色卡'), findsOneWidget);
     expect(
       find.text(_longCardPrompt),
-      findsOneWidget,
-      reason: '快照预览也要显示全文，不能拿省略号截断',
+      findsNothing,
+      reason: '正文只在点开的详情里展示，入口卡里不能铺全文',
     );
 
-    final vertical = find.byKey(
-      const ValueKey('ask-card-example-character_card-7-101-0'),
-    );
-    final horizontal = find.byKey(
-      const ValueKey('ask-card-example-character_card-7-102-1'),
-    );
-    expect(vertical, findsOneWidget, reason: '第一张示例图要画在卡片预览里');
-    expect(horizontal, findsOneWidget, reason: '第二张示例图也要画在卡片预览里');
-    final verticalRatio = tester.widget<AspectRatio>(
-      find.descendant(of: vertical, matching: find.byType(AspectRatio)),
-    );
-    final horizontalRatio = tester.widget<AspectRatio>(
-      find.descendant(of: horizontal, matching: find.byType(AspectRatio)),
-    );
-    expect(verticalRatio.aspectRatio, closeTo(1024 / 1536, 1e-6));
-    expect(horizontalRatio.aspectRatio, closeTo(1536 / 1024, 1e-6));
     expect(
-      tester.getSize(vertical).height,
-      greaterThan(tester.getSize(vertical).width),
-      reason: '竖图容器不能被框成 1:1',
+      find.byKey(const ValueKey('ask-card-example-character_card-7-101-0')),
+      findsNothing,
+      reason: '示例图只在详情里展示，入口卡不再铺图',
     );
     expect(
-      tester.getSize(horizontal).width,
-      greaterThan(tester.getSize(horizontal).height),
-      reason: '横图容器不能被框成 1:1',
+      find.byKey(const ValueKey('ask-card-example-character_card-7-102-1')),
+      findsNothing,
+      reason: '示例图只在详情里展示，入口卡不再铺图',
     );
 
     await tester.ensureVisible(preview);
@@ -1047,8 +1093,8 @@ void main() {
     expect(find.text('模糊、变形'), findsOneWidget);
     expect(
       find.text(_longCardPrompt),
-      findsNWidgets(2),
-      reason: '详情弹窗里也要有全文（预览仍在弹窗后面）',
+      findsOneWidget,
+      reason: '详情弹窗里要展示全文',
     );
     final detailVertical = find.byKey(
       const ValueKey('ask-card-detail-example-character_card-7-101-0'),

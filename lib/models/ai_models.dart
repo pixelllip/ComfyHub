@@ -2229,6 +2229,11 @@ class AiMemory {
   /// 条数上限（条数过多会增加查找 / 修改 / 删除难度）
   final int maxEntries;
 
+  /// 「待复核」：AI 写过、还没被用户确认的条目（2026-12-23）。
+  ///
+  /// 只含日期 / 内容 / 证据等事实字段；来源与确认状态在后台，界面不显示解释话术。
+  final List<AiMemoryReviewEntry> review;
+
   const AiMemory({
     this.content = '',
     this.path = '',
@@ -2237,6 +2242,7 @@ class AiMemory {
     // 这里只防"字段缺失"时界面显示一个过时的数字。
     this.maxChars = 50099,
     this.maxEntries = 100,
+    this.review = const [],
   });
 
   factory AiMemory.fromJson(Map<String, dynamic> json) => AiMemory(
@@ -2245,6 +2251,14 @@ class AiMemory {
     entryCount: (json['entryCount'] as num?)?.toInt() ?? 0,
     maxChars: (json['maxChars'] as num?)?.toInt() ?? 50099,
     maxEntries: (json['maxEntries'] as num?)?.toInt() ?? 100,
+    review: (json['review'] as List? ?? const [])
+        .whereType<Map>()
+        .map(
+          (e) => AiMemoryReviewEntry.fromJson(
+            Map<String, dynamic>.from(e),
+          ),
+        )
+        .toList(growable: false),
   );
 
   /// 一行一条的正文（去掉空行）。**下标与后端 `MemoryStore.entries()` 同源** ——
@@ -2272,6 +2286,39 @@ class AiMemory {
       .toList();
 
   static final _datePrefix = RegExp(r'^\[\d{4}-\d{2}-\d{2}]\s*');
+}
+
+/// 「待复核」里的一行：日期、内容、证据；「确认」「删掉」用 [index] 指回
+/// [AiMemory.entries] 的原始顺序。
+class AiMemoryReviewEntry {
+  final int index;
+  final String date;
+  final String kind;
+  final String content;
+  final String evidence;
+  final String? createdAt;
+  final String? lastVerifiedAt;
+
+  const AiMemoryReviewEntry({
+    required this.index,
+    this.date = '',
+    this.kind = '',
+    this.content = '',
+    this.evidence = '',
+    this.createdAt,
+    this.lastVerifiedAt,
+  });
+
+  factory AiMemoryReviewEntry.fromJson(Map<String, dynamic> json) =>
+      AiMemoryReviewEntry(
+        index: (json['index'] as num?)?.toInt() ?? 0,
+        date: (json['date'] ?? '').toString(),
+        kind: (json['kind'] ?? '').toString(),
+        content: (json['content'] ?? '').toString(),
+        evidence: (json['evidence'] ?? '').toString(),
+        createdAt: json['createdAt']?.toString(),
+        lastVerifiedAt: json['lastVerifiedAt']?.toString(),
+      );
 }
 
 // ---------------------------------------------------------------------------
@@ -2664,9 +2711,10 @@ class AiAskCardExample {
 
 /// 提问选项指向的一条库记录的**只读快照**（后端在提问那一刻现查本机库生成）。
 ///
-/// 形状由后端 [`tools/ask_cards.rs`] 统一给出：`kind / id / title / preview`
-/// 用于选项上那张小卡片，`examples` 是示例图 / 画廊产物图（含真实宽高），
-/// `sections` 是点开后的详情段（正面 / 负面提示词、参数、工作流结构等，均不截断）。
+/// 形状由后端 [`tools/ask_cards.rs`] 统一给出：`kind / id / title` 用于选项上的入口卡，
+/// `examples` 是示例图 / 画廊产物图（含真实宽高），`sections` 是点开后的详情段
+/// （正面 / 负面提示词、参数、工作流结构等，均不截断）；`preview` 是摘要，
+/// 只在详情没有分段时兜底显示。
 /// 文案与字段都由后端定，前端不再按 kind 另写一套取数逻辑。
 class AiAskCardSnapshot {
   /// character_card / style_card / regular_preset / workflow / gallery_media
@@ -2674,7 +2722,7 @@ class AiAskCardSnapshot {
   final int id;
   final String title;
 
-  /// 选项行里的一句话摘要。
+  /// 摘要；详情没有分段时作为正文兜底。
   final String preview;
 
   /// 可选的缩略图（相对后端根的地址，例如 `/api/media/42/thumb`）。

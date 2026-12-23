@@ -195,12 +195,72 @@ void main() {
     });
   });
 
-  test('输入框 / 进度条 / 滑块轨道统一走 fill，不再各取 Highest', () {
+  test('raisedBox 默认描边，bordered:false 两套主题都不画线', () {
+    themes.forEach((brightness, theme) {
+      final border = AppSurfaces.raisedBorder(theme.colorScheme);
+      final defaultBox = AppSurfaces.raisedBox(theme);
+      if (border == null) {
+        expect(defaultBox.border, isNull);
+      } else {
+        expect(
+          (defaultBox.border! as Border).top.color,
+          border,
+          reason: '[${brightness.name}] 默认仍按对比度补线',
+        );
+      }
+
+      final toolBox = AppSurfaces.raisedBox(theme, bordered: false);
+      expect(toolBox.border, isNull, reason: '[${brightness.name}] 工具卡壳不画边界');
+      expect(toolBox.color, AppSurfaces.raised(theme.colorScheme));
+    });
+  });
+
+  test('浅色输入框是白底 + outline 描边，深色沿用 fill；进度条 / 滑块轨道走 fill', () {
     themes.forEach((brightness, theme) {
       final scheme = theme.colorScheme;
       final fill = AppSurfaces.fill(scheme);
       final reason = '[${brightness.name}]';
-      expect(theme.inputDecorationTheme.fillColor, fill, reason: '$reason 输入框');
+      expect(
+        theme.inputDecorationTheme.fillColor,
+        AppSurfaces.inputFill(scheme),
+        reason: '$reason 输入框底色',
+      );
+      final enabledBorder =
+          theme.inputDecorationTheme.enabledBorder! as OutlineInputBorder;
+      if (brightness == Brightness.light) {
+        expect(
+          AppSurfaces.inputFill(scheme),
+          scheme.surfaceContainerLowest,
+          reason: '$reason 输入框取最亮一档（白），不跟随动态取色染色',
+        );
+        expect(
+          AppSurfaces.inputFill(scheme),
+          const Color(0xFFFFFFFF),
+          reason: '$reason 输入框内是白色',
+        );
+        expect(
+          enabledBorder.borderSide.style,
+          isNot(BorderStyle.none),
+          reason: '$reason 白底压在白卡上必须有描边',
+        );
+        expect(enabledBorder.borderSide.color, scheme.outline);
+        final gap = AppSurfaces.contrastRatio(
+          scheme.outline,
+          AppSurfaces.inputFill(scheme),
+        );
+        expect(gap, greaterThan(2.5), reason: '$reason 输入框描边对白底要看得清（当前 $gap）');
+      } else {
+        expect(
+          AppSurfaces.inputFill(scheme),
+          fill,
+          reason: '$reason 深色输入框保持 fill',
+        );
+        expect(
+          enabledBorder.borderSide.style,
+          BorderStyle.none,
+          reason: '$reason 深色输入框靠底色差，不画线',
+        );
+      }
       expect(
         theme.progressIndicatorTheme.linearTrackColor,
         fill,
@@ -217,6 +277,19 @@ void main() {
         reason: '$reason 滑块未激活轨道',
       );
     });
+  });
+
+  test('系统强调色把浅色容器染成粉色时，输入框内仍是纯白', () {
+    final theme = AppTheme.build(
+      Brightness.light,
+      seedColor: const Color(0xFFB3261E),
+    );
+    expect(
+      theme.colorScheme.surfaceContainer,
+      isNot(const Color(0xFFFFFFFF)),
+      reason: '这个种子下容器色带明显色相，用于复现浅色输入框被染色的现场',
+    );
+    expect(theme.inputDecorationTheme.fillColor, const Color(0xFFFFFFFF));
   });
 
   test('卡片 / 对话框 / 菜单 / 底部面板是同一档"浮起来的面"', () {

@@ -24,6 +24,19 @@ const double kAiSidePaneMaxWidth = 480;
 /// 只能在这里挡住。
 const double kAiCenterMinWidth = 420;
 
+/// AI 工作台右侧栏卡片的默认顺序。
+///
+/// 用户拖动后的顺序存在 `SettingsStore.aiContextCardOrder`；这里只定默认值。
+/// `pending` / `progress` 这类按状态出现的卡片排在前面，静态资料入口沉底。
+const List<String> kAiContextCardOrderDefault = <String>[
+  'pending',
+  'progress',
+  'session-state',
+  'comfy',
+  'skills',
+  'memory',
+];
+
 /// 左右两栏拖动边界的命中宽度（逻辑像素）。
 const double kAiResizeHandleWidth = 8;
 
@@ -51,6 +64,23 @@ double aiHistoryDrawerWidth(double windowWidth) {
   return cap < kAiHistoryDrawerDefaultMaxWidth
       ? cap
       : kAiHistoryDrawerDefaultMaxWidth;
+}
+
+/// 窄窗口里从右侧滑出的工作台信息抽屉最多占窗口宽度的比例。
+///
+/// 与左侧会话抽屉同一档：360 宽最多 270，右侧仍留出可点击的遮罩区。
+const double kAiContextDrawerMaxWidthFraction = 0.75;
+
+/// 窄窗口右侧栏抽屉的现算宽度。
+///
+/// 优先沿用拖动记住的右侧栏宽度，同时不超过窗口的
+/// [kAiContextDrawerMaxWidthFraction]，给左侧遮罩留出可点击的关闭区。
+double aiContextDrawerWidth(double windowWidth, double preferredWidth) {
+  final preferred = preferredWidth
+      .clamp(kAiContextPaneWidth, kAiSidePaneMaxWidth)
+      .toDouble();
+  final cap = windowWidth * kAiContextDrawerMaxWidthFraction;
+  return preferred < cap ? preferred : cap;
 }
 
 /// AI 会话主体两侧对称预留的导航留白（逻辑像素）。

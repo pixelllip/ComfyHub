@@ -121,10 +121,13 @@ class SettingsStore extends ChangeNotifier {
   /// [kAiCenterMinWidth] 现算 —— 窗口宽度变化时宽度按现算值收窄，不改这条偏好。
   static const _kAiConversationPaneWidth = 'comfyhub.aiConversationPaneWidth';
 
-  /// AI 工作台右栏（上下文与状态）被拖宽后的宽度（逻辑像素）。
+  /// AI 工作台右栏（工作台信息）被拖宽后的宽度（逻辑像素）。
   ///
   /// 默认 [kAiContextPaneWidth]。约束同 [_kAiConversationPaneWidth]。
   static const _kAiContextPaneWidth = 'comfyhub.aiContextPaneWidth';
+
+  /// AI 工作台右侧栏卡片的排列顺序（卡片 id 的列表）。
+  static const _kAiContextCardOrder = 'comfyhub.aiContextCardOrder';
 
   /// AI **完成答复 / 回复失败**时发系统通知。
   ///
@@ -168,6 +171,7 @@ class SettingsStore extends ChangeNotifier {
   int? _lastApiPort;
   double _aiConversationPaneWidth = kAiConversationPaneWidth;
   double _aiContextPaneWidth = kAiContextPaneWidth;
+  List<String> _aiContextCardOrder = kAiContextCardOrderDefault;
   bool _aiReplyNotifications = true;
   bool _aiApprovalNotifications = true;
 
@@ -305,9 +309,12 @@ class SettingsStore extends ChangeNotifier {
   /// 那个值；越界 / 坏值在 [load] 里已经回默认。
   double get aiConversationPaneWidth => _aiConversationPaneWidth;
 
-  /// AI 工作台右栏（上下文与状态）记住的宽度（逻辑像素），约束同
+  /// AI 工作台右栏（工作台信息）记住的宽度（逻辑像素），约束同
   /// [aiConversationPaneWidth]。
   double get aiContextPaneWidth => _aiContextPaneWidth;
+
+  /// AI 工作台右侧栏卡片顺序。拖动后由 [setAiContextCardOrder] 落盘。
+  List<String> get aiContextCardOrder => _aiContextCardOrder;
 
   /// 上次用的是哪一份库（null = 还没记录过 / 记录坏了）。
   ///
@@ -463,6 +470,9 @@ class SettingsStore extends ChangeNotifier {
     _aiContextPaneWidth = _sanitizePaneWidth(
       prefs.getDouble(_kAiContextPaneWidth),
       kAiContextPaneWidth,
+    );
+    _aiContextCardOrder = _sanitizeAiContextCardOrder(
+      prefs.getStringList(_kAiContextCardOrder),
     );
     // "可选关闭的通知"：缺省开启；关掉之后 AI 答完 / 失败都不再发系统通知。
     _aiReplyNotifications = prefs.getBool(_kAiReplyNotifications) ?? true;
@@ -719,6 +729,19 @@ class SettingsStore extends ChangeNotifier {
   static double _sanitizePaneWidth(double? value, double fallback) =>
       (value != null && value.isFinite && value > 0) ? value : fallback;
 
+  /// 侧栏顺序只认已知卡片 id，去重、补回缺失项；老版本 / 手改的坏值不抛异常。
+  static List<String> _sanitizeAiContextCardOrder(List<String>? raw) {
+    final out = <String>[];
+    final seen = <String>{};
+    for (final id in raw ?? const <String>[]) {
+      if (kAiContextCardOrderDefault.contains(id) && seen.add(id)) out.add(id);
+    }
+    for (final id in kAiContextCardOrderDefault) {
+      if (seen.add(id)) out.add(id);
+    }
+    return List.unmodifiable(out);
+  }
+
   /// 记下 AI 工作台左栏拖动后的宽度。只由松手时调用（拖动过程中不落盘）。
   Future<void> setAiConversationPaneWidth(double value) async {
     if (!value.isFinite || value <= 0 || value == _aiConversationPaneWidth) {
@@ -737,6 +760,16 @@ class SettingsStore extends ChangeNotifier {
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setDouble(_kAiContextPaneWidth, value);
+  }
+
+  /// 记下 AI 工作台右侧栏卡片的新顺序。
+  Future<void> setAiContextCardOrder(List<String> order) async {
+    final clean = _sanitizeAiContextCardOrder(order);
+    if (listEquals(clean, _aiContextCardOrder)) return;
+    _aiContextCardOrder = clean;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_kAiContextCardOrder, clean);
   }
 
   /// 把后端这次实际监听的端口落盘（下次启动要回它）。见 [_kLastApiPort]。

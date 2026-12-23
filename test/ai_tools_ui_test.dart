@@ -56,6 +56,12 @@ class _Recorder {
   /// 删过的记忆下标（每次一批），用来断言删除真的发出去了、且下标对得上
   final List<List<int>> memoryDeleted = [];
 
+  /// 「待复核」列表（2026-12-23）：GET /api/ai/memory 的 `review` 字段
+  List<Map<String, dynamic>> memoryReview = [];
+
+  /// 确认过的记忆下标（每次一批）
+  final List<List<int>> memoryConfirmed = [];
+
   /// 下一次「重新扫描」会登记几个（模拟往投放口里拷了东西）
   int rescanRegistered = 0;
 
@@ -245,6 +251,7 @@ MockClient _backend(
         'entryCount': _entryCount(rec.memory),
         'maxChars': 8000,
         'maxEntries': 100,
+        'review': rec.memoryReview,
       };
     } else if (path == '/api/ai/memory' && request.method == 'PUT') {
       rec.memory = (jsonDecode(request.body) as Map)['content'].toString();
@@ -254,6 +261,7 @@ MockClient _backend(
         'entryCount': _entryCount(rec.memory),
         'maxChars': 8000,
         'maxEntries': 100,
+        'review': rec.memoryReview,
       };
     } else if (path == '/api/ai/memory/entries' && request.method == 'POST') {
       final entry = (jsonDecode(request.body) as Map)['content'].toString();
@@ -265,6 +273,7 @@ MockClient _backend(
         'entryCount': _entryCount(rec.memory),
         'maxChars': 8000,
         'maxEntries': 100,
+        'review': rec.memoryReview,
       };
     } else if (path == '/api/ai/memory/delete' && request.method == 'POST') {
       // 与后端同语义：下标指向"一行一条"的顺序（0 起），越界的忽略
@@ -281,12 +290,35 @@ MockClient _backend(
         i++;
       }
       rec.memory = kept.join('\n');
+      rec.memoryReview = [
+        for (final row in rec.memoryReview)
+          if (!want.contains(row['index'])) row,
+      ];
       body = {
         'content': rec.memory,
         'path': r'D:\ComfyHub\storage\ai\memory.md',
         'entryCount': _entryCount(rec.memory),
         'maxChars': 8000,
         'maxEntries': 100,
+        'review': rec.memoryReview,
+      };
+    } else if (path == '/api/ai/memory/confirm' && request.method == 'POST') {
+      final want = ((jsonDecode(request.body) as Map)['indices'] as List)
+          .cast<num>()
+          .map((e) => e.toInt())
+          .toSet();
+      rec.memoryConfirmed.add(want.toList()..sort());
+      rec.memoryReview = [
+        for (final row in rec.memoryReview)
+          if (!want.contains(row['index'])) row,
+      ];
+      body = {
+        'content': rec.memory,
+        'path': r'D:\ComfyHub\storage\ai\memory.md',
+        'entryCount': _entryCount(rec.memory),
+        'maxChars': 8000,
+        'maxEntries': 100,
+        'review': rec.memoryReview,
       };
     } else if (path == '/api/ai/memory' && request.method == 'DELETE') {
       rec.memory = '';
@@ -296,6 +328,7 @@ MockClient _backend(
         'entryCount': 0,
         'maxChars': 8000,
         'maxEntries': 100,
+        'review': rec.memoryReview,
       };
     } else if (path == '/api/ai/attachments/stats') {
       // 附件缓存卡（2026-11-04）：统计与 GC 规则都由后端给，界面只展示。
@@ -854,6 +887,64 @@ void main() {
       contains('- [2026-09-10] [偏好] 画幅一律 4:3'),
       reason: '只改选中的那一条，其它条目要原样保留',
     );
+  });
+
+  /// 2026-12-23：「待复核」只说事实 —— 日期、内容、证据，动作是「确认」「删掉」；
+  /// 不显示"这是 AI 记的、还没核过"这类话。
+  testWidgets('(a3d) 待复核：显示日期 / 内容 / 证据，确认后离列，删掉后消失', (tester) async {
+    tester.view.physicalSize = const Size(1600, 1400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final rec = _Recorder()
+      ..memory =
+          '- [2026-12-22] [实测] 四句台词逐字正确 [证据: #3434, promptId 3458]\n'
+          '- [2026-12-21] [偏好] 用户偏好竖幅 [证据: 用户说：竖幅]'
+      ..memoryReview = [
+        {
+          'index': 0,
+          'date': '2026-12-22',
+          'kind': '实测',
+          'content': '四句台词逐字正确',
+          'evidence': '#3434, promptId 3458',
+        },
+        {
+          'index': 1,
+          'date': '2026-12-21',
+          'kind': '偏好',
+          'content': '用户偏好竖幅',
+          'evidence': '用户说：竖幅',
+        },
+      ];
+    await tester.pumpWidget(await _homePage(rec));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('ai-memory-open')));
+    await tester.pumpAndSettle();
+
+    // 默认「全部」不显示待复核行；切过去才出现。
+    expect(find.text('四句台词逐字正确'), findsNothing);
+    await tester.tap(find.text('待复核'));
+    await tester.pumpAndSettle();
+    expect(find.text('四句台词逐字正确'), findsOneWidget);
+    expect(find.text('2026-12-22'), findsOneWidget);
+    expect(find.text('证据：#3434, promptId 3458'), findsOneWidget);
+    expect(find.textContaining('还没核过'), findsNothing);
+    expect(find.textContaining('AI 记的'), findsNothing);
+
+    // 确认第一条 → 发出下标 0，离列；第二条还在。
+    await tester.tap(find.text('确认').first);
+    await tester.pumpAndSettle();
+    expect(rec.memoryConfirmed, [
+      [0],
+    ]);
+    expect(find.text('四句台词逐字正确'), findsNothing);
+    expect(find.text('用户偏好竖幅'), findsOneWidget);
+
+    // 删掉剩下那条 → 发出下标 1，列表清空。
+    await tester.tap(find.text('删掉').first);
+    await tester.pumpAndSettle();
+    expect(rec.memoryDeleted.last, [1]);
+    expect(find.text('没有待复核的记忆。'), findsOneWidget);
   });
 
   testWidgets('(b) tool.requested / tool.completed 事件生成可见的工具卡（预览默认折叠）', (

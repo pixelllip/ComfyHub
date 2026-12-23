@@ -192,9 +192,7 @@ final a2ui_flutter.ComponentImplementation _askCardHeaderComponent =
               ),
               const SizedBox(width: 6),
               Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 6,
-                  vertical: 1,
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1,
                 ),
                 decoration: BoxDecoration(
                   color: color.withValues(alpha: 0.15),
@@ -265,7 +263,7 @@ final a2ui_flutter.ComponentImplementation _askCardBodyComponent =
               ),
             ),
           ]);
-        } else if (expanded) {
+        } else if (expanded && !answered) {
           for (var i = 0; i < q.options.length; i++) {
             children.addAll([
               const SizedBox(height: 6),
@@ -527,73 +525,68 @@ final a2ui_flutter.ComponentImplementation _askFollowUpShellComponent =
       },
     );
 
-final a2ui_flutter.ComponentImplementation _askFollowUpHeaderComponent =
-    a2ui_flutter.ComponentImplementation(
-      name: 'AskFollowUpHeader',
-      schema: Schema.object(
-        properties: {
-          'collapsed': a2ui.CommonSchemasV1.dynamicBoolean,
-          'header': a2ui.CommonSchemasV1.dynamicString,
-          'statusText': a2ui.CommonSchemasV1.dynamicString,
-        },
-        required: ['collapsed', 'header', 'statusText'],
-      ),
-      builder: (context, node, props, buildChild) {
-        final theme = Theme.of(context);
-        final scope = _AskFollowUpA2uiScope.maybeOf(context);
-        final collapsed = props.boolean('collapsed') ?? false;
-        final color = theme.colorScheme.tertiary;
-        return Tooltip(
-          message: collapsed ? '展开提问' : '收起提问',
-          child: Material(
-            type: MaterialType.transparency,
-            child: AppPressable(
-              key: const Key('ask-follow-up-toggle'),
-              onTap: scope?.onToggleCollapse,
-              borderRadius: BorderRadius.circular(10),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 6,
-                ),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(minHeight: 32),
-                  child: Row(
-                    children: [
-                      Icon(Icons.help_outline, size: 15, color: color),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          props.string('header') ?? '',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.labelMedium?.copyWith(
-                            color: color,
-                          ),
-                        ),
-                      ),
-                      Text(
-                        props.string('statusText') ?? '',
-                        key: const Key('ask-follow-up-page'),
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          color: color,
-                        ),
-                      ),
-                      const SizedBox(width: 2),
-                      Icon(
-                        collapsed ? Icons.expand_more : Icons.expand_less,
-                        size: 18,
+final a2ui_flutter.ComponentImplementation
+_askFollowUpHeaderComponent = a2ui_flutter.ComponentImplementation(
+  name: 'AskFollowUpHeader',
+  schema: Schema.object(
+    properties: {
+      'collapsed': a2ui.CommonSchemasV1.dynamicBoolean,
+      'header': a2ui.CommonSchemasV1.dynamicString,
+      'statusText': a2ui.CommonSchemasV1.dynamicString,
+    },
+    required: ['collapsed', 'header', 'statusText'],
+  ),
+  builder: (context, node, props, buildChild) {
+    final theme = Theme.of(context);
+    final scope = _AskFollowUpA2uiScope.maybeOf(context);
+    final collapsed = props.boolean('collapsed') ?? false;
+    final color = theme.colorScheme.tertiary;
+    return Tooltip(
+      message: collapsed ? '展开提问' : '收起提问',
+      child: Material(
+        type: MaterialType.transparency,
+        child: AppPressable(
+          key: const Key('ask-follow-up-toggle'),
+          onTap: scope?.onToggleCollapse,
+          borderRadius: BorderRadius.circular(10),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 32),
+              child: Row(
+                children: [
+                  Icon(Icons.help_outline, size: 15, color: color),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      props.string('header') ?? '',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelMedium?.copyWith(
                         color: color,
                       ),
-                    ],
+                    ),
                   ),
-                ),
+                  Text(
+                    props.string('statusText') ?? '',
+                    key: const Key('ask-follow-up-page'),
+                    style: theme.textTheme.labelSmall?.copyWith(color: color),
+                  ),
+                  const SizedBox(width: 2),
+                  Icon(
+                    collapsed ? Icons.expand_more : Icons.expand_less,
+                    size: 18,
+                    color: color,
+                  ),
+                ],
               ),
             ),
           ),
-        );
-      },
+        ),
+      ),
     );
+  },
+);
 
 final a2ui_flutter.ComponentImplementation _askFollowUpBodyComponent =
     a2ui_flutter.ComponentImplementation(
@@ -681,9 +674,7 @@ final a2ui_flutter.ComponentImplementation _askFollowUpBodyComponent =
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    answer.isEmpty
-                        ? '（这一题已跳过，模型会当作"用户没有回答"）'
-                        : '已作答，$answer',
+                    answer.isEmpty ? '（这一题已跳过，模型会当作"用户没有回答"）' : '已作答，$answer',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: theme.colorScheme.primary,
                     ),
@@ -701,9 +692,7 @@ final a2ui_flutter.ComponentImplementation _askFollowUpBodyComponent =
           children.add(
             ConstrainedBox(
               constraints: BoxConstraints(
-                maxHeight: MediaQuery.sizeOf(context).height < 700
-                    ? 130
-                    : 240,
+                maxHeight: MediaQuery.sizeOf(context).height < 700 ? 130 : 240,
               ),
               child: SingleChildScrollView(
                 child: Column(
@@ -717,9 +706,7 @@ final a2ui_flutter.ComponentImplementation _askFollowUpBodyComponent =
                         label: q.options[i],
                         card: q.cardAt(i),
                         imageUrl:
-                            scope.deadOptionImages.contains(
-                              q.optionImageAt(i),
-                            )
+                            scope.deadOptionImages.contains(q.optionImageAt(i))
                             ? null
                             : q.optionImageAt(i),
                         apiBase: scope.apiBase,
@@ -824,7 +811,9 @@ final a2ui_flutter.ComponentImplementation _askFollowUpBodyComponent =
                   minimumSize: const Size(0, 36),
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
-                child: Text(isLast ? '提交' : '下一题'),
+                child: Text(
+                  busy && isLast ? '提交中…' : (isLast ? '提交' : '下一题'),
+                ),
               ),
             ],
           ),
@@ -858,9 +847,16 @@ Widget _askFollowUpCustomAnswerRow({
   required bool enabled,
   required ValueChanged<String> onChanged,
 }) {
+  final inputOutline = AppSurfaces.inputOutline(theme.colorScheme);
   return Material(
-    color: AppSurfaces.fill(theme.colorScheme),
-    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+    // 自答行是输入框：浅色白底 + outline 描边，深色与选项行同为 fill。
+    color: AppSurfaces.inputFill(theme.colorScheme),
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(10),
+      side: inputOutline == null
+          ? BorderSide.none
+          : BorderSide(color: inputOutline),
+    ),
     clipBehavior: Clip.antiAlias,
     child: Padding(
       padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
@@ -895,7 +891,9 @@ Widget _askFollowUpCustomAnswerRow({
               onChanged: onChanged,
               decoration: InputDecoration(
                 isDense: true,
+                filled: false,
                 border: InputBorder.none,
+                enabledBorder: InputBorder.none,
                 hintText: '自己输入答案（可选）',
                 hintStyle: theme.textTheme.bodyMedium?.copyWith(
                   color: theme.colorScheme.outline,
@@ -1038,11 +1036,7 @@ Widget _askFollowUpRecordView(
                     questions[i].question,
                     style: theme.textTheme.bodyMedium,
                   ),
-                  for (
-                    var j = 0;
-                    j < questions[i].options.length;
-                    j++
-                  ) ...[
+                  for (var j = 0; j < questions[i].options.length; j++) ...[
                     const SizedBox(height: 6),
                     IgnorePointer(
                       child: _AskOptionRow(
@@ -1058,10 +1052,7 @@ Widget _askFollowUpRecordView(
                             : questions[i].optionImageAt(j),
                         apiBase: apiBase,
                         onImageFailed: onImageFailed,
-                        selected: _askFollowUpWasChosen(
-                          questions[i],
-                          j,
-                        ),
+                        selected: _askFollowUpWasChosen(questions[i], j),
                         enabled: true,
                         onTap: () {},
                       ),
@@ -1378,200 +1369,195 @@ final a2ui_flutter.ComponentImplementation _askComposerSurfaceComponent =
       },
     );
 
-final a2ui_flutter.ComponentImplementation _askComposerCardComponent =
-    a2ui_flutter.ComponentImplementation(
-      name: 'AskComposerCard',
-      schema: Schema.object(
-        properties: {
-          'page': a2ui.CommonSchemasV1.dynamicNumber,
-          'total': a2ui.CommonSchemasV1.dynamicNumber,
-          'paged': a2ui.CommonSchemasV1.dynamicBoolean,
-          'header': a2ui.CommonSchemasV1.dynamicString,
-          'question': a2ui.CommonSchemasV1.dynamicString,
-          'imageUrl': a2ui.CommonSchemasV1.dynamicString,
-          'compact': a2ui.CommonSchemasV1.dynamicBoolean,
-          'answered': a2ui.CommonSchemasV1.dynamicBoolean,
-          'answer': a2ui.CommonSchemasV1.dynamicString,
-          'multiSelect': a2ui.CommonSchemasV1.dynamicBoolean,
-          'picked': a2ui.CommonSchemasV1.dynamicValue,
-          'single': a2ui.CommonSchemasV1.dynamicNumber,
-          'busy': a2ui.CommonSchemasV1.dynamicBoolean,
-          'isLast': a2ui.CommonSchemasV1.dynamicBoolean,
-        },
-        required: [
-          'page',
-          'total',
-          'paged',
-          'question',
-          'answered',
-          'multiSelect',
-          'picked',
-          'single',
-          'busy',
-          'isLast',
-        ],
+final a2ui_flutter.ComponentImplementation
+_askComposerCardComponent = a2ui_flutter.ComponentImplementation(
+  name: 'AskComposerCard',
+  schema: Schema.object(
+    properties: {
+      'page': a2ui.CommonSchemasV1.dynamicNumber,
+      'total': a2ui.CommonSchemasV1.dynamicNumber,
+      'paged': a2ui.CommonSchemasV1.dynamicBoolean,
+      'header': a2ui.CommonSchemasV1.dynamicString,
+      'question': a2ui.CommonSchemasV1.dynamicString,
+      'imageUrl': a2ui.CommonSchemasV1.dynamicString,
+      'compact': a2ui.CommonSchemasV1.dynamicBoolean,
+      'answered': a2ui.CommonSchemasV1.dynamicBoolean,
+      'answer': a2ui.CommonSchemasV1.dynamicString,
+      'multiSelect': a2ui.CommonSchemasV1.dynamicBoolean,
+      'picked': a2ui.CommonSchemasV1.dynamicValue,
+      'single': a2ui.CommonSchemasV1.dynamicNumber,
+      'busy': a2ui.CommonSchemasV1.dynamicBoolean,
+      'isLast': a2ui.CommonSchemasV1.dynamicBoolean,
+    },
+    required: [
+      'page',
+      'total',
+      'paged',
+      'question',
+      'answered',
+      'multiSelect',
+      'picked',
+      'single',
+      'busy',
+      'isLast',
+    ],
+  ),
+  builder: (context, node, props, buildChild) {
+    final scope = _AskComposerA2uiScope.maybeOf(context);
+    if (scope == null) return const SizedBox.shrink();
+    final theme = Theme.of(context);
+    final questions = scope.questions;
+    final page = (props.number('page') ?? 0).round();
+    if (page < 0 || page >= questions.length) {
+      return const SizedBox.shrink();
+    }
+    final q = questions[page];
+    final total = (props.number('total') ?? questions.length).round();
+    final paged = props.boolean('paged') ?? false;
+    final answered = props.boolean('answered') ?? false;
+    final busy = props.boolean('busy') ?? false;
+    final isLast = props.boolean('isLast') ?? false;
+    final multi = props.boolean('multiSelect') ?? false;
+    final picked = <int>{
+      if (props.value('picked') is List)
+        for (final item in props.value('picked') as List)
+          if (item is num) item.toInt(),
+    };
+    final single = (props.number('single') ?? -1).round();
+    final imageUrl = props.string('imageUrl') ?? '';
+    final compact = props.boolean('compact') ?? false;
+    final answer = props.string('answer') ?? '';
+    return Container(
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: theme.colorScheme.tertiary.withValues(alpha: 0.55),
+        ),
+        color: theme.colorScheme.surface,
       ),
-      builder: (context, node, props, buildChild) {
-        final scope = _AskComposerA2uiScope.maybeOf(context);
-        if (scope == null) return const SizedBox.shrink();
-        final theme = Theme.of(context);
-        final questions = scope.questions;
-        final page = (props.number('page') ?? 0).round();
-        if (page < 0 || page >= questions.length) {
-          return const SizedBox.shrink();
-        }
-        final q = questions[page];
-        final total = (props.number('total') ?? questions.length).round();
-        final paged = props.boolean('paged') ?? false;
-        final answered = props.boolean('answered') ?? false;
-        final busy = props.boolean('busy') ?? false;
-        final isLast = props.boolean('isLast') ?? false;
-        final multi = props.boolean('multiSelect') ?? false;
-        final picked = <int>{
-          if (props.value('picked') is List)
-            for (final item in props.value('picked') as List)
-              if (item is num) item.toInt(),
-        };
-        final single = (props.number('single') ?? -1).round();
-        final imageUrl = props.string('imageUrl') ?? '';
-        final compact = props.boolean('compact') ?? false;
-        final answer = props.string('answer') ?? '';
-        return Container(
-          padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(
-              color: theme.colorScheme.tertiary.withValues(alpha: 0.55),
-            ),
-            color: theme.colorScheme.surface,
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
             children: [
-              Row(
-                children: [
-                  Icon(
-                    Icons.help_outline,
-                    size: 15,
+              Icon(
+                Icons.help_outline,
+                size: 15,
+                color: theme.colorScheme.tertiary,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  props.string('header') ?? '',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelMedium?.copyWith(
                     color: theme.colorScheme.tertiary,
                   ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      props.string('header') ?? '',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        color: theme.colorScheme.tertiary,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    paged ? '第 ${page + 1}/$total 题' : '等你回答',
-                    key: const Key('ask-page-indicator'),
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: theme.colorScheme.tertiary,
-                    ),
-                  ),
-                ],
+                ),
               ),
-              const SizedBox(height: 6),
-              _AskQuestionHead(
-                question: props.string('question') ?? '',
-                imageUrl: imageUrl.isEmpty ? null : imageUrl,
-                compact: compact,
-                imageKey: const Key('ask-composer-question-image'),
+              const SizedBox(width: 6),
+              Text(
+                paged ? '第 ${page + 1}/$total 题' : '等你回答',
+                key: const Key('ask-page-indicator'),
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: theme.colorScheme.tertiary,
+                ),
               ),
-              if (multi)
-                Text(
+            ],
+          ),
+          const SizedBox(height: 6),
+          _AskQuestionHead(
+            question: props.string('question') ?? '',
+            imageUrl: imageUrl.isEmpty ? null : imageUrl,
+            compact: compact,
+            imageKey: const Key('ask-composer-question-image'),
+          ),
+          if (multi)
+            Text(
                   '可多选${q.options.isEmpty ? '' : '（选完按「${paged ? (isLast ? '提交' : '下一题') : '提交'}」）'}',
                   style: theme.textTheme.labelSmall?.copyWith(
                     color: theme.colorScheme.outline,
                   ),
                 ),
               if (answered)
-                Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        answer.isEmpty
-                            ? '（这一题已跳过，模型会当作"用户没有回答"）'
-                            : '已作答，$answer',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.primary,
-                        ),
-                      ),
-                      if (q.optionIndex != null &&
-                          q.cardAt(q.optionIndex!) != null)
-                        _AskCardSnapshotPreview(
-                          snapshot: q.cardAt(q.optionIndex!)!,
-                          apiBase: scope.store.baseUrl,
-                        ),
-                    ],
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    answer.isEmpty ? '（这一题已跳过，模型会当作"用户没有回答"）' : '已作答，$answer',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.primary,
+                    ),
                   ),
-                ),
-              ConstrainedBox(
-                constraints: BoxConstraints(maxHeight: compact ? 130 : 240),
-                child: SingleChildScrollView(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      for (var i = 0; i < q.options.length; i++) ...[
-                        const SizedBox(height: 6),
-                        _AskOptionRow(
-                          key: Key('ask-composer-option-$i'),
-                          index: i,
-                          label: q.options[i],
-                          card: q.cardAt(i),
-                          imageUrl:
-                              scope.deadOptionImages.contains(
-                                q.optionImageAt(i),
-                              )
-                              ? null
-                              : q.optionImageAt(i),
-                          apiBase: scope.store.baseUrl,
-                          onImageFailed: scope.onImageFailed,
-                          selected: multi ? picked.contains(i) : single == i,
-                          enabled: !busy && !answered,
-                          trailing: multi
-                              ? Icon(
-                                  picked.contains(i)
-                                      ? Icons.check_box
-                                      : Icons.check_box_outline_blank,
-                                  size: 18,
-                                  color: picked.contains(i)
-                                      ? theme.colorScheme.primary
-                                      : theme.colorScheme.outline,
-                                )
-                              : null,
-                          onTap: () => scope.onPickOption(i),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
+                  if (q.optionIndex != null && q.cardAt(q.optionIndex!) != null)
+                    _AskCardSnapshotPreview(
+                      snapshot: q.cardAt(q.optionIndex!)!,
+                      apiBase: scope.store.baseUrl,
+                    ),
+                ],
               ),
-              const SizedBox(height: 6),
-              _askComposerCustomAnswerRow(
-                theme: theme,
-                focus: scope.focus,
-                controller: scope.controller,
-                q: q,
-                paged: paged,
-                isLast: isLast,
-                enabled: !busy && !q.answered,
-                onChanged: scope.onTextChanged,
-                onKeyEvent: scope.onKeyEvent,
+            ),
+          ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: compact ? 130 : 240),
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (var i = 0; i < q.options.length; i++) ...[
+                    const SizedBox(height: 6),
+                    _AskOptionRow(
+                      key: Key('ask-composer-option-$i'),
+                      index: i,
+                      label: q.options[i],
+                      card: q.cardAt(i),
+                      imageUrl:
+                          scope.deadOptionImages.contains(q.optionImageAt(i))
+                          ? null
+                          : q.optionImageAt(i),
+                      apiBase: scope.store.baseUrl,
+                      onImageFailed: scope.onImageFailed,
+                      selected: multi ? picked.contains(i) : single == i,
+                      enabled: !busy && !answered,
+                      trailing: multi
+                          ? Icon(
+                              picked.contains(i)
+                                  ? Icons.check_box
+                                  : Icons.check_box_outline_blank,
+                              size: 18,
+                              color: picked.contains(i)
+                                  ? theme.colorScheme.primary
+                                  : theme.colorScheme.outline,
+                            )
+                          : null,
+                      onTap: () => scope.onPickOption(i),
+                    ),
+                  ],
+                ],
               ),
-            ],
+            ),
           ),
-        );
-      },
+          const SizedBox(height: 6),
+          _askComposerCustomAnswerRow(
+            theme: theme,
+            focus: scope.focus,
+            controller: scope.controller,
+            q: q,
+            paged: paged,
+            isLast: isLast,
+            enabled: !busy && !q.answered,
+            onChanged: scope.onTextChanged,
+            onKeyEvent: scope.onKeyEvent,
+          ),
+        ],
+      ),
     );
+  },
+);
 
 final a2ui_flutter.ComponentImplementation _askComposerFooterComponent =
     a2ui_flutter.ComponentImplementation(
@@ -1585,14 +1571,7 @@ final a2ui_flutter.ComponentImplementation _askComposerFooterComponent =
           'isLast': a2ui.CommonSchemasV1.dynamicBoolean,
           'canSubmit': a2ui.CommonSchemasV1.dynamicBoolean,
         },
-        required: [
-          'paged',
-          'page',
-          'busy',
-          'sending',
-          'isLast',
-          'canSubmit',
-        ],
+        required: ['paged', 'page', 'busy', 'sending', 'isLast', 'canSubmit'],
       ),
       builder: (context, node, props, buildChild) {
         final scope = _AskComposerA2uiScope.maybeOf(context);
@@ -1647,7 +1626,9 @@ final a2ui_flutter.ComponentImplementation _askComposerFooterComponent =
                 minimumSize: const Size(0, 44),
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               ),
-              child: Text(isLast ? '提交' : '下一题'),
+              child: Text(
+                busy && isLast ? '提交中…' : (isLast ? '提交' : '下一题'),
+              ),
             ),
           ],
         );
@@ -1666,12 +1647,16 @@ Widget _askComposerCustomAnswerRow({
   required KeyEventResult Function(FocusNode node, KeyEvent event) onKeyEvent,
 }) {
   final outline = theme.colorScheme.outline;
+  final inputOutline = AppSurfaces.inputOutline(theme.colorScheme);
   return Material(
-    color: AppSurfaces.fill(theme.colorScheme),
+    // 自答行是输入框：底色跟主题里的输入框同一档，浅色未聚焦用 outline 描边。
+    color: AppSurfaces.inputFill(theme.colorScheme),
     shape: RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(10),
       side: BorderSide(
-        color: focus.hasFocus ? theme.colorScheme.tertiary : Colors.transparent,
+        color: focus.hasFocus
+            ? theme.colorScheme.tertiary
+            : inputOutline ?? Colors.transparent,
       ),
     ),
     clipBehavior: Clip.antiAlias,
@@ -1711,9 +1696,10 @@ Widget _askComposerCustomAnswerRow({
                 onChanged: onChanged,
                 decoration: InputDecoration(
                   isDense: true,
+                  filled: false,
                   border: InputBorder.none,
-                  hintText: isLast
-                      ? '自己输入答案（Enter 提交）'
+                  enabledBorder: InputBorder.none,
+                  hintText: isLast ? '自己输入答案（Enter 提交）'
                       : '自己输入答案（Enter 下一题）',
                   hintStyle: theme.textTheme.bodyMedium?.copyWith(
                     color: outline,

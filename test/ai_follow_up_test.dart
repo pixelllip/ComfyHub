@@ -180,6 +180,10 @@ class _Fake {
   /// 第二轮（用户提交后）真的发出的那条消息正文。
   String? sentText;
 
+  /// true = 回答 / 跳过请求等用例逐题放行（测提交并发）。
+  bool holdQuestionResponses = false;
+  final List<Completer<void>> questionResponseGates = [];
+
   /// 库里的消息（`/messages` 原样返回）。
   ///
   /// a1 的 `parts` 必须和流里的 `message.completed` 是同一份 —— 对齐时
@@ -308,10 +312,20 @@ class _Fake {
         'id': path.split('/')[4],
         ...jsonDecode(request.body) as Map<String, dynamic>,
       });
+      if (holdQuestionResponses) {
+        final gate = Completer<void>();
+        questionResponseGates.add(gate);
+        await gate.future;
+      }
       body = {'accepted': true};
     } else if (path.startsWith('/api/ai/questions/') &&
         path.endsWith('/skip')) {
       skipped.add(path.split('/')[4]);
+      if (holdQuestionResponses) {
+        final gate = Completer<void>();
+        questionResponseGates.add(gate);
+        await gate.future;
+      }
       body = {'accepted': true};
     } else if (path == '/api/ai/comfy/jobs') {
       body = {'running': 0, 'pending': 0, 'jobs': <Object>[]};
@@ -375,6 +389,14 @@ void main() {
     expect(find.text('工作流'), findsOneWidget);
     expect(find.text('跑哪一份？'), findsOneWidget);
     expect(find.text('下一题'), findsOneWidget);
+    expect(
+      tester
+              .getRect(find.byKey(const Key('ai-ask-follow-up-a2ui-surface')))
+              .top -
+          tester.getRect(find.text('看两套都合适，你挑一份。')).bottom,
+      closeTo(6, 0.5),
+      reason: '结尾提问卡和回复正文之间要留 6px，卡片描边不能贴住最后一行',
+    );
 
     // 收起 / 展开的命中区是**整条标题行**（与工具卡同一套）：以前只有最右边
     // 那个 28px 的箭头能点，点标题没有任何反应。
@@ -424,6 +446,33 @@ void main() {
     // 卡片收成"已回答"记录
     expect(find.text('已回答'), findsOneWidget);
     expect(find.byKey(const Key('ask-follow-up-submit')), findsNothing);
+  });
+
+  testWidgets('提交结尾提问：各题同时记录，全部之后才发新消息', (tester) async {
+    final fake = _Fake()..holdQuestionResponses = true;
+    await _open(tester, fake);
+
+    await tester.tap(find.text('下一题'));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('ask-follow-up-submit')));
+    await tester.pump();
+
+    expect(
+      fake.questionResponseGates.length,
+      2,
+      reason: '两道题一起记录，不等前一题返回才发下一题',
+    );
+    expect(fake.sentText, isNull, reason: '记录还没完成时不发新消息');
+
+    for (final gate in fake.questionResponseGates) {
+      gate.complete();
+    }
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(skipped.toSet(), {_q1, _q2});
+    expect(fake.sentText, contains('工作流：没有选择'));
+    expect(fake.sentText, contains('数量：没有选择'));
   });
 
   testWidgets('每题都可以不选：直接提交也能发出（全部「没有选择」）', (tester) async {

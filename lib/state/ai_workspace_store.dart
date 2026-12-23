@@ -1250,6 +1250,28 @@ class AiWorkspaceStore extends ChangeNotifier {
     }
   }
 
+  /// 「待复核」里点「确认」（2026-12-23）：用户看过了、留着。
+  ///
+  /// 确认过的条目从此受保护，AI 的 supersedes 不能再替换它。
+  Future<({bool ok, String message})> confirmMemoryEntries(
+    List<int> indices,
+  ) async {
+    if (indices.isEmpty) return (ok: true, message: '没有选中任何一条');
+    memoryBusy = true;
+    notifyListeners();
+    try {
+      memory = await _api.confirmMemoryEntries(indices);
+      memoryError = null;
+      return (ok: true, message: '已确认 ${indices.length} 条（剩 ${memory.review.length} 条待复核）');
+    } catch (e) {
+      memoryError = '$e';
+      return (ok: false, message: '确认失败，$e');
+    } finally {
+      memoryBusy = false;
+      notifyListeners();
+    }
+  }
+
   /// 清空（不可逆，界面必须先确认）。
   Future<({bool ok, String message})> clearMemory() async {
     memoryBusy = true;
@@ -1387,6 +1409,14 @@ class AiWorkspaceStore extends ChangeNotifier {
   Timer? _jobsTimer;
   bool _jobsInFlight = false;
 
+  // ---- 主动提交超时后的迟到产物：界面自己等，不让 AI 轮询 ----
+  //
+  // 后端在 `tool_result.jsonPayload` 里留下 `pendingArtifacts: true`；后台捕获
+  // 完成之后会把 `mediaIds` / `nsfwMediaIds` / `capturedPromptId` 补进同一块并去掉
+  // 这个标记。这里只转「等产物」的那一会儿，不转 AI 的查询额度。
+  Timer? _artifactTimer;
+  bool _artifactPollInFlight = false;
+
   /// 正在请求 ComfyUI 停止当前任务：按钮据此显示转圈并防重复点。
   bool comfyInterrupting = false;
 
@@ -1433,6 +1463,58 @@ class AiWorkspaceStore extends ChangeNotifier {
     _jobsTimer?.cancel();
     _jobsTimer = null;
   }
+
+  bool _hasPendingArtifacts() {
+    for (final message in messages) {
+      if (message.isUser) continue;
+      for (final part in message.parts) {
+        if (part.type == 'tool_result' &&
+            part.payload?['pendingArtifacts'] == true) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /// 当前会话有没有还没挂上来的超时产物；有就让界面每 5 秒对齐一次消息。
+  ///
+  /// 只在**这一条会话没在跑**时轮询：超时之后 AI 还会在本轮里把话说完，等它收尾
+  /// 再由 [_reloadMessages] 接上；否则重读可能把流式中的块盖回旧检查点。
+  void _syncPendingArtifactWatch() {
+    final conv = conversation;
+    if (conv == null ||
+        _activeRuns.containsKey(conv.id) ||
+        !_hasPendingArtifacts()) {
+      _stopWatchingArtifacts();
+      return;
+    }
+    if (_artifactTimer != null) return;
+    _artifactTimer = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => unawaited(_pollPendingArtifacts(conv.id)),
+    );
+  }
+
+  void _stopWatchingArtifacts() {
+    _artifactTimer?.cancel();
+    _artifactTimer = null;
+  }
+
+  Future<void> _pollPendingArtifacts(String conversationId) async {
+    if (_artifactPollInFlight) return;
+    _artifactPollInFlight = true;
+    try {
+      await _reloadMessages(conversationId);
+      if (conversation?.id == conversationId) notifyListeners();
+    } finally {
+      _artifactPollInFlight = false;
+    }
+  }
+
+  /// 回归用例：界面有没有在等一条超时提交的迟到产物。
+  @visibleForTesting
+  bool get artifactWaitArmed => _artifactTimer != null;
 
   /// 拉一次实时进度。失败**不弹错**（进度是辅助信息，ComfyUI 未启动时不提示），
   /// 但原因要留在 [comfyJobsError] 里 —— 界面据此说"拉不到"，不许装成"没有任务"。
@@ -1633,6 +1715,7 @@ class AiWorkspaceStore extends ChangeNotifier {
   @override
   void dispose() {
     stopWatchingComfy();
+    _stopWatchingArtifacts();
     // 直接归零：见 `startWatchingPending` 里那个观察者计数
     _pendingWatchers = 0;
     stopWatchingPending();
@@ -1810,20 +1893,20 @@ class AiWorkspaceStore extends ChangeNotifier {
   }) async {
     final blocked = sendBlockReason();
     if (blocked != null) return (ok: false, message: blocked);
-    var failed = 0;
+    final pending = <Future<bool>>[];
     for (var i = 0; i < questions.length; i++) {
       final q = questions[i];
       if (q.answered) continue;
       final choice = i < choices.length ? choices[i] : null;
       final answer = choice?.answerFor(q);
-      final bool ok;
       if (answer == null || answer.isEmpty) {
-        ok = (await skipQuestion(q.questionId)).ok;
+        pending.add(skipQuestion(q.questionId).then((r) => r.ok));
       } else {
-        ok = (await answerQuestion(q.questionId, text: answer)).ok;
+        pending.add(answerQuestion(q.questionId, text: answer).then((r) => r.ok));
       }
-      if (!ok) failed++;
     }
+    final results = await Future.wait(pending);
+    final failed = results.where((ok) => !ok).length;
     final text = composeFollowUpMessage(
       questions,
       choices,
@@ -2998,6 +3081,7 @@ class AiWorkspaceStore extends ChangeNotifier {
     preflight = null;
     _liveReasoning.clear();
     _liveToolCalls.clear();
+    _stopWatchingArtifacts();
     notice = null;
     _syncConversationStats();
   }
@@ -3018,6 +3102,7 @@ class AiWorkspaceStore extends ChangeNotifier {
       // 那份正在生成的正文覆盖回去，否则界面显示为"前面的答复全部消失"
       messages = _overlayInflight(await _source.listMessages(id));
       _syncConversationStats();
+      _syncPendingArtifactWatch();
       await _applyDraftAttachments(id);
       _pruneLiveState();
       // 会话状态跟着会话走：先清掉上一条的，再拉这一条的（失败只记在自己的字段里）。
@@ -3074,6 +3159,7 @@ class AiWorkspaceStore extends ChangeNotifier {
       if (conversation?.id == id && archived) {
         conversation = null;
         messages = const [];
+        _stopWatchingArtifacts();
       }
     } catch (e) {
       error = '归档失败，$e';
@@ -3109,6 +3195,7 @@ class AiWorkspaceStore extends ChangeNotifier {
         if (conversation?.id == id) {
           conversation = null;
           messages = const [];
+          _stopWatchingArtifacts();
         }
       } catch (e) {
         error = '删除失败，$e';
@@ -3136,6 +3223,7 @@ class AiWorkspaceStore extends ChangeNotifier {
       if (conversation?.id == id) {
         conversation = null;
         messages = const [];
+        _stopWatchingArtifacts();
       }
     }
 
@@ -3815,6 +3903,7 @@ class AiWorkspaceStore extends ChangeNotifier {
       // 登记放在 `startRun` 之前，是为了让"等了半天还没回来"的那一格立刻显示在生成，
       // 也让同一会话的第二次提交当场进队列而不是开出第二个 Run。
       _activeRuns[convId] = '';
+      _stopWatchingArtifacts();
       // 新一轮开始：上一次的「停止」不能影响这一轮的通知判断
       _stopRequested.remove(convId);
       // **顺序是这条 bug 的关键**：这条会话的草稿（文字 + 附件）必须在任何
@@ -4554,6 +4643,7 @@ class AiWorkspaceStore extends ChangeNotifier {
     }
 
     _activeRuns[conv.id] = '';
+    _stopWatchingArtifacts();
     error = null;
     notice = null;
     _stopRequested.remove(conv.id);
@@ -5366,6 +5456,75 @@ class AiWorkspaceStore extends ChangeNotifier {
     return !previous.bodyTruncated || _loadedBodies.contains(previous.id);
   }
 
+  /// 保留屏幕上那份完整块时，仍要把后台刚补上的产物键从新读到的精简块里叠过来。
+  ///
+  /// `list_messages_for_ui` 只给最后几条完整块；更早的助手消息会变成"位置占位"，
+  /// 占位里只留 `mediaIds` 等几个键。`_keepKnownParts` 为了不把用户看过的正文压回
+  /// 占位，会保留旧块 —— 但旧块可能还是超时那一刻的形状（没有 `mediaIds`）。
+  /// 这里只合并「这只块上的产物字段」，旧块里的全文、参数、思考一个字都不动。
+  List<AiMessagePart> _mergeArtifactPayloads(
+    List<AiMessagePart> previous,
+    List<AiMessagePart> fresh,
+  ) {
+    final freshByCall = <String, Map<String, dynamic>>{
+      for (final part in fresh)
+        if (part.type == 'tool_result' &&
+            part.toolCallId != null &&
+            part.payload != null)
+          part.toolCallId!: part.payload!,
+    };
+    if (freshByCall.isEmpty) return previous;
+    const keys = [
+      'mediaIds',
+      'nsfwMediaIds',
+      'capturedPromptId',
+      'runKey',
+      'status',
+      'pendingArtifacts',
+    ];
+    var changed = false;
+    final out = <AiMessagePart>[];
+    for (final part in previous) {
+      final next = part.type == 'tool_result'
+          ? freshByCall[part.toolCallId]
+          : null;
+      final old = part.payload;
+      if (next == null || old == null) {
+        out.add(part);
+        continue;
+      }
+      final merged = Map<String, dynamic>.from(old);
+      var differs = false;
+      for (final key in keys) {
+        if (jsonEncode(old[key]) != jsonEncode(next[key])) {
+          differs = true;
+        }
+        if (next.containsKey(key)) {
+          merged[key] = next[key];
+        } else {
+          merged.remove(key);
+        }
+      }
+      if (!differs) {
+        out.add(part);
+        continue;
+      }
+      changed = true;
+      out.add(
+        AiMessagePart(
+          type: part.type,
+          text: part.text,
+          attachmentId: part.attachmentId,
+          toolCallId: part.toolCallId,
+          payload: merged,
+          rawPayload: merged,
+          truncated: part.truncated,
+        ),
+      );
+    }
+    return changed ? out : previous;
+  }
+
   Future<void> _reloadMessages(String conversationId) async {
     try {
       final fresh = await _source.listMessages(conversationId);
@@ -5389,7 +5548,12 @@ class AiWorkspaceStore extends ChangeNotifier {
       messages = _overlayInflight([
         for (final m in fresh)
           if (_keepKnownParts(m, knownMessages[m.id]))
-            m.copyWith(parts: knownMessages[m.id]!.parts)
+            m.copyWith(
+              parts: _mergeArtifactPayloads(
+                knownMessages[m.id]!.parts,
+                m.parts,
+              ),
+            )
           else if (m.parts.isEmpty && (known[m.id]?.isNotEmpty ?? false))
             m.copyWith(parts: known[m.id])
           else
@@ -5418,8 +5582,10 @@ class AiWorkspaceStore extends ChangeNotifier {
         (id, _) => !messages.any((m) => m.id == id && m.status == 'failed'),
       );
       _syncConversationStats();
+      _syncPendingArtifactWatch();
     } catch (_) {
       // 保留本地已有的流式内容，别因为一次刷新失败把回复擦掉
+      _syncPendingArtifactWatch();
     }
   }
 

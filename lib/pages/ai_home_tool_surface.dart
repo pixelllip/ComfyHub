@@ -89,10 +89,12 @@ final a2ui_flutter.ComponentImplementation _toolCardShellComponent =
       builder: (context, node, props, buildChild) {
         final theme = Theme.of(context);
         return Container(
+          key: const Key('ai-tool-card-shell'),
           padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
           decoration: AppSurfaces.raisedBox(
             theme,
             borderRadius: AppShapes.of(context).smallRadius,
+            bordered: false,
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,

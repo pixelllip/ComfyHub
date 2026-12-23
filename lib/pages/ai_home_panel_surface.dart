@@ -5,9 +5,11 @@ const String _panelSurfaceCatalogId =
 
 class _ComfyProgressA2uiScope extends InheritedWidget {
   final VoidCallback onInterrupt;
+  final Widget? dragHandle;
 
   const _ComfyProgressA2uiScope({
     required this.onInterrupt,
+    this.dragHandle,
     required super.child,
   });
 
@@ -16,7 +18,8 @@ class _ComfyProgressA2uiScope extends InheritedWidget {
 
   @override
   bool updateShouldNotify(covariant _ComfyProgressA2uiScope oldWidget) =>
-      oldWidget.onInterrupt != onInterrupt;
+      oldWidget.onInterrupt != onInterrupt ||
+      oldWidget.dragHandle != dragHandle;
 }
 
 class _PendingApprovalsA2uiScope extends InheritedWidget {
@@ -177,6 +180,10 @@ final a2ui_flutter.ComponentImplementation _comfyProgressCardComponent =
               children: [
                 Row(
                   children: [
+                    if (scope?.dragHandle != null) ...[
+                      scope!.dragHandle!,
+                      const SizedBox(width: 2),
+                    ],
                     Icon(
                       moving
                           ? Icons.play_circle_outline
@@ -187,8 +194,16 @@ final a2ui_flutter.ComponentImplementation _comfyProgressCardComponent =
                           : theme.colorScheme.outline,
                     ),
                     const SizedBox(width: 6),
-                    Text('实时进度', style: theme.textTheme.labelLarge),
-                    const Spacer(),
+                    // 卡片可拖动后标题行多了把手；窄侧栏里让标题让位并省略，
+                    // 右侧的状态与「停止」按钮不能被挤出卡片。
+                    Flexible(
+                      child: Text(
+                        '实时进度',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelLarge,
+                      ),
+                    ),
                     if (queuePending > 0)
                       Text(
                         '队列 $queuePending',
@@ -466,10 +481,12 @@ Widget _comfyProgressA2uiBody({
   required AiWorkspaceStore store,
   required VoidCallback onInterrupt,
   required Widget fallback,
+  Widget? dragHandle,
 }) {
   final jobs = store.comfyJobs;
   return _ComfyProgressA2uiScope(
     onInterrupt: onInterrupt,
+    dragHandle: dragHandle,
     child: _A2uiHost(
       surfaceId: 'comfy-progress',
       catalog: _panelSurfaceCatalog,

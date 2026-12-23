@@ -9,7 +9,7 @@ import 'package:path_provider/path_provider.dart';
 ///
 /// 气泡的上下 padding、Markdown 间距、折叠块的默认高度等只要动了，旧高度就不再
 /// 可信；改这些代码时把版本号加一，本地缓存会自然整体失配并重新测量。
-const int kMessageExtentRenderVersion = 3;
+const int kMessageExtentRenderVersion = 4;
 
 /// 一条消息的高度缓存键。
 ///

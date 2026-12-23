@@ -83,6 +83,7 @@ AiWorkspaceStore? lastStore;
 MockClient _backend({
   bool withBody = true,
   List<Map<String, dynamic>>? messages,
+  Map<String, List<Map<String, dynamic>>>? fullBodies,
 }) => MockClient((request) async {
   final path = request.url.path;
   Object? body;
@@ -182,22 +183,25 @@ MockClient _backend({
   } else if (RegExp(r'^/api/ai/messages/[^/]+/body-parts$').hasMatch(path)) {
     _bodyRequests++;
     final messageId = request.url.pathSegments[3];
-    body = withBody
-        ? messageId == 'a-truncated-text'
-              ? [
-                  {'type': 'reasoning', 'text': '这里是完整的思考过程全文。'},
-                  {'type': 'text', 'text': '整段正文的开头……结尾'},
-                ]
-              : [
-                  {'type': 'reasoning', 'text': '这里是完整的思考过程全文。'},
-                  {'type': 'text', 'text': '这是那一轮的终稿正文，展开前也要看得到。'},
-                ]
-        // **块数一样、但一条带内容的都没有**（后端把请求当成了别的路由、照样回空块）：
-        // 只看块数的判据会把这种事当成功 —— 用户点开就是一片空白。
-        : [
-            {'type': 'reasoning'},
-            {'type': 'text'},
-          ];
+    final override = fullBodies?[messageId];
+    body =
+        override ??
+        (withBody
+            ? messageId == 'a-truncated-text'
+                  ? [
+                      {'type': 'reasoning', 'text': '这里是完整的思考过程全文。'},
+                      {'type': 'text', 'text': '整段正文的开头……结尾'},
+                    ]
+                  : [
+                      {'type': 'reasoning', 'text': '这里是完整的思考过程全文。'},
+                      {'type': 'text', 'text': '这是那一轮的终稿正文，展开前也要看得到。'},
+                    ]
+            // **块数一样、但一条带内容的都没有**（后端把请求当成了别的路由、照样回空块）：
+            // 只看块数的判据会把这种事当成功 —— 用户点开就是一片空白。
+            : [
+                {'type': 'reasoning'},
+                {'type': 'text'},
+              ]);
   } else if (path == '/api/ai/skills') {
     body = <Object>[];
   } else {
@@ -214,6 +218,7 @@ Future<void> _openLongConversation(
   WidgetTester tester, {
   bool withBody = true,
   List<Map<String, dynamic>>? messages,
+  Map<String, List<Map<String, dynamic>>>? fullBodies,
   Size size = const Size(1200, 2400),
 }) async {
   // 视口足够高：这一页的几条消息一屏放得下 —— 打开会话落在**最新一条**（设计如此），
@@ -227,7 +232,11 @@ Future<void> _openLongConversation(
   final store = AiWorkspaceStore(
     api: AiApiClient(
       'http://127.0.0.1:8080',
-      client: _backend(withBody: withBody, messages: messages),
+      client: _backend(
+        withBody: withBody,
+        messages: messages,
+        fullBodies: fullBodies,
+      ),
     ),
   );
   lastStore = store;
@@ -440,5 +449,65 @@ void main() {
       findsOneWidget,
     );
     expect(_bodyRequests, 0, reason: '请求消息不需要再去后端取正文');
+  });
+
+  testWidgets('快速导航到旧轮次后，上一条旧回复补全撑高不会把目标轮次推走', (tester) async {
+    final messages = <Map<String, dynamic>>[];
+    for (var t = 1; t <= 8; t++) {
+      messages.add({
+        'id': 'u-$t',
+        'conversationId': _convId,
+        'seq': t * 2 - 1,
+        'role': 'user',
+        'status': 'complete',
+        'text': '第$t轮提问',
+        'parts': [
+          {'type': 'text', 'text': '第$t轮提问'},
+        ],
+      });
+      final expandedText = List.generate(
+        t == 1 ? 220 : 3,
+        (j) => '第$t轮完整回复第${j + 1}行，这里是一段会明显撑高消息气泡的正文。',
+      ).join('\n');
+      messages.add({
+        'id': 'a-$t',
+        'conversationId': _convId,
+        'seq': t * 2,
+        'role': 'assistant',
+        'status': 'complete',
+        'text': t == 1 ? '第1轮摘要' : expandedText,
+        'parts': [
+          {'type': 'text', 'text': t == 1 ? '第1轮摘要' : expandedText},
+        ],
+        if (t == 1) 'partsTotal': 2,
+      });
+    }
+    await _openLongConversation(
+      tester,
+      size: const Size(1200, 800),
+      messages: messages,
+      fullBodies: {
+        'a-1': [
+          {
+            'type': 'text',
+            'text': List.generate(
+              220,
+              (j) => '第1轮完整回复第${j + 1}行，这里是一段会明显撑高消息气泡的正文。',
+            ).join('\n'),
+          },
+        ],
+      },
+    );
+
+    await tester.tap(find.byKey(const ValueKey('ai-quick-nav-mark-2')));
+    await tester.pumpAndSettle();
+    final listRect = tester.getRect(find.byKey(const Key('ai-message-list')));
+    final target = tester.getRect(find.byKey(const ValueKey('ai-bubble-u-2')));
+    expect(lastStore?.bodyLoaded('a-1'), isTrue);
+    expect(
+      target.top - listRect.top,
+      inInclusiveRange(0, listRect.height * 0.15),
+      reason: '前一条旧回复在目标上方补全后，目标轮次仍应停在视口上方',
+    );
   });
 }

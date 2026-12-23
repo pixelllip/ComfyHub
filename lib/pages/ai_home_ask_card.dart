@@ -241,7 +241,7 @@ class _AskCardState extends State<_AskCard> {
                 color: theme.colorScheme.outline,
               ),
             ),
-          ] else if (_expanded) ...[
+          ] else if (_expanded && !answered) ...[
             // 展开态（只放**慢答案**：选项按钮 + 跳过）。
             // 打字那条路永远在底部输入区，这里不重复放输入框。
             for (var i = 0; i < q.options.length; i++) ...[
@@ -476,42 +476,46 @@ class _AskFollowUpCardState extends State<_AskFollowUpCard> {
     final q = widget.questions[_pageIndex];
     final controller = _textOf(q);
     final picked = (_multi[q.questionId] ?? const <int>{}).toList()..sort();
-    return _askFollowUpA2uiBody(
-      questions: widget.questions,
-      apiBase: widget.apiBase,
-      pageIndex: _pageIndex,
-      collapsed: _collapsed,
-      recordOpen: _recordOpen,
-      allAnswered: _allAnswered,
-      busy: _busy,
-      enabled: widget.enabled,
-      picked: picked,
-      single: _single[q.questionId] ?? -1,
-      text: controller.text,
-      submitText: widget.submitText,
-      compact: MediaQuery.sizeOf(context).height < 700,
-      imageUrl: q.imageUrl == null
-          ? ''
-          : absoluteBackendUrl(widget.apiBase, q.imageUrl!),
-      answerController: controller,
-      supplement: _supplement,
-      deadOptionImages: _deadOptionImages,
-      onToggleCollapse: () => setState(() => _collapsed = !_collapsed),
-      onToggleRecord: () => setState(() => _recordOpen = !_recordOpen),
-      onPrevPage: () => _go(-1),
-      onSkipPage: _skipPage,
-      onNextOrSubmit: () {
-        if (_isLast) {
-          unawaited(_submit());
-        } else {
-          _go(1);
-        }
-      },
-      onPickOption: (index) => _pickOption(q, index),
-      onTextChanged: (_) => _onAnswerTextChanged(q),
-      onImageFailed: (url) =>
-          setState(() => _deadOptionImages.add(url)),
-      fallback: _buildNative(context),
+    return Padding(
+      // 结尾提问卡是回复正文后的独立作答入口：保留 6px 顶部间距，避免卡片
+      // 描边贴着正文最后一行；其余相邻块仍按「不叠加外部间距」处理。
+      padding: const EdgeInsets.only(top: 6),
+      child: _askFollowUpA2uiBody(
+        questions: widget.questions,
+        apiBase: widget.apiBase,
+        pageIndex: _pageIndex,
+        collapsed: _collapsed,
+        recordOpen: _recordOpen,
+        allAnswered: _allAnswered,
+        busy: _busy,
+        enabled: widget.enabled,
+        picked: picked,
+        single: _single[q.questionId] ?? -1,
+        text: controller.text,
+        submitText: widget.submitText,
+        compact: MediaQuery.sizeOf(context).height < 700,
+        imageUrl: q.imageUrl == null
+            ? ''
+            : absoluteBackendUrl(widget.apiBase, q.imageUrl!),
+        answerController: controller,
+        supplement: _supplement,
+        deadOptionImages: _deadOptionImages,
+        onToggleCollapse: () => setState(() => _collapsed = !_collapsed),
+        onToggleRecord: () => setState(() => _recordOpen = !_recordOpen),
+        onPrevPage: () => _go(-1),
+        onSkipPage: _skipPage,
+        onNextOrSubmit: () {
+          if (_isLast) {
+            unawaited(_submit());
+          } else {
+            _go(1);
+          }
+        },
+        onPickOption: (index) => _pickOption(q, index),
+        onTextChanged: (_) => _onAnswerTextChanged(q),
+        onImageFailed: (url) => setState(() => _deadOptionImages.add(url)),
+        fallback: _buildNative(context),
+      ),
     );
   }
 
@@ -771,7 +775,11 @@ class _AskFollowUpCardState extends State<_AskFollowUpCard> {
                           minimumSize: const Size(0, 36),
                           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         ),
-                        child: Text(_isLast ? '提交' : '下一题'),
+                        child: Text(
+                          _busy && _isLast
+                              ? '提交中…'
+                              : (_isLast ? '提交' : '下一题'),
+                        ),
                       ),
                     ],
                   ),
@@ -856,7 +864,7 @@ class _AskFollowUpCardState extends State<_AskFollowUpCard> {
                         ),
                         const SizedBox(width: 2),
                         Icon(
-                          _recordOpen ? Icons.expand_less : Icons.expand_more,
+                           _recordOpen ? Icons.expand_less : Icons.expand_more,
                           size: 18,
                           color: color,
                         ),
@@ -967,11 +975,15 @@ class _AskFollowUpCardState extends State<_AskFollowUpCard> {
     AiQuestion q,
     TextEditingController controller,
   ) {
+    final outline = AppSurfaces.inputOutline(theme.colorScheme);
     return Material(
-      // 选项行 / 自答行是"嵌在提问卡里的底"，走 fill 角色（浅色深一档、深色亮一档）；
-      // 序号徽标反过来取页面色，才不会被同色的 fill 吞掉。
-      color: AppSurfaces.fill(theme.colorScheme),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      // 自答行是输入框：底色跟主题里的输入框同一档（浅色白底、深色 fill），
+      // 浅色补一条 outline 描边；序号徽标反过来取页面色。
+      color: AppSurfaces.inputFill(theme.colorScheme),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: outline == null ? BorderSide.none : BorderSide(color: outline),
+      ),
       clipBehavior: Clip.antiAlias,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
@@ -1010,7 +1022,9 @@ class _AskFollowUpCardState extends State<_AskFollowUpCard> {
                 }),
                 decoration: InputDecoration(
                   isDense: true,
+                  filled: false,
                   border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
                   hintText: '自己输入答案（可选）',
                   hintStyle: theme.textTheme.bodyMedium?.copyWith(
                     color: theme.colorScheme.outline,
@@ -1037,9 +1051,8 @@ IconData _askCardKindIcon(String kind) => switch (kind) {
 
 /// 选项 / 历史答案里指向的一条库记录的**只读快照预览**。
 ///
-/// 外观是一张嵌在选项里的小卡片：种类 + 名字 + **完整正文** + 全部示例图。
-/// 正文和标题都不设 `maxLines` / 省略号：库里记了什么就显示什么（2026-12-20 用户：
-/// “需要展示全文，像这样粗暴地用省略号截断是极其不负责任的”）。
+/// 外观是一张只占一行的入口卡：种类 + 名字 + 打开详情图标。
+/// 正文和示例图只在点开后的详情弹窗里展示，避免把选项区撑成卡片详情页。
 /// 点它打开详情弹窗，**不当作作答**（自己这一层吃掉点击，与 `_AskOptionThumb` 同一套）；
 /// 点选项其余地方照旧即答。行变成禁用（已回答 / 回看）时仍可点开看详情。
 class _AskCardSnapshotPreview extends StatelessWidget {
@@ -1057,10 +1070,7 @@ class _AskCardSnapshotPreview extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final radius = BorderRadius.circular(8);
-    final examples = [
-      for (final example in snapshot.examples)
-        _exampleFromAsk(example, apiBase),
-    ];
+    final title = '${snapshot.kindLabel} · ${snapshot.title}';
     return Padding(
       padding: const EdgeInsets.only(top: 6),
       child: Material(
@@ -1074,67 +1084,37 @@ class _AskCardSnapshotPreview extends StatelessWidget {
           key: ValueKey('ask-card-snapshot-${snapshot.kind}-${snapshot.id}'),
           onTap: () =>
               _showAskCardSnapshotDialog(context, snapshot, apiBase: apiBase),
+          borderRadius: radius,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(8, 7, 8, 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.only(top: 1),
-                      child: Icon(
-                        _askCardKindIcon(snapshot.kind),
-                        size: 15,
-                        color: theme.colorScheme.primary,
-                      ),
-                    ),
-                    const SizedBox(width: 5),
-                    Expanded(
-                      child: Text(
-                        '${snapshot.kindLabel} · ${snapshot.title}',
-                        style: theme.textTheme.labelMedium?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                    Icon(
-                      Icons.open_in_new,
-                      size: 13,
-                      color: theme.colorScheme.outline,
-                    ),
-                  ],
+                Icon(
+                  _askCardKindIcon(snapshot.kind),
+                  size: 15,
+                  color: theme.colorScheme.primary,
                 ),
-                if (examples.isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  _AiMediaExampleWrap(
-                    examples: examples,
-                    maxWidth: 160,
-                    maxHeight: 64,
-                    keyPrefix:
-                        'ask-card-example-${snapshot.kind}-${snapshot.id}',
-                  ),
-                ],
-                if (snapshot.preview.isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  // 全文照录、不设行数上限也不用省略号。选项区本身只有 240 高，
-                  // 这里再限一个可滚动的阅读窗口：长文可以滚着读完，但不会把
-                  // 后面几个选项顶到几屏之外。
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxHeight: 180),
-                    child: SingleChildScrollView(
-                      primary: false,
-                      child: Text(
-                        snapshot.preview,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
+                const SizedBox(width: 5),
+                Expanded(
+                  child: Tooltip(
+                    message: title,
+                    child: Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                   ),
-                ],
+                ),
+                const SizedBox(width: 4),
+                Icon(
+                  Icons.open_in_new,
+                  size: 13,
+                  color: theme.colorScheme.outline,
+                ),
               ],
             ),
           ),
@@ -1186,7 +1166,8 @@ Future<void> _showAskCardSnapshotDialog(
                   ),
                   const SizedBox(height: 12),
                 ],
-                if (snapshot.sections.isEmpty && snapshot.preview.isNotEmpty) ...[
+                if (snapshot.sections.isEmpty &&
+                    snapshot.preview.isNotEmpty) ...[
                   SelectableText(
                     snapshot.preview,
                     style: theme.textTheme.bodyMedium?.copyWith(height: 1.45),
@@ -1844,43 +1825,49 @@ class _AskComposerState extends State<_AskComposer> {
 
   /// 提交整张卡：逐题把答案发回去；**没作答的题按"跳过"发**（答案可以为空）。
   ///
-  /// 顺序发（不并发）：后端那几题的等待是同一组，逐条发才有"已答 / 已跳过"的确定顺序，
-  /// 出了错也知道停在哪一题。
+  /// 同组的题互不依赖，一起发只等一趟网络往返；结果按题回收，没被采纳的照常提示。
   Future<void> _submit() async {
     if (_busy) return;
     setState(() => _busy = true);
     final store = widget.store;
-    String? failed;
+    final ids = <String>[];
+    final pending = <Future<({bool ok, String message})>>[];
     for (final q in widget.questions) {
       if (q.answered) continue; // 之前已经跳过 / 答过的题不再发一遍
       final text = (_texts[q.questionId]?.text ?? '').trim();
       final picked = _multi[q.questionId] ?? const <int>{};
       final single = _single[q.questionId];
-      final bool ok;
+      ids.add(q.questionId);
       if (text.isNotEmpty) {
-        ok = (await store.answerQuestion(q.questionId, text: text)).ok;
+        pending.add(store.answerQuestion(q.questionId, text: text));
       } else if (q.multiSelect && picked.isNotEmpty) {
-        ok = (await store.answerQuestion(
+        pending.add(store.answerQuestion(
           q.questionId,
           text: _joinedOptions(q, picked),
-        )).ok;
+        ));
       } else if (single != null) {
-        ok = (await store.answerQuestion(q.questionId, optionIndex: single)).ok;
+        pending.add(store.answerQuestion(q.questionId, optionIndex: single));
       } else {
         // 该题未选择：按"跳过"发送 —— 模型会说明缺失信息，不显示为已回答
-        ok = (await store.skipQuestion(q.questionId)).ok;
+        pending.add(store.skipQuestion(q.questionId));
       }
-      if (!ok) {
-        failed ??= '有一条回答没有被采纳（超时或本次回答已停止）。';
+    }
+    final results = await Future.wait(pending);
+    var failed = false;
+    for (var i = 0; i < results.length; i++) {
+      if (results[i].ok) {
+        _done.add(ids[i]);
       } else {
-        _done.add(q.questionId);
+        failed = true;
       }
     }
     if (!mounted) return;
     setState(() => _busy = false);
-    if (failed != null) {
+    if (failed) {
       ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(failed)));
+          .showSnackBar(
+            const SnackBar(content: Text('有一条回答没有被采纳（超时或本次回答已停止）。')),
+          );
       return;
     }
     store.pendingQuestionFocus.unfocus();
@@ -1967,9 +1954,7 @@ class _AskComposerState extends State<_AskComposer> {
         'page': page,
         'total': total,
         'paged': paged,
-        'header': q.header?.isNotEmpty == true
-            ? q.header!
-            : 'AI 想确认一件事',
+        'header': q.header?.isNotEmpty == true ? q.header! : 'AI 想确认一件事',
         'question': q.question,
         'imageUrl': imageUrl,
         'compact': compact,
@@ -2292,7 +2277,11 @@ class _AskComposerState extends State<_AskComposer> {
                     minimumSize: const Size(0, 44),
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
-                  child: Text(_isLast ? '提交' : '下一题'),
+                  child: Text(
+                    _busy && _isLast
+                        ? '提交中…'
+                        : (_isLast ? '提交' : '下一题'),
+                  ),
                 ),
               ],
             ),
@@ -2311,15 +2300,17 @@ class _AskComposerState extends State<_AskComposer> {
     bool paged,
   ) {
     final outline = theme.colorScheme.outline;
+    final inputOutline = AppSurfaces.inputOutline(theme.colorScheme);
     return Material(
-      // 自答行与选项行是同一角色（嵌在提问卡里的底）：fill + 焦点色描边。
-      color: AppSurfaces.fill(theme.colorScheme),
+      // 自答行是输入框：底色走 inputFill（浅色白、深色 fill），
+      // 浅色未聚焦时用 outline 描边，聚焦仍换成焦点色。
+      color: AppSurfaces.inputFill(theme.colorScheme),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(10),
         side: BorderSide(
           color: focus.hasFocus
               ? theme.colorScheme.tertiary
-              : Colors.transparent,
+              : inputOutline ?? Colors.transparent,
         ),
       ),
       clipBehavior: Clip.antiAlias,
@@ -2360,7 +2351,9 @@ class _AskComposerState extends State<_AskComposer> {
                   onChanged: (_) => setState(() {}),
                   decoration: InputDecoration(
                     isDense: true,
+                    filled: false,
                     border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
                     // 单题卡与最后一页都是"Enter 提交"；中间页是"Enter 下一题"
                     hintText: _isLast
                         ? '自己输入答案（Enter 提交）'

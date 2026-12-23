@@ -10,7 +10,8 @@ import 'package:a2ui_flutter/basic_catalog.dart' show BasicComponents;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform, visibleForTesting;
-import 'package:flutter/rendering.dart' show RenderAbstractViewport, RenderBox;
+import 'package:flutter/rendering.dart'
+    show RenderAbstractViewport, RenderBox, ScrollDirection;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:json_schema_builder/json_schema_builder.dart' show Schema;
@@ -385,8 +386,8 @@ const _characterSheetPrompt =
 
 /// AI 工作台（AIH-001 / AIH-002 / AIK-002）。
 ///
-/// 宽屏三栏：会话列表 | 消息 + 输入 | ComfyUI 与上下文。
-/// 窄屏：会话列表进抽屉，状态栏进底部 Sheet（入口在标题栏，**不用 FAB** ——
+/// 宽屏三栏：会话列表 | 消息 + 输入 | 工作台信息。
+/// 窄屏：会话列表进抽屉，工作台信息进右侧栏抽屉（入口在标题栏，**不用 FAB** ——
 /// FAB 会盖住输入区的「发送」按钮），输入区**始终可见**。两侧栏还可以从
 /// 屏幕左右 16% 的边缘向内滑出（见 [EdgeSwipeDetector]）。
 class AiHomePage extends StatefulWidget {
@@ -466,7 +467,7 @@ class _AiHomePageState extends State<AiHomePage> {
   /// 初值来自偏好（上次松手时的宽度），拖动过程中只改这个字段，**松手才落盘**。
   double _conversationPaneWidth = kAiConversationPaneWidth;
 
-  /// 右栏（上下文与状态）的宽度，约束同 [_conversationPaneWidth]。
+  /// 右栏（工作台信息）的宽度，约束同 [_conversationPaneWidth]。
   double _contextPaneWidth = kAiContextPaneWidth;
 
   /// "已经贴底"的容差，单位像素：**只吸收亚像素误差**，不是"接近底部"。
@@ -898,7 +899,7 @@ class _AiHomePageState extends State<AiHomePage> {
       atBottom: _atBottom,
       input: _input,
       inputFocus: _inputFocus,
-      onShowStatus: showPanel ? null : () => _showContextSheet(context),
+      onShowStatus: showPanel ? null : _openContextSidebar,
       onJumpToBottom: _jumpToBottom,
       onSubmitted: submit,
     );
@@ -915,6 +916,12 @@ class _AiHomePageState extends State<AiHomePage> {
       final contextPaneColor = AppSurfaces.sidebar(scheme);
       return Scaffold(
         key: _scaffoldKey,
+        // 右侧栏由 EdgeSwipeDetector 的 16% 起手带统一唤出；关掉 Flutter 自带的
+        // 20px 边缘拖动，避免它抢走手势后因位移不足而把抽屉又收回去。
+        endDrawerEnableOpenDragGesture: false,
+        endDrawer: showPanel
+            ? null
+            : _buildContextSidebar(context, store, width),
         body: LayoutBuilder(
           builder: (context, constraints) {
             final bodyWidth = constraints.maxWidth;
@@ -981,9 +988,7 @@ class _AiHomePageState extends State<AiHomePage> {
                 ),
                 Expanded(
                   child: EdgeSwipeDetector(
-                    onSwipeFromRight: showPanel
-                        ? null
-                        : () => _showContextSheet(context),
+                    onSwipeFromRight: showPanel ? null : _openContextSidebar,
                     child: ContextMenuScope(child: thread),
                   ),
                 ),
@@ -991,7 +996,7 @@ class _AiHomePageState extends State<AiHomePage> {
                   _PaneResizeHandle(
                     key: const Key('ai-context-resize'),
                     background: contextPaneColor,
-                    semanticLabel: '拖动调整上下文栏宽度',
+                    semanticLabel: '拖动调整工作台信息宽度',
                     onDragStart: () {
                       setState(() => _contextPaneWidth = rightWidth);
                     },
@@ -1010,7 +1015,7 @@ class _AiHomePageState extends State<AiHomePage> {
                     width: rightWidth,
                     child: Material(
                       color: contextPaneColor,
-                      child: _ContextPanel(store: store),
+                      child: _ContextSidebar(store: store),
                     ),
                   ),
                 ],
@@ -1023,14 +1028,16 @@ class _AiHomePageState extends State<AiHomePage> {
 
     return Scaffold(
       key: _scaffoldKey,
+      endDrawerEnableOpenDragGesture: false,
       drawer: Drawer(
         key: const Key('ai-conversation-drawer'),
         width: aiHistoryDrawerWidth(MediaQuery.sizeOf(context).width),
         child: SafeArea(child: conversationList),
       ),
+      endDrawer: _buildContextSidebar(context, store, width),
       body: EdgeSwipeDetector(
         onSwipeFromLeft: _openConversationDrawer,
-        onSwipeFromRight: () => _showContextSheet(context),
+        onSwipeFromRight: _openContextSidebar,
         child: ContextMenuScope(child: thread),
       ),
     );
@@ -1050,40 +1057,37 @@ class _AiHomePageState extends State<AiHomePage> {
     scaffold.openDrawer();
   }
 
-  /// 手机上「上下文与状态」面板（实时进度 / ComfyUI / Skills / 长期记忆）。
+  /// 从右侧滑出「工作台信息」抽屉（第三栏铺不开时）。
   ///
-  /// ⚠ 入口名称必须与内容一致：此前名为「ComfyUI 状态」，但面板中 ComfyUI 只占
-  /// 其中一张卡，进入后与名称不符。现在顶栏菜单为「ComfyUI 与上下文」、
-  /// 面板自己再标一行"上下文与状态"。
-  void _showContextSheet(BuildContext context) {
-    final store = context.read<AiWorkspaceStore>();
-    final theme = Theme.of(context);
-    showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      isScrollControlled: true,
-      builder: (_) => SizedBox(
-        height: MediaQuery.sizeOf(context).height * 0.72,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('上下文与状态', style: theme.textTheme.titleMedium),
-                  Text(
-                    '实时进度 · ComfyUI · Skills · 长期记忆',
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Expanded(child: _ContextPanel(store: store)),
-          ],
+  /// 与左侧会话抽屉对称，也从标题栏入口与屏幕右缘手势进入。
+  void _openContextSidebar() {
+    final scaffold = _scaffoldKey.currentState;
+    if (scaffold == null || scaffold.isEndDrawerOpen) return;
+    scaffold.openEndDrawer();
+  }
+
+  /// 第三栏铺不开时的右侧栏抽屉。
+  ///
+  /// 宽度沿用拖动记住的右栏宽度，并给左侧遮罩留出可点击的关闭区。
+  /// 关闭时 Flutter 不构建抽屉正文，面板不会在后台继续轮询。
+  Widget _buildContextSidebar(
+    BuildContext context,
+    AiWorkspaceStore store,
+    double windowWidth,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    return Drawer(
+      key: const Key('ai-context-drawer'),
+      width: aiContextDrawerWidth(windowWidth, _contextPaneWidth),
+      backgroundColor: AppSurfaces.sidebar(scheme),
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      shape: const RoundedRectangleBorder(),
+      child: SafeArea(
+        child: _ContextSidebar(
+          key: const Key('ai-context-pane'),
+          store: store,
+          onClose: () => _scaffoldKey.currentState?.closeEndDrawer(),
         ),
       ),
     );
@@ -1120,6 +1124,53 @@ class _AiHomePageState extends State<AiHomePage> {
         await store.renameConversation(result.trim());
       }
     }
+  }
+}
+
+/// 工作台信息：固定标题 + 右侧栏卡片正文。
+///
+/// 宽屏常驻第三栏与窄屏右侧栏抽屉共用这一份，卡片、轮询与卡片拖拽行为同源。
+/// 抽屉里的标题行带关闭按钮，常驻时只显示标题。
+class _ContextSidebar extends StatelessWidget {
+  final AiWorkspaceStore store;
+  final VoidCallback? onClose;
+
+  const _ContextSidebar({super.key, required this.store, this.onClose});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: EdgeInsets.fromLTRB(20, 8, onClose == null ? 20 : 8, 0),
+          child: SizedBox(
+            height: 48,
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '工作台信息',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleLarge,
+                  ),
+                ),
+                if (onClose != null)
+                  IconButton(
+                    key: const Key('ai-context-sidebar-close'),
+                    tooltip: '关闭工作台信息',
+                    onPressed: onClose,
+                    icon: const Icon(Icons.close),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        Expanded(child: _ContextPanel(store: store)),
+      ],
+    );
   }
 }
 
@@ -1445,6 +1496,7 @@ class _MessageAreaState extends State<_MessageArea> {
       ExtentCachedListViewController();
   final Map<String, GlobalKey> _turnKeys = {};
   int _jumpEpoch = 0;
+  static const double _jumpAlignment = 0.05;
 
   @override
   void initState() {
@@ -1526,35 +1578,136 @@ class _MessageAreaState extends State<_MessageArea> {
     return '${String.fromCharCodes(runes.take(maxRunes))}…';
   }
 
-  /// 跳到某一轮：先按高度缓存估算偏移直接跳，懒列表把目标条目建出来后
-  /// 再用 `ensureVisible` 对齐。未测条目较多时估算会逐帧随实测收敛。
+  /// 跳到某一轮：未测条目较多时按实测逐帧收敛，目标建出来后对齐。
+  ///
+  /// 长对话里只靠固定几帧的偏移估算会落在邻轮；旧回复在跳转后补全正文还会
+  /// 再次撑高列表。这里一直等到目标稳定在视口上方，不把一次估算当成最终位置。
   Future<void> _jumpToTurn(_AiTurn turn) async {
     final epoch = ++_jumpEpoch;
-    for (var attempt = 0; attempt < 16; attempt++) {
-      if (!mounted || epoch != _jumpEpoch) return;
+    if (widget.controller.hasClients) {
+      final position = widget.controller.position;
+      // 上一次拖动 / 惯性还没结束时，先停住旧滚动并清掉手势方向；
+      // 否则刚点导航就会被误判成手动接管而直接退出。
+      if (position is ScrollPositionWithSingleContext &&
+          position.userScrollDirection != ScrollDirection.idle) {
+        widget.controller.jumpTo(position.pixels);
+      }
+    }
+    final maxFrames = math.max(32, _store.messages.length + 8);
+    double? lastEstimate;
+    double? lastPixels;
+    var stalled = 0;
+
+    // 第一步：目标还在懒构建列表的未建区时，跳到当前估算处并等下一帧用新实测
+    // 重算。每次位置和估算都不再变化才算停滞，避免无界等待。
+    for (var frame = 0; frame < maxFrames; frame++) {
+      if (!mounted || epoch != _jumpEpoch || !_canKeepJumping) return;
       final target = _turnKeys[turn.startMessageId]?.currentContext;
-      if (target != null && target.mounted) {
+      if (target != null && target.mounted) break;
+      final estimate = _listController.offsetOfIndex(turn.startIndex);
+      final pixels = widget.controller.hasClients
+          ? widget.controller.position.pixels
+          : null;
+      final noChange =
+          estimate != null &&
+          lastEstimate != null &&
+          (estimate - lastEstimate).abs() < 0.5 &&
+          pixels != null &&
+          lastPixels != null &&
+          (pixels - lastPixels).abs() < 0.5;
+      if (estimate != null) {
+        _listController.jumpToIndex(
+          turn.startIndex,
+          viewportAlignment: _jumpAlignment,
+        );
+      }
+      await _nextJumpFrame();
+      if (!mounted || epoch != _jumpEpoch) return;
+      lastEstimate = estimate;
+      lastPixels = pixels;
+      stalled = noChange && !_hasLoadingBody ? stalled + 1 : 0;
+      if (stalled >= 8) break;
+    }
+    if (!mounted || epoch != _jumpEpoch || !_canKeepJumping) return;
+
+    // 第二步：目标建出来后对齐并盯住它。附近旧回复补全正文会改变上方高度；
+    // 高度变稳且目标连续几帧仍在视口上方，才算真正到位。
+    var stableFrames = 0;
+    for (var frame = 0; frame < maxFrames; frame++) {
+      if (!mounted || epoch != _jumpEpoch || !_canKeepJumping) return;
+      final target = _turnKeys[turn.startMessageId]?.currentContext;
+      if (target == null || !target.mounted) {
+        stableFrames = 0;
+        final estimate = _listController.offsetOfIndex(turn.startIndex);
+        if (estimate == null) return;
+        final pixels = widget.controller.hasClients
+            ? widget.controller.position.pixels
+            : null;
+        final noChange =
+            lastEstimate != null &&
+            (estimate - lastEstimate).abs() < 0.5 &&
+            pixels != null &&
+            lastPixels != null &&
+            (pixels - lastPixels).abs() < 0.5;
+        lastEstimate = estimate;
+        lastPixels = pixels;
+        stalled = noChange && !_hasLoadingBody ? stalled + 1 : 0;
+        if (stalled >= 8) return;
+        _listController.jumpToIndex(
+          turn.startIndex,
+          viewportAlignment: _jumpAlignment,
+        );
+        await _nextJumpFrame();
+        continue;
+      }
+      if (!_turnIsAligned(target)) {
+        stableFrames = 0;
         await Scrollable.ensureVisible(
           target,
-          alignment: 0.05,
+          alignment: _jumpAlignment,
           duration: AppMotion.medium,
           curve: AppMotion.emphasized,
         );
-        return;
+        if (!mounted || epoch != _jumpEpoch) return;
+        await _nextJumpFrame();
+        continue;
       }
-      _listController.jumpToIndex(turn.startIndex, viewportAlignment: 0.05);
-      await WidgetsBinding.instance.endOfFrame;
-      if (!mounted || epoch != _jumpEpoch) return;
+      if (_hasLoadingBody) {
+        stableFrames = 0;
+        await _nextJumpFrame();
+        continue;
+      }
+      stableFrames++;
+      if (stableFrames >= 3) return;
+      await _nextJumpFrame();
     }
-    final target = _turnKeys[turn.startMessageId]?.currentContext;
-    if (target != null && target.mounted) {
-      await Scrollable.ensureVisible(
-        target,
-        alignment: 0.05,
-        duration: AppMotion.medium,
-        curve: AppMotion.emphasized,
-      );
-    }
+  }
+
+  bool get _canKeepJumping {
+    if (!widget.controller.hasClients) return false;
+    final position = widget.controller.position;
+    // 手动拖动 / 滚动接管后不再抢回位置；程序触发的跳转和对齐不会被当成手动滚动。
+    return position is! ScrollPositionWithSingleContext ||
+        position.userScrollDirection == ScrollDirection.idle;
+  }
+
+  bool get _hasLoadingBody =>
+      _store.messages.any((m) => _store.isLoadingBody(m.id));
+
+  Future<void> _nextJumpFrame() async {
+    WidgetsBinding.instance.scheduleFrame();
+    await WidgetsBinding.instance.endOfFrame;
+  }
+
+  bool _turnIsAligned(BuildContext target) {
+    if (!widget.controller.hasClients) return false;
+    final box = target.findRenderObject();
+    if (box is! RenderBox || !box.attached || !box.hasSize) return false;
+    final viewport = RenderAbstractViewport.maybeOf(box);
+    if (viewport == null) return false;
+    final position = widget.controller.position;
+    final top = viewport.getOffsetToReveal(box, 0).offset - position.pixels;
+    return top >= -1.0 && top <= position.viewportDimension * 0.12;
   }
 
   @override
@@ -1796,19 +1949,13 @@ class _MessageQuickNavigatorState extends State<_MessageQuickNavigator> {
                 Colors.black,
                 Colors.transparent,
               ],
-              stops: [
-                0,
-                fade / railHeight,
-                1 - fade / railHeight,
-                1,
-              ],
+              stops: [0, fade / railHeight, 1 - fade / railHeight, 1],
             ).createShader(rect),
             child: marks,
           );
         }
 
-        final previewLeft =
-            kAiQuickNavRailInset + kAiQuickNavRailWidth + 6;
+        final previewLeft = kAiQuickNavRailInset + kAiQuickNavRailWidth + 6;
         final previewWidth = math.max(
           120.0,
           math.min(300.0, constraints.maxWidth - previewLeft - 12),
@@ -2185,7 +2332,7 @@ class _ConversationAppBar extends StatelessWidget
     implements PreferredSizeWidget {
   final AiWorkspaceStore store;
 
-  /// 给「上下文与状态」面板用的入口（可空）。
+  /// 给「工作台信息」面板用的入口（可空）。
   ///
   /// **只在第三栏铺不开时给**（< 1200px）：那个宽度下右侧栏不存在，不补这个按钮
   /// 时 Comfy 状态整块内容在界面上无法访问。
@@ -2277,8 +2424,8 @@ class _ConversationAppBar extends StatelessWidget
             if (onShowStatus != null)
               const MenuOption(
                 value: 'context',
-                icon: Icons.dns_outlined,
-                label: '上下文与状态',
+                icon: Icons.info_outline,
+                label: '工作台信息',
               ),
             if (onPickWorkflow != null)
               const MenuOption(
@@ -3828,7 +3975,8 @@ class _ToolCallCardState extends State<_ToolCallCard> {
     // 2026-12-12：工具卡 / 提问卡原来是"`surface` 底 + 语义色 50%~55% 的半透明描边"，
     // 那是 `ui-conventions.md` §10 明令禁止的写法（透明描边在浅色里几乎看不见）。
     // 现在整张卡走 `raised` 角色（卡片 / 浮层的同一档），状态只体现在
-    // 首行图标与文字的颜色上 —— 不另画一条边。
+    // 首行图标与文字的颜色上；深浅两套主题都不另画边界 —— 浅色下也不沿用
+    // `raisedBox` 默认的描边。
     final color = switch (call.status) {
       AiToolCallStatus.ok => AppColors.ofTheme(theme).success,
       AiToolCallStatus.pendingApproval => theme.colorScheme.tertiary,
@@ -3839,10 +3987,12 @@ class _ToolCallCardState extends State<_ToolCallCard> {
 
     final nativeBody = _buildToolBody(context, theme, call, color);
     Widget shell(Widget child) => Container(
+      key: const Key('ai-tool-card-shell'),
       padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
       decoration: AppSurfaces.raisedBox(
         theme,
         borderRadius: AppShapes.of(context).smallRadius,
+        bordered: false,
       ),
       child: child,
     );
@@ -4852,7 +5002,9 @@ class _ReasoningPanelState extends State<_ReasoningPanel> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.labelSmall?.copyWith(
-                        color: theme.colorScheme.outline.withValues(alpha: 0.85),
+                        color: theme.colorScheme.outline.withValues(
+                          alpha: 0.85,
+                        ),
                       ),
                     ),
                   ),
@@ -6009,13 +6161,15 @@ class _ComposerState extends State<_Composer> {
     // 这样键盘高度怎么变，输入区都不会顶到 AppBar 上；超出这个行数时
     // 文本在**输入框内部**滚动。
     final inputMax = _inputMaxLines;
-    // 输入框的描边：输入框与下面这层底盘同取 [AppSurfaces.fill]，色差为零 ——
-    // 主题里的输入框是不画线的 filled 变体（只靠底色读出"凹槽"），在这里就
-    // 只剩一块平板，看不出输入框从哪开始。线色取 `dividerColor`，与同一排
-    // 44 高的描边控件同一个色号，不新开一种线色。
+    // 输入区的底盘取 [AppSurfaces.fill]，输入框自己取 [AppSurfaces.inputFill]：
+    // 浅色下输入框是白底，描边沿用主题的 outline；深色下两者同档、主题不画线，
+    // 所以这里补一条 `dividerColor`（与同一排 44 高的描边控件同一个色号）。
     final inputBorder = OutlineInputBorder(
       borderRadius: AppShapes.of(context).extraSmallRadius,
-      borderSide: BorderSide(color: theme.dividerColor),
+      borderSide: BorderSide(
+        color:
+            AppSurfaces.inputOutline(theme.colorScheme) ?? theme.dividerColor,
+      ),
     );
 
     return Container(
@@ -8616,24 +8770,27 @@ class _Badge extends StatelessWidget {
 ///  - 最近提交的任务（状态、耗时、产物数）。
 ///
 /// 没有活动时**整块不占位** —— 右侧栏本来就窄，闲着的时候不该被一张空卡片吃掉高度。
+bool _comfyProgressHasContent(AiWorkspaceStore store) {
+  final jobs = store.comfyJobs;
+  return jobs.hasActivity ||
+      jobs.submissions.any((s) => !s.isActive) ||
+      !jobs.comfyReachable ||
+      store.comfyJobsError != null;
+}
+
 class _ComfyProgress extends StatelessWidget {
   final AiWorkspaceStore store;
-  const _ComfyProgress({required this.store});
+  final Widget? dragHandle;
+  const _ComfyProgress({required this.store, this.dragHandle});
 
   @override
   Widget build(BuildContext context) {
-    final jobs = store.comfyJobs;
-    final recent = jobs.submissions.where((s) => !s.isActive).take(2);
-    if (!jobs.hasActivity &&
-        recent.isEmpty &&
-        jobs.comfyReachable &&
-        store.comfyJobsError == null) {
-      return const SizedBox.shrink();
-    }
+    if (!_comfyProgressHasContent(store)) return const SizedBox.shrink();
     return _comfyProgressA2uiBody(
       store: store,
       onInterrupt: () => unawaited(_interrupt(context)),
       fallback: _buildNative(context),
+      dragHandle: dragHandle,
     );
   }
 
@@ -8673,6 +8830,10 @@ class _ComfyProgress extends StatelessWidget {
           children: [
             Row(
               children: [
+                if (dragHandle != null) ...[
+                  dragHandle!,
+                  const SizedBox(width: 2),
+                ],
                 Icon(
                   jobs.hasActivity
                       ? Icons.play_circle_outline
@@ -8683,8 +8844,14 @@ class _ComfyProgress extends StatelessWidget {
                       : theme.colorScheme.outline,
                 ),
                 const SizedBox(width: 6),
-                Text('实时进度', style: theme.textTheme.labelLarge),
-                const Spacer(),
+                Flexible(
+                  child: Text(
+                    '实时进度',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelLarge,
+                  ),
+                ),
                 if (jobs.queuePending > 0)
                   Text(
                     '队列 ${jobs.queuePending}',
@@ -8916,11 +9083,12 @@ class _SubmissionRow extends StatelessWidget {
 ///  * 点完**按返回值如实更新**：`accepted=false` 时那行不许消失，还要说清"桌面没接受"。
 class _PendingApprovals extends StatefulWidget {
   final AiWorkspaceStore store;
+  final Widget? dragHandle;
 
   /// 一屏最多画几条（剩下的折成一行"还有 N 条"）。
   static const maxVisible = 5;
 
-  const _PendingApprovals({required this.store});
+  const _PendingApprovals({required this.store, this.dragHandle});
 
   @override
   State<_PendingApprovals> createState() => _PendingApprovalsState();
@@ -8976,30 +9144,27 @@ class _PendingApprovalsState extends State<_PendingApprovals> {
     final hidden = approvals.length - visible.length;
     final fallback = _buildNative(context, visible, hidden, error);
 
-    return Padding(
-      // 间距放在这里面：空的时候整块（含间距）一起消失
-      padding: const EdgeInsets.only(bottom: 10),
-      child: _PanelCard(
-        key: const Key('ai-panel-card-pending'),
-        // 条数只在**真有**待办时显示：列表空着的时候这一行整块只因"拉不到"而存在，
-        // 那时写一个"0 条"既没意义，又和右侧栏别处的条数（长期记忆的"N 条"）撞脸。
-        header: M3TitleRow(
-          title: '待审批',
-          detail: approvals.isEmpty ? null : '${approvals.length} 项待批',
-        ),
-        children: [
-          _pendingApprovalsA2uiBody(
-            error: error,
-            approvals: visible,
-            hidden: hidden,
-            message: _message,
-            failed: _failed,
-            busyCallId: _busyCallId,
-            onResolve: _resolveFromA2ui,
-            fallback: fallback,
-          ),
-        ],
+    return _PanelCard(
+      key: const Key('ai-panel-card-pending'),
+      // 条数只在**真有**待办时显示：列表空着的时候这一行整块只因"拉不到"而存在，
+      // 那时写一个"0 条"既没意义，又和右侧栏别处的条数（长期记忆的"N 条"）撞脸。
+      header: M3TitleRow(
+        title: '待审批',
+        detail: approvals.isEmpty ? null : '${approvals.length} 项待批',
+        leading: widget.dragHandle,
       ),
+      children: [
+        _pendingApprovalsA2uiBody(
+          error: error,
+          approvals: visible,
+          hidden: hidden,
+          message: _message,
+          failed: _failed,
+          busyCallId: _busyCallId,
+          onResolve: _resolveFromA2ui,
+          fallback: fallback,
+        ),
+      ],
     );
   }
 

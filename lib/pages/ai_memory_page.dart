@@ -30,6 +30,8 @@ class _AiMemoryPageState extends State<AiMemoryPage> {
   final Set<int> _selected = {};
 
   bool _rawMode = false;
+  /// 列表视图的筛选：false = 全部记忆；true = 待复核（2026-12-23）。
+  bool _reviewOnly = false;
 
   @override
   void initState() {
@@ -196,7 +198,28 @@ class _AiMemoryPageState extends State<AiMemoryPage> {
                 ),
               ),
             ),
-            Expanded(child: _buildList(store, theme)),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: SegmentedButton<bool>(
+                  key: const Key('ai-memory-review-toggle'),
+                  segments: const [
+                    ButtonSegment(value: false, label: Text('全部')),
+                    ButtonSegment(value: true, label: Text('待复核')),
+                  ],
+                  selected: {_reviewOnly},
+                  onSelectionChanged: (values) =>
+                      setState(() => _reviewOnly = values.first),
+                  showSelectedIcon: false,
+                ),
+              ),
+            ),
+            Expanded(
+              child: _reviewOnly
+                  ? _buildReviewList(store, theme)
+                  : _buildList(store, theme),
+            ),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
               child: Row(
@@ -339,6 +362,92 @@ class _AiMemoryPageState extends State<AiMemoryPage> {
     );
   }
 
+  /// 「待复核」：只列日期、内容、证据与两个动作（确认 / 删掉）。
+  ///
+  /// 不显示"这是 AI 记的、还没核过"这类解释文字 —— 标题与动作本身已经说清。
+  Widget _buildReviewList(AiWorkspaceStore store, ThemeData theme) {
+    final q = _search.text.trim().toLowerCase();
+    final rows = store.memory.review
+        .where(
+          (row) =>
+              q.isEmpty ||
+              row.date.toLowerCase().contains(q) ||
+              row.content.toLowerCase().contains(q) ||
+              row.evidence.toLowerCase().contains(q),
+        )
+        .toList(growable: false);
+    if (rows.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 24, 16, 0),
+        child: Text(
+          store.memory.review.isEmpty
+              ? '没有待复核的记忆。'
+              : '没有匹配「${_search.text.trim()}」的待复核记忆。',
+          style: theme.textTheme.labelSmall?.copyWith(
+            color: theme.colorScheme.outline,
+          ),
+        ),
+      );
+    }
+    return ListView.builder(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      itemCount: rows.length,
+      itemBuilder: (context, i) {
+        final row = rows[i];
+        final muted = theme.textTheme.labelSmall?.copyWith(
+          color: theme.colorScheme.outline,
+        );
+        return Padding(
+          key: Key('ai-memory-review-${row.index}'),
+          padding: const EdgeInsets.symmetric(vertical: 2),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(row.content, style: theme.textTheme.bodySmall),
+                      const SizedBox(height: 2),
+                      Text(row.date, style: muted),
+                      if (row.evidence.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text('证据：${row.evidence}', style: muted),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              TextButton(
+                onPressed: store.memoryBusy
+                    ? null
+                    : () => _confirmOne(store, row.index),
+                child: const Text('确认'),
+              ),
+              TextButton(
+                onPressed: store.memoryBusy
+                    ? null
+                    : () => _deleteOne(store, row.index),
+                style: TextButton.styleFrom(
+                  foregroundColor: theme.colorScheme.error,
+                ),
+                child: const Text('删掉'),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _confirmOne(AiWorkspaceStore store, int index) async {
+    final result = await store.confirmMemoryEntries([index]);
+    if (!mounted) return;
+    _snack(result.message, error: !result.ok);
+  }
+
   Future<void> _add(AiWorkspaceStore store) async {
     final text = _entry.text.trim();
     if (text.isEmpty) return;
@@ -474,7 +583,7 @@ class _EditMemoryDialogState extends State<_EditMemoryDialog> {
           maxLines: 8,
           decoration: const InputDecoration(
             border: OutlineInputBorder(),
-            helperText: '格式：- [日期] [实测|推测|偏好] 正文 [证据: …]',
+            helperText: '格式：- [日期] [实测|偏好] 正文 [证据: …]',
           ),
         ),
       ),

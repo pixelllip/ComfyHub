@@ -92,131 +92,176 @@ class _ContextPanelState extends State<_ContextPanel> {
     final theme = Theme.of(context);
     // 这里 watch 一次：右侧栏要跟着"实时进度"（AI 提交的任务）自动刷新
     final store = context.watch<AiWorkspaceStore>();
-
-    // 右侧栏每一块**各自一个卡片容器**，统一走 [_PanelCard] 的外观与标题行。
-    // 卡片自上而下按重要性排序：要人动手的 / 正在发生的排前面，静态资料入口沉底。
-    // 全部走 `SliverList` 懒构建，窗口矮时只创建可见的卡片。
-    return CustomScrollView(
-      slivers: [
-        SliverPadding(
-          padding: const EdgeInsets.fromLTRB(10, 12, 10, 10),
-          sliver: SliverList.list(
-            children: [
-              // 跨端待审批（M5）：**有人等你点批准**放在最上面（比进度更需要动手），
-              // 手机排上来的提交就在这里露面。只有桌面画它：手机上审批归桌面，
-              // 给一个点了没用的按钮不如不给。
-              // 它自己负责"没有待办时整块不占位"（含下面那道间距），所以这里不另加 SizedBox。
-              if (!store.isLocal) _PendingApprovals(store: store),
-              // 实时进度：AI 提交的任务 / ComfyUI 队列，
-              // 提交后无需切换到 ComfyUI 即可查看运行进度。
-              _ComfyProgress(store: store),
-              const SizedBox(height: 10),
-              // 会话状态（S2）：AI 跨轮次保留的当前任务 / 计划，只读。
-              // 它比 ComfyUI 的连通性更贴近当前对话，所以排在 ComfyUI 上面。
-              // 手机上不画：状态文件在桌面，这条端点也只服务桌面会话。
-              if (!store.isLocal) ...[
-                _PanelCard(
-                  key: const Key('ai-panel-card-session-state'),
-                  children: [_SessionStatePanel(store: store)],
-                ),
-                const SizedBox(height: 10),
-              ],
-              // 「ComfyUI」右边就是刷新按钮：它刷新的是 ComfyUI 状态，
-              // 此前位于"上下文"标题右侧，显示为刷新整个面板。
-              _PanelCard(
-                key: const Key('ai-panel-card-comfy'),
-                header: M3TitleRow(
-                  title: 'ComfyUI',
-                  trailing: M3IconAction(
-                    key: const Key('ai-comfy-refresh'),
-                    icon: Icons.refresh,
-                    tooltip: '刷新 ComfyUI 状态',
-                    onPressed: _loading ? null : _refresh,
-                    iconSize: 20,
-                    compact: true,
-                  ),
-                ),
-                children: [
-                  _comfyStatusA2uiBody(
-                    loading: _loading,
-                    error: _error ?? '',
-                    status: _status,
-                    fallback: _buildComfyStatusNative(theme),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-            ],
-          ),
-        ),
-        // 「Skills 与长期记忆」只留一个**折叠入口**（2026-12-08）。
-        // 这两份都不是实时信息：Skills 可数十条、长期记忆上限 100 条，常驻侧栏会把
-        // 实时进度与会话状态挤到看不见的地方。列表与编辑搬进独立窗口
-        // （`AiResourcesPage`，走 `DetailWindowManager.openAiResources`）。
-        // Skills / 长期记忆：各一张卡片，**不展开**，右上角一个跳转按钮进独立窗口
-        //（2026-12-08 用户定稿：列表与编辑都在窗口里，侧栏只留入口）。
-        SliverPadding(
-          padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
-          sliver: SliverToBoxAdapter(
-            child: _PanelCard(
-              key: const Key('ai-panel-card-skills'),
-              header: M3TitleRow(
-                title: 'Skills',
-                detail: store.skills.isEmpty
-                    ? null
-                    : '${store.skills.length} 个',
-                trailing: M3IconAction(
-                  key: const Key('ai-skills-open'),
-                  icon: Icons.open_in_new,
-                  tooltip: '打开 Skills 管理窗口',
-                  onPressed: () => _openResource(AiResourceSection.skills),
-                  iconSize: 20,
-                  compact: true,
-                ),
-              ),
-              children: [
-                if (store.skillsError != null)
-                  Text(
-                    store.skillsError!,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.error,
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ),
-        SliverPadding(
-          padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
-          sliver: SliverToBoxAdapter(
-            child: _PanelCard(
-              key: const Key('ai-panel-card-memory'),
-              header: M3TitleRow(
-                title: '长期记忆',
-                detail: '${store.memory.entryCount} 条',
-                trailing: M3IconAction(
-                  key: const Key('ai-memory-open'),
-                  icon: Icons.open_in_new,
-                  tooltip: '打开长期记忆管理窗口',
-                  onPressed: () => _openResource(AiResourceSection.memory),
-                  iconSize: 20,
-                  compact: true,
-                ),
-              ),
-              children: [
-                if (store.memoryError != null)
-                  Text(
-                    store.memoryError!,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.error,
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ),
-      ],
+    final order = context.select<SettingsStore, List<String>>(
+      (settings) => settings.aiContextCardOrder,
     );
+    final visible = <String>[
+      for (final id in order)
+        if (_contextCardVisible(id, store)) id,
+    ];
+    return ReorderableListView.builder(
+      key: const Key('ai-context-card-list'),
+      padding: const EdgeInsets.fromLTRB(10, 12, 10, 10),
+      buildDefaultDragHandles: false,
+      itemCount: visible.length,
+      onReorderItem: _onReorderItem,
+      itemBuilder: (context, index) {
+        final id = visible[index];
+        final handle = _SidebarDragHandle(
+          key: ValueKey('ai-context-drag-$id'),
+          index: index,
+          label: _contextCardLabel(id),
+        );
+        return Padding(
+          key: ValueKey('ai-context-item-$id'),
+          padding: const EdgeInsets.only(bottom: 10),
+          child: _contextCard(context, theme, store, id, handle),
+        );
+      },
+    );
+  }
+
+  bool _contextCardVisible(String id, AiWorkspaceStore store) => switch (id) {
+    'pending' =>
+      !store.isLocal &&
+          (store.pendingOverview.approvals.isNotEmpty ||
+              store.pendingError != null),
+    'progress' => _comfyProgressHasContent(store),
+    'session-state' => !store.isLocal,
+    _ => true,
+  };
+
+  String _contextCardLabel(String id) => switch (id) {
+    'pending' => '待审批',
+    'progress' => '实时进度',
+    'session-state' => '会话状态',
+    'comfy' => 'ComfyUI',
+    'skills' => 'Skills',
+    'memory' => '长期记忆',
+    _ => id,
+  };
+
+  Widget _contextCard(
+    BuildContext context,
+    ThemeData theme,
+    AiWorkspaceStore store,
+    String id,
+    Widget handle,
+  ) {
+    switch (id) {
+      case 'pending':
+        return _PendingApprovals(store: store, dragHandle: handle);
+      case 'progress':
+        return _ComfyProgress(store: store, dragHandle: handle);
+      case 'session-state':
+        return _PanelCard(
+          key: const Key('ai-panel-card-session-state'),
+          children: [_SessionStatePanel(store: store, dragHandle: handle)],
+        );
+      case 'comfy':
+        return _PanelCard(
+          key: const Key('ai-panel-card-comfy'),
+          header: M3TitleRow(
+            title: 'ComfyUI',
+            leading: handle,
+            trailing: M3IconAction(
+              key: const Key('ai-comfy-refresh'),
+              icon: Icons.refresh,
+              tooltip: '刷新 ComfyUI 状态',
+              onPressed: _loading ? null : _refresh,
+              iconSize: 20,
+              compact: true,
+            ),
+          ),
+          children: [
+            _comfyStatusA2uiBody(
+              loading: _loading,
+              error: _error ?? '',
+              status: _status,
+              fallback: _buildComfyStatusNative(theme),
+            ),
+          ],
+        );
+      case 'skills':
+        return _PanelCard(
+          key: const Key('ai-panel-card-skills'),
+          header: M3TitleRow(
+            title: 'Skills',
+            leading: handle,
+            detail: store.skills.isEmpty ? null : '${store.skills.length} 个',
+            trailing: M3IconAction(
+              key: const Key('ai-skills-open'),
+              icon: Icons.open_in_new,
+              tooltip: '打开 Skills 管理窗口',
+              onPressed: () => _openResource(AiResourceSection.skills),
+              iconSize: 20,
+              compact: true,
+            ),
+          ),
+          children: [
+            if (store.skillsError != null)
+              Text(
+                store.skillsError!,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.error,
+                ),
+              ),
+          ],
+        );
+      case 'memory':
+        return _PanelCard(
+          key: const Key('ai-panel-card-memory'),
+          header: M3TitleRow(
+            title: '长期记忆',
+            leading: handle,
+            detail: '${store.memory.entryCount} 条',
+            trailing: M3IconAction(
+              key: const Key('ai-memory-open'),
+              icon: Icons.open_in_new,
+              tooltip: '打开长期记忆管理窗口',
+              onPressed: () => _openResource(AiResourceSection.memory),
+              iconSize: 20,
+              compact: true,
+            ),
+          ),
+          children: [
+            if (store.memoryError != null)
+              Text(
+                store.memoryError!,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.error,
+                ),
+              ),
+          ],
+        );
+      default:
+        return const SizedBox.shrink();
+    }
+  }
+
+  void _onReorderItem(int oldIndex, int newIndex) {
+    final store = context.read<AiWorkspaceStore>();
+    final settings = context.read<SettingsStore>();
+    final order = settings.aiContextCardOrder;
+    final visible = <String>[
+      for (final id in order)
+        if (_contextCardVisible(id, store)) id,
+    ];
+    if (oldIndex < 0 ||
+        oldIndex >= visible.length ||
+        newIndex < 0 ||
+        newIndex >= visible.length ||
+        oldIndex == newIndex) {
+      return;
+    }
+    final moved = visible.removeAt(oldIndex);
+    visible.insert(newIndex, moved);
+    final visibleSet = visible.toSet();
+    var i = 0;
+    final merged = <String>[
+      for (final id in order) visibleSet.contains(id) ? visible[i++] : id,
+    ];
+    unawaited(settings.setAiContextCardOrder(merged));
   }
 
   Widget _buildComfyStatusNative(ThemeData theme) {
@@ -268,6 +313,47 @@ class _ContextPanelState extends State<_ContextPanel> {
             AiResourceSection.skills => const AiSkillsPage(),
             AiResourceSection.memory => const AiMemoryPage(),
           },
+        ),
+      ),
+    );
+  }
+}
+
+/// 侧栏卡片的拖动把手：只包住这一小块，按钮与正文仍各自接手势。
+class _SidebarDragHandle extends StatelessWidget {
+  final int index;
+  final String label;
+
+  const _SidebarDragHandle({
+    super.key,
+    required this.index,
+    required this.label,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return ReorderableDragStartListener(
+      index: index,
+      child: Tooltip(
+        message: '拖动调整「$label」的位置',
+        child: MouseRegion(
+          cursor: SystemMouseCursors.grab,
+          child: Semantics(
+            button: true,
+            label: '拖动调整$label的位置',
+            child: SizedBox(
+              width: 20,
+              height: 28,
+              child: Center(
+                child: Icon(
+                  Icons.drag_indicator,
+                  size: 18,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -335,8 +421,9 @@ class _KV extends StatelessWidget {
 /// A2UI 不可用时退回同一份数据的原生分区（见 `ai_home_state_surface.dart`）。
 class _SessionStatePanel extends StatefulWidget {
   final AiWorkspaceStore store;
+  final Widget? dragHandle;
 
-  const _SessionStatePanel({required this.store});
+  const _SessionStatePanel({required this.store, this.dragHandle});
 
   @override
   State<_SessionStatePanel> createState() => _SessionStatePanelState();
@@ -481,6 +568,7 @@ class _SessionStatePanelState extends State<_SessionStatePanel> {
         M3TitleRow(
           title: '会话状态',
           detail: state.isEmpty ? '空' : summary,
+          leading: widget.dragHandle,
           trailing: store.sessionStateBusy
               ? const SizedBox(
                   width: M3TitleRow.height - M3TitleRow.gap,

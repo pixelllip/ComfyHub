@@ -206,7 +206,8 @@ class AppShapes extends ThemeExtension<AppShapes> {
 ///   * [sidebar]    —— 与正文并排的二级面板（会话列表、设置分类栏、集合面板）；
 ///   * [content]    —— 正文 / 页面主体；
 ///   * [raised]     —— 浮在页面上的面：卡片、对话框、菜单、底部面板、搜索条、横幅；
-///   * [fill]       —— 嵌在面里的那一层底：输入框、分组容器、代码块、元信息小格。
+///   * [fill]       —— 嵌在面里的那一层底：分组容器、代码块、元信息小格。
+///   * [inputFill]  —— 输入框自己的底：浅色取最亮一档（白），深色同 [fill]。
 ///
 /// 判据是**分区承担什么职责**，不是"哪一块看起来更高"。同一页里相邻两块的
 /// 底色必须不同；隔了一层的两块可以回到同一档。
@@ -244,7 +245,7 @@ class AppSurfaces {
       ? scheme.surfaceContainerLowest
       : scheme.surfaceContainerHigh;
 
-  /// 嵌在面里的那一层底：输入框、分组容器、代码块、元信息小格。离正文 2 步。
+  /// 嵌在面里的那一层底：分组容器、代码块、元信息小格。离正文 2 步。
   ///
   /// 两套主题都取 `Container`，与 [raised] 相差 5~6 个 tone：
   ///   * 浅色：`Container`(94) 比白卡(100) 深，读作凹槽；
@@ -253,6 +254,20 @@ class AppSurfaces {
   /// ⚠ 不要再用 `Highest.withValues(alpha: 0.3~0.6)` 自己去叠：叠出来的值在浅色
   /// 白卡上只差 2~5 tone，边界直接消失（2026-11-16 审计）。
   static Color fill(ColorScheme scheme) => scheme.surfaceContainer;
+
+  /// 输入框的底色。
+  ///
+  /// 浅色固定取最亮一档（白），不随动态取色染成种子色；白底压在白卡上时
+  /// 还要靠 [inputOutline] 的描边界定输入区。深色保持和 [fill] 同档。
+  static Color inputFill(ColorScheme scheme) =>
+      scheme.brightness == Brightness.light
+      ? scheme.surfaceContainerLowest
+      : scheme.surfaceContainer;
+
+  /// 输入框未聚焦时的描边色：浅色取 [ColorScheme.outline]，深色不画线
+  /// （深色输入框的底色与承载面已有足够色差）。
+  static Color? inputOutline(ColorScheme scheme) =>
+      scheme.brightness == Brightness.light ? scheme.outline : null;
 
   /// [raised] 的描边：**算出来的**，不是"浅色才有"。
   ///
@@ -297,12 +312,16 @@ class AppSurfaces {
   ///
   /// 手写 `BoxDecoration(color: ...)` 的调用点十有八九会漏掉描边，
   /// 结果就是浅色下白卡压白页、只剩一圈几乎看不出的色差。
+  ///
+  /// [bordered] 默认 true；只有工具卡壳传 false —— 工具调用嵌在助手气泡里，
+  /// 深浅两套主题都不另画边界，只保留 [raised] 底色。
   static BoxDecoration raisedBox(
     ThemeData theme, {
     BorderRadius? borderRadius,
+    bool bordered = true,
   }) {
     final scheme = theme.colorScheme;
-    final border = raisedBorder(scheme);
+    final border = bordered ? raisedBorder(scheme) : null;
     return BoxDecoration(
       color: raised(scheme),
       borderRadius: borderRadius,
@@ -310,7 +329,7 @@ class AppSurfaces {
     );
   }
 
-  /// **嵌在另一块抬起面上的卡片**（例如气泡里的提问卡 / 工具卡）。
+  /// **嵌在另一块抬起面上的卡片**（例如气泡里的提问卡 / 记录卡）。
   ///
   /// 这类卡与它的父面**同色**（都是 [raised]），[raisedBox] 的对比度判据
   /// 在这里永远得出"不用画线"—— 深色下它就真的没有边界了（2026-12-12 用户：
@@ -620,7 +639,8 @@ class AppTheme {
     //   · [line] —— 分隔线 / 卡片描边 / 菜单描边。直接用 `outlineVariant`，
     //     与 M3 的 divider 角色一致（以前压到 0.55 是为了深色下不抢戏，
     //     M3 的 outlineVariant 本来就是按主题调好的低对比色）。
-    //   · [fill] —— 输入框、分组容器那种"嵌在面里的底"，见 [AppSurfaces.fill]。
+    //   · [fill] —— 分组容器那种"嵌在面里的底"，见 [AppSurfaces.fill]；
+    //     输入框单独走 [AppSurfaces.inputFill]（浅色白底，深色同 fill）。
     //
     //  ⚠ **层次一律用色彩表达，不用 `elevation`**：阴影是每帧都要重绘的一笔，
     //    而卡片 / 缩略图在画廊、预设、标签页里是几十上百份叠在一起。
@@ -629,8 +649,16 @@ class AppTheme {
     //    elevation 把 primary 叠上去，那才是"越浮越紫"的来源）。
     // -------------------------------------------------------------------------
     final line = scheme.outlineVariant;
-    // 嵌在面里的那一层底（输入框 / 分组容器 / 代码块），两套主题各取自己那一档。
+    // 嵌在面里的那一层底（分组容器 / 代码块），两套主题各取自己那一档。
     final fill = AppSurfaces.fill(scheme);
+    // 输入框自己的底：浅色白底 + outline 描边，深色沿用 fill、不画线。
+    final inputOutline = AppSurfaces.inputOutline(scheme);
+    final inputBorder = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(AppShapes.standard.extraSmall),
+      borderSide: inputOutline == null
+          ? BorderSide.none
+          : BorderSide(color: inputOutline),
+    );
     // 浮起来的面的底色 / 描边：浅色白卡要一条线，深色色差够、不画线。
     // 判断在 [AppSurfaces.raisedBorder] 里按对比度算，这里只取结果。
     final raised = AppSurfaces.raised(scheme);
@@ -733,18 +761,13 @@ class AppTheme {
       ),
 
       // 输入框：M3 的 filled 变体（4 圆角）+ **可见的焦点环**。
-      // 键盘 Tab 进入时除光标外需要有焦点提示。
+      // 浅色底取白，未聚焦时补一条 outline 描边，白底压在白卡上也能看出输入区；
+      // 深色沿用 fill 且不画线。键盘 Tab 进入时除光标外需要有焦点提示。
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: fill,
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(AppShapes.standard.extraSmall),
-          borderSide: BorderSide.none,
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(AppShapes.standard.extraSmall),
-          borderSide: BorderSide.none,
-        ),
+        fillColor: AppSurfaces.inputFill(scheme),
+        border: inputBorder,
+        enabledBorder: inputBorder,
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(AppShapes.standard.extraSmall),
           borderSide: BorderSide(color: scheme.primary, width: 2),

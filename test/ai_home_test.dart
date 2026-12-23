@@ -205,30 +205,32 @@ MockClient _fakeBackend({
             'doneSteps': 0,
           };
     } else if (path == '/api/ai/conversations/$conversationId/messages') {
-      body = historyMessages ?? [
-        {
-          'id': 'u1',
-          'conversationId': conversationId,
-          'seq': 1,
-          'role': 'user',
-          'status': 'complete',
-          'text': '你好',
-          'parts': <Object>[],
-        },
-        {
-          'id': failFirstRun && runCount < 2 ? 'a1' : 'a2',
-          'conversationId': conversationId,
-          'seq': 2,
-          'role': 'assistant',
-          'status': failFirstRun && runCount < 2 ? 'failed' : 'complete',
-          'text': failFirstRun && runCount < 2 ? '' : '你好，我是假模型',
-          'usage': failFirstRun && runCount < 2
-              ? null
-              : (usage ?? const {'inputTokens': 120, 'outputTokens': 30}),
-          'reasoningEffort': lastRunBody?['reasoningEffort'],
-          'parts': <Object>[],
-        },
-      ];
+      body =
+          historyMessages ??
+          [
+            {
+              'id': 'u1',
+              'conversationId': conversationId,
+              'seq': 1,
+              'role': 'user',
+              'status': 'complete',
+              'text': '你好',
+              'parts': <Object>[],
+            },
+            {
+              'id': failFirstRun && runCount < 2 ? 'a1' : 'a2',
+              'conversationId': conversationId,
+              'seq': 2,
+              'role': 'assistant',
+              'status': failFirstRun && runCount < 2 ? 'failed' : 'complete',
+              'text': failFirstRun && runCount < 2 ? '' : '你好，我是假模型',
+              'usage': failFirstRun && runCount < 2
+                  ? null
+                  : (usage ?? const {'inputTokens': 120, 'outputTokens': 30}),
+              'reasoningEffort': lastRunBody?['reasoningEffort'],
+              'parts': <Object>[],
+            },
+          ];
     } else if (path == '/api/prompts') {
       body = {
         'items': presets,
@@ -341,8 +343,9 @@ Future<Widget> buildAiHomePage({
   bool hangRuns = false,
   Map<String, dynamic>? sessionState,
   List<Map<String, dynamic>>? historyMessages,
+  Map<String, Object> prefs = const {},
 }) async {
-  SharedPreferences.setMockInitialValues({});
+  SharedPreferences.setMockInitialValues({...prefs});
   final settings = SettingsStore();
   await settings.load();
   final store = AiWorkspaceStore(
@@ -398,8 +401,7 @@ List<Map<String, dynamic>> _historyTurns({
     });
     final body = List.generate(
       responseLines,
-      (j) =>
-          '第$i轮回答第${j + 1}行：这里是一段用于撑长历史消息、验证快速导航与滚动定位的说明文字。',
+      (j) => '第$i轮回答第${j + 1}行：这里是一段用于撑长历史消息、验证快速导航与滚动定位的说明文字。',
     ).join('\n');
     out.add({
       'id': 'a$i',
@@ -439,6 +441,123 @@ List<Map<String, dynamic>> _historyConversationChoices(int messageCount) => [
         .toIso8601String(),
   },
 ];
+
+/// 带一张工具卡的历史会话（工具卡壳的边界回归用）。
+List<Map<String, dynamic>> _toolHistoryMessages() => [
+  {
+    'id': 'u1',
+    'conversationId': 'c1',
+    'seq': 1,
+    'role': 'user',
+    'status': 'complete',
+    'text': '读一下 a.md',
+    'parts': [
+      {'type': 'text', 'text': '读一下 a.md'},
+    ],
+  },
+  {
+    'id': 'a1',
+    'conversationId': 'c1',
+    'seq': 2,
+    'role': 'assistant',
+    'status': 'complete',
+    'text': '读完了。',
+    'parts': [
+      {
+        'type': 'tool_call',
+        'toolCallId': 'c1',
+        'jsonPayload': {
+          'name': 'read_file',
+          'arguments': '{"path":"a.md"}',
+          'reason': '先读一下 a.md',
+        },
+      },
+      {
+        'type': 'tool_result',
+        'toolCallId': 'c1',
+        'text': '# 标题\n正文',
+        'jsonPayload': {
+          'name': 'read_file',
+          'ok': true,
+          'elapsedMs': 42,
+          'approval': 'approved',
+        },
+      },
+      {'type': 'text', 'text': '读完了。'},
+    ],
+  },
+];
+
+List<Map<String, dynamic>> _toolHistoryConversations() => [
+  {
+    'id': 'c1',
+    'title': '历史对话',
+    'messageCount': 2,
+    'updatedAt': DateTime.now().toUtc().toIso8601String(),
+  },
+  {
+    'id': 'c2',
+    'title': '另一条',
+    'messageCount': 0,
+    'updatedAt': DateTime.now()
+        .toUtc()
+        .subtract(const Duration(minutes: 5))
+        .toIso8601String(),
+  },
+];
+
+/// 打开带工具卡的历史会话（首次加载落在空会话上，切出去再切回来才读消息）。
+Future<void> _pumpToolHistory(
+  WidgetTester tester,
+  Brightness brightness,
+) async {
+  tester.view.physicalSize = const Size(1200, 1000);
+  tester.view.devicePixelRatio = 1.0;
+  addTearDown(tester.view.reset);
+
+  await tester.pumpWidget(
+    await buildAiHomePage(
+      theme: AppTheme.build(brightness),
+      conversations: _toolHistoryConversations(),
+      historyMessages: _toolHistoryMessages(),
+    ),
+  );
+  await tester.pumpAndSettle();
+  final store = tester
+      .element(find.byType(AiHomePage))
+      .read<AiWorkspaceStore>();
+  await store.openConversation('c2');
+  await tester.pumpAndSettle();
+  await store.openConversation('c1');
+  await tester.pumpAndSettle();
+}
+
+/// 工具卡壳（A2UI 与原生退回共用）：底色仍取 `raised`，但不带边界；
+/// 浅色下助手气泡本身仍保留边界。
+void _expectToolCardBorderless(WidgetTester tester, Brightness brightness) {
+  final shellFinder = find.byKey(const Key('ai-tool-card-shell'));
+  expect(shellFinder, findsOneWidget, reason: '[${brightness.name}] 工具卡壳要能取到');
+  final shell = tester.widget<Container>(shellFinder);
+  final decoration = shell.decoration! as BoxDecoration;
+  final theme = Theme.of(tester.element(shellFinder));
+  expect(
+    decoration.color,
+    AppSurfaces.raised(theme.colorScheme),
+    reason: '[${brightness.name}] 工具卡壳底色仍与气泡同档',
+  );
+  expect(decoration.border, isNull, reason: '[${brightness.name}] 工具调用不加边界');
+
+  final bubbleFinder = find.byKey(const ValueKey('ai-bubble-a1')).first;
+  final bubble = tester.widget<Container>(bubbleFinder);
+  final bubbleDecoration = bubble.decoration! as BoxDecoration;
+  if (brightness == Brightness.light) {
+    expect(
+      bubbleDecoration.border,
+      isNotNull,
+      reason: '[light] 助手气泡本身仍保留边界，只取消工具卡的边界',
+    );
+  }
+}
 
 void main() {
   setUp(() {
@@ -507,10 +626,18 @@ void main() {
 
     await tester.tap(find.byTooltip('更多操作'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('上下文与状态'));
+    await tester.tap(find.text('工作台信息'));
     await tester.pumpAndSettle();
-    expect(find.text('上下文与状态'), findsOneWidget, reason: '入口名字要和面板内容一致');
+    expect(find.text('工作台信息'), findsOneWidget, reason: '入口名字要和面板内容一致');
     expect(find.text('ComfyUI'), findsWidgets, reason: '点开就能看到状态内容');
+    final scaffold = tester.state<ScaffoldState>(find.byType(Scaffold).first);
+    expect(scaffold.isEndDrawerOpen, isTrue, reason: '900~1199px 也以右侧栏呈现');
+    expect(find.byType(BottomSheet), findsNothing);
+    final pane = tester.getRect(find.byKey(const Key('ai-context-pane')));
+    expect(pane.right, closeTo(1000, 0.5), reason: '右侧栏贴着窗口右边');
+    expect(pane.top, 0);
+    expect(pane.bottom, 900, reason: '右侧栏铺满高度，不是底部弹层');
+    expect(pane.width, kAiContextPaneWidth);
   });
 
   testWidgets('≥1200px 有第三栏，就不必再占标题栏一个入口', (tester) async {
@@ -522,10 +649,35 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('ComfyUI'), findsOneWidget);
-    // 第三栏已经铺开：菜单里不该再有"ComfyUI 与上下文"（入口只留一个）。
+    // 第三栏已经铺开：菜单里不该再重复这个入口（入口只留一个）。
+    expect(find.text('工作台信息'), findsOneWidget, reason: '常驻右栏自带标题');
     await tester.tap(find.byTooltip('更多操作'));
     await tester.pumpAndSettle();
-    expect(find.text('上下文与状态'), findsNothing);
+    expect(find.text('工作台信息'), findsOneWidget, reason: '菜单里不再出现第二份入口');
+  });
+
+  testWidgets('右侧栏标题「工作台信息」比正文标题大一档', (tester) async {
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(await buildAiHomePage());
+    await tester.pumpAndSettle();
+
+    final titleFinder = find.text('工作台信息');
+    expect(titleFinder, findsOneWidget);
+    final title = tester.widget<Text>(titleFinder);
+    final theme = Theme.of(tester.element(titleFinder));
+    expect(
+      title.style,
+      theme.textTheme.titleLarge,
+      reason: '侧栏标题用比正文大一档的 titleLarge',
+    );
+    expect(
+      theme.textTheme.titleLarge!.fontSize,
+      greaterThan(theme.textTheme.titleMedium!.fontSize!),
+      reason: '字号要比原来的 titleMedium 稍大',
+    );
   });
 
   // 右侧栏除实时进度外的内容也使用相同容器分组。
@@ -646,6 +798,105 @@ void main() {
         reason: '${keys[i]} 要排在 ${keys[i - 1]} 下面',
       );
     }
+  });
+
+  testWidgets('右侧栏卡片可拖动改顺序并写入偏好', (tester) async {
+    tester.view.physicalSize = const Size(1600, 2000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      await buildAiHomePage(
+        sessionState: {
+          'task': '重排右侧栏',
+          'plan': const [],
+          'facts': const [],
+          'openQuestions': const [],
+          'doneSteps': 0,
+          'updatedAt': '2026-12-20T00:00:00Z',
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('ai-context-drag-memory')), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('ai-context-drag-memory')),
+        matching: find.byType(ReorderableDragStartListener),
+      ),
+      findsOneWidget,
+    );
+    final list = tester.widget<ReorderableListView>(
+      find.byType(ReorderableListView),
+    );
+    expect(list.buildDefaultDragHandles, isFalse);
+
+    // 当前可见顺序是：待审批 / 实时进度 / 会话状态 / ComfyUI / Skills / 长期记忆。
+    // 把最下面的长期记忆拖到会话状态上面。
+    list.onReorderItem!(5, 2);
+    await tester.pumpAndSettle();
+
+    final settings = tester
+        .element(find.byType(AiHomePage))
+        .read<SettingsStore>();
+    expect(settings.aiContextCardOrder, const [
+      'pending',
+      'progress',
+      'memory',
+      'session-state',
+      'comfy',
+      'skills',
+    ]);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getStringList('comfyhub.aiContextCardOrder'), const [
+      'pending',
+      'progress',
+      'memory',
+      'session-state',
+      'comfy',
+      'skills',
+    ]);
+
+    final tops = [
+      for (final key in const [
+        'ai-panel-card-memory',
+        'ai-panel-card-session-state',
+        'ai-panel-card-comfy',
+        'ai-panel-card-skills',
+      ])
+        tester.getRect(find.byKey(Key(key))).top,
+    ];
+    for (var i = 1; i < tops.length; i++) {
+      expect(tops[i], greaterThan(tops[i - 1]), reason: '拖拽后界面顺序要立即跟着新顺序变化');
+    }
+  });
+
+  testWidgets('右侧栏卡片顺序从偏好恢复，未知 / 重复项会被清掉', (tester) async {
+    tester.view.physicalSize = const Size(1600, 2000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      await buildAiHomePage(
+        prefs: const {
+          'comfyhub.aiContextCardOrder': ['memory', 'bogus', 'memory', 'comfy'],
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final settings = tester
+        .element(find.byType(AiHomePage))
+        .read<SettingsStore>();
+    expect(settings.aiContextCardOrder, const [
+      'memory',
+      'comfy',
+      'pending',
+      'progress',
+      'session-state',
+      'skills',
+    ]);
   });
 
   /// 右侧栏卡片**对齐**（2026-12-12 用户报：顶部没有按钮的卡要对齐、预留高度，
@@ -1498,12 +1749,12 @@ void main() {
     expect(find.text('发送'), findsOneWidget);
   });
 
-  // 现象（2026-11-17 用户截图）：AI 工作台的输入框与它身下那层底盘同取
-  // `AppSurfaces.fill`，主题里的输入框又是**不画线**的 filled 变体（只靠底色
-  // 读"凹槽"）—— 两件事叠起来，未聚焦时整块平板，分不出输入框从哪开始。
+  // AI 工作台的输入区底盘取 `AppSurfaces.fill`，输入框自己取 `inputFill`：
+  // 浅色是白底 + outline 描边，深色与底盘同为 fill、由 `dividerColor` 补线。
   //
   // 判据放在 TextField 交给 `InputDecorator` 的**合并后装饰**上：`enabledBorder`
-  // 必须是一条实线，且线对输入框底色有足够对比度（这里靠色差的那套不成立）。
+  // 必须是一条实线，且线对输入框底色有足够对比度；浅色底必须是纯白，
+  // 不能被系统强调色染成粉灰。
   //
   // ⚠ 一套主题一次 pump：两个页面共用同一个测试时，先挂上来的那个 store 里的
   //   周期定时器在页面被换掉之后仍然 pending（用例末尾会报 "A Timer is still
@@ -1523,9 +1774,28 @@ void main() {
 
     final composerField = find.byType(TextField);
     expect(composerField, findsOneWidget);
+    final scheme = Theme.of(tester.element(composerField)).colorScheme;
     final decorator = tester.widget<InputDecorator>(
       find.descendant(of: composerField, matching: find.byType(InputDecorator)),
     );
+    expect(
+      decorator.decoration.fillColor,
+      AppSurfaces.inputFill(scheme),
+      reason: '[${brightness.name}] 输入框底色要跟主题的输入框角色一致',
+    );
+    if (brightness == Brightness.light) {
+      expect(
+        decorator.decoration.fillColor,
+        const Color(0xFFFFFFFF),
+        reason: '[light] 输入框内是纯白，不跟随动态取色',
+      );
+    } else {
+      expect(
+        decorator.decoration.fillColor,
+        AppSurfaces.fill(scheme),
+        reason: '[dark] 深色输入框保持 fill 底色',
+      );
+    }
     final border = decorator.decoration.enabledBorder;
     expect(
       border,
@@ -1556,6 +1826,39 @@ void main() {
 
   testWidgets('输入框在输入区底盘上有可见的边框（浅色）', (tester) async {
     await expectComposerBorder(tester, Brightness.light);
+  });
+
+  testWidgets('工具卡在浅色下不画边界', (tester) async {
+    await _pumpToolHistory(tester, Brightness.light);
+    expect(
+      find.byKey(const Key('ai-tool-card-a2ui-surface')),
+      findsOneWidget,
+      reason: '默认走 A2UI 的 ToolCardShell',
+    );
+    _expectToolCardBorderless(tester, Brightness.light);
+  });
+
+  testWidgets('工具卡在深色下同样不画边界', (tester) async {
+    await _pumpToolHistory(tester, Brightness.dark);
+    expect(
+      find.byKey(const Key('ai-tool-card-a2ui-surface')),
+      findsOneWidget,
+      reason: '默认走 A2UI 的 ToolCardShell',
+    );
+    _expectToolCardBorderless(tester, Brightness.dark);
+  });
+
+  testWidgets('A2UI 退回原生工具卡时同样不画边界', (tester) async {
+    debugForceA2uiFailure = true;
+    addTearDown(() => debugForceA2uiFailure = false);
+
+    await _pumpToolHistory(tester, Brightness.light);
+    expect(
+      find.byKey(const Key('ai-tool-card-a2ui-surface')),
+      findsNothing,
+      reason: '强制 A2UI 初始化失败，改走原生壳',
+    );
+    _expectToolCardBorderless(tester, Brightness.light);
   });
 
   // 现象："宽度低于一定值时控件显示不全；进一步降低宽度，
@@ -1596,29 +1899,42 @@ void main() {
 
     await tester.tap(entry);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('上下文与状态'));
+    await tester.tap(find.text('工作台信息'));
     await tester.pumpAndSettle();
     expect(find.text('ComfyUI'), findsWidgets, reason: '点开就能看到状态内容');
+    final scaffold = tester.state<ScaffoldState>(find.byType(Scaffold).first);
+    expect(scaffold.isEndDrawerOpen, isTrue, reason: '窄屏也以右侧栏呈现，不是底部面板');
+    expect(find.byType(BottomSheet), findsNothing);
+    final pane = tester.getRect(find.byKey(const Key('ai-context-pane')));
+    expect(pane.right, closeTo(420, 0.5), reason: '右侧栏贴着窗口右边');
+    expect(pane.top, 0);
+    expect(pane.bottom, 900, reason: '右侧栏铺满高度，不是底部弹层');
+    expect(pane.width, kAiContextPaneWidth);
   });
 
-  testWidgets('窄屏：从屏幕右 16% 带内向左滑，唤出「上下文与状态」', (tester) async {
+  testWidgets('窄屏：从屏幕右 16% 带内向左滑，唤出「工作台信息」', (tester) async {
     tester.view.physicalSize = const Size(420, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
     await tester.pumpWidget(await buildAiHomePage());
     await tester.pumpAndSettle();
-    expect(find.text('上下文与状态'), findsNothing);
+    expect(find.text('工作台信息'), findsNothing);
 
     // 420 * (1 - 0.16) = 352.8：在右 16% 带内起手，向左滑过阈值。
     await tester.dragFrom(const Offset(400, 450), const Offset(-90, 0));
     await tester.pumpAndSettle();
 
-    expect(find.text('上下文与状态'), findsOneWidget);
-    expect(find.text('ComfyUI'), findsWidgets, reason: '滑出来的是同一个上下文面板');
+    expect(find.text('工作台信息'), findsOneWidget);
+    expect(find.text('ComfyUI'), findsWidgets, reason: '滑出来的是同一个工作台信息右侧栏');
+    expect(find.byType(BottomSheet), findsNothing);
+    final pane = tester.getRect(find.byKey(const Key('ai-context-pane')));
+    expect(pane.right, closeTo(420, 0.5));
+    expect(pane.top, 0);
+    expect(pane.bottom, 900);
   });
 
-  testWidgets('窄屏：右缘带外、反方向、竖向滑动都不唤出上下文面板', (tester) async {
+  testWidgets('窄屏：右缘带外、反方向、竖向滑动都不唤出右侧栏', (tester) async {
     tester.view.physicalSize = const Size(420, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -1629,17 +1945,17 @@ void main() {
     // 300 在右 16% 带（352.8 起）之外，同样是向左滑也不该响应。
     await tester.dragFrom(const Offset(300, 450), const Offset(-90, 0));
     await tester.pumpAndSettle();
-    expect(find.text('上下文与状态'), findsNothing);
+    expect(find.text('工作台信息'), findsNothing);
 
     // 带内起手但往外滑（向右），方向不对。
     await tester.dragFrom(const Offset(380, 450), const Offset(35, 0));
     await tester.pumpAndSettle();
-    expect(find.text('上下文与状态'), findsNothing);
+    expect(find.text('工作台信息'), findsNothing);
 
     // 带内起手但竖向滑动：这是滚消息，不是开面板。
     await tester.dragFrom(const Offset(400, 450), const Offset(0, -120));
     await tester.pumpAndSettle();
-    expect(find.text('上下文与状态'), findsNothing);
+    expect(find.text('工作台信息'), findsNothing);
   });
 
   testWidgets('窄屏：从屏幕左 16% 带内向右滑，打开会话列表抽屉', (tester) async {
@@ -1680,7 +1996,7 @@ void main() {
     expect(scaffold.isDrawerOpen, isTrue);
   });
 
-  testWidgets('900~1199px：右侧栏没铺开时，右缘横滑也能唤出上下文面板', (tester) async {
+  testWidgets('900~1199px：右侧栏没铺开时，右缘横滑唤出右侧栏抽屉', (tester) async {
     tester.view.physicalSize = const Size(1000, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -1693,8 +2009,46 @@ void main() {
     await tester.dragFrom(const Offset(950, 450), const Offset(-90, 0));
     await tester.pumpAndSettle();
 
-    expect(find.text('上下文与状态'), findsOneWidget);
+    expect(find.text('工作台信息'), findsOneWidget);
     expect(find.text('ComfyUI'), findsWidgets);
+    expect(find.byType(BottomSheet), findsNothing);
+    final pane = tester.getRect(find.byKey(const Key('ai-context-pane')));
+    expect(pane.right, closeTo(1000, 0.5));
+    expect(pane.top, 0);
+    expect(pane.bottom, 900);
+  });
+
+  testWidgets('窄屏：工作台信息抽屉在 320 宽不溢出，关闭按钮收起后不再构建', (tester) async {
+    tester.view.physicalSize = const Size(320, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(await buildAiHomePage());
+    await tester.pumpAndSettle();
+    final scaffold = tester.state<ScaffoldState>(find.byType(Scaffold).first);
+
+    await tester.tap(find.byTooltip('更多操作'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('工作台信息'));
+    await tester.pumpAndSettle();
+
+    expect(scaffold.isEndDrawerOpen, isTrue);
+    expect(find.byType(BottomSheet), findsNothing);
+    final pane = tester.getRect(find.byKey(const Key('ai-context-pane')));
+    expect(pane.right, closeTo(320, 0.5));
+    expect(pane.top, 0);
+    expect(pane.bottom, 800);
+    expect(
+      pane.width,
+      lessThanOrEqualTo(320 * kAiContextDrawerMaxWidthFraction + 0.5),
+      reason: '右侧栏最多占 75% 宽度，左侧留出可点击的遮罩区',
+    );
+    expect(tester.takeException(), isNull, reason: '320 宽下抽屉正文不许 overflow');
+
+    await tester.tap(find.byKey(const Key('ai-context-sidebar-close')));
+    await tester.pumpAndSettle();
+    expect(scaffold.isEndDrawerOpen, isFalse);
+    expect(find.byKey(const Key('ai-context-pane')), findsNothing);
   });
 
   testWidgets('窄屏输入区底行：紧凑图标 + 发送挤在一排，控件一个都不被裁', (tester) async {
@@ -3688,9 +4042,7 @@ void main() {
     // 点第 2 轮：跳过去并把第 2 轮对齐到视口上方，当前刻度跟着换。
     await tester.tap(find.byKey(const ValueKey('ai-quick-nav-mark-2')));
     await tester.pumpAndSettle();
-    final u2 = tester.getRect(
-      find.byKey(const ValueKey('ai-bubble-u2')).first,
-    );
+    final u2 = tester.getRect(find.byKey(const ValueKey('ai-bubble-u2')).first);
     expect(
       listRect.right - u2.right,
       closeTo(kAiQuickNavGutter, 0.5),
@@ -3736,6 +4088,68 @@ void main() {
     await tester.pump();
     expect(preview, findsNothing);
     await mouse.removePointer();
+  });
+
+  testWidgets('轮次很多且回复长度差异很大时，快速导航仍跳到选中的最后一轮', (tester) async {
+    tester.view.physicalSize = const Size(1200, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final history = <Map<String, dynamic>>[];
+    final longReply = List.filled(1600, '这是一段用于撑高消息气泡的长回复内容。').join();
+    for (var i = 1; i <= 200; i++) {
+      history.add({
+        'id': 'u$i',
+        'conversationId': 'c1',
+        'seq': i * 2 - 1,
+        'role': 'user',
+        'status': 'complete',
+        'text': '第$i轮提问',
+        'parts': <Object>[],
+      });
+      history.add({
+        'id': 'a$i',
+        'conversationId': 'c1',
+        'seq': i * 2,
+        'role': 'assistant',
+        'status': 'complete',
+        'text': i <= 180 ? '第$i轮回答' : '第$i轮长回答：$longReply',
+        'parts': <Object>[],
+      });
+    }
+    await tester.pumpWidget(
+      await buildAiHomePage(
+        conversations: _historyConversationChoices(history.length),
+        historyMessages: history,
+      ),
+    );
+    await tester.pumpAndSettle();
+    final store = tester
+        .element(find.byType(AiHomePage))
+        .read<AiWorkspaceStore>();
+    await store.openConversation('c2');
+    await tester.pumpAndSettle();
+    await store.openConversation('c1');
+    await tester.pumpAndSettle();
+
+    final rail = find.byKey(const Key('ai-quick-nav-rail'));
+    final railPosition = tester
+        .state<ScrollableState>(
+          find.descendant(of: rail, matching: find.byType(Scrollable)),
+        )
+        .position;
+    railPosition.jumpTo(railPosition.maxScrollExtent);
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('ai-quick-nav-mark-200')));
+    await tester.pumpAndSettle();
+
+    final listRect = tester.getRect(find.byKey(const Key('ai-message-list')));
+    final target = tester.getRect(find.byKey(const ValueKey('ai-bubble-u200')));
+    expect(
+      target.top - listRect.top,
+      inInclusiveRange(0, listRect.height * 0.12),
+      reason: '轮次多、尾部回复更长时，跳转仍要收敛到选中轮次而不是停在邻轮',
+    );
   });
 
   testWidgets('工作台底行与思考过程的可点区域都有本地透明 Material 按压反馈', (tester) async {

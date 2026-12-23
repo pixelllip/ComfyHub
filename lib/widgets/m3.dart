@@ -439,6 +439,9 @@ class M3TitleRow extends StatelessWidget {
   /// 右侧动作（[M3IconAction] 的紧凑档）。为空时右侧留白，但行高不变。
   final Widget? trailing;
 
+  /// 标题左侧的窄动作（例如侧栏卡片的拖动把手）。不影响行高与右侧对齐。
+  final Widget? leading;
+
   /// 标题行下面与正文之间的距离，算在高度里（不另加 `SizedBox`）。
   static const double gap = 6;
 
@@ -448,6 +451,7 @@ class M3TitleRow extends StatelessWidget {
     this.size = M3TitleRowSize.headline,
     this.detail,
     this.trailing,
+    this.leading,
   });
 
   @override
@@ -469,6 +473,7 @@ class M3TitleRow extends StatelessWidget {
         padding: const EdgeInsets.only(bottom: gap),
         child: Row(
           children: [
+            if (leading != null) ...[leading!, const SizedBox(width: 2)],
             // 标题与小字都按**内容宽度**排，不许吃掉弹性空间 —— 否则它们会从
             // [Spacer] 那里分走一份，右侧动作就贴不到卡片右缘（2026-12-12：
             // `detail` 有多宽，按钮就比别的卡往左缩多少，实测缩了 10.4）。
