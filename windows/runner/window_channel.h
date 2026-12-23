@@ -22,10 +22,13 @@
 //     不传 `handle` = 主窗口，没成功会挂一个 100ms 的定时器重试约 2 秒（Shell 的
 //     通知宿主窗口收起需要一点时间）；传 `handle` = 同进程的独立详情窗，保留其
 //     普通 / 最小化 / 最大化状态并直接切到前台。
-//   * `restoreWindow`（key / handle / offsetX / offsetY）→ 有记住的外框就还原
-//     到工作区内，没有就居中到主窗口所在显示器；offset 是同类型窗口同时开多扇时
-//     的错位量（逻辑像素）。返回是否用到了记住的位置。
-//   * `saveWindow`（key / handle）→ 记住该窗口当前普通状态的外框。
+//   * `restoreWindow`（key / handle / stepX / stepY / avoid）→ 有记住的外框就还原
+//     到工作区内，没有就居中到主窗口所在显示器；avoid 是当前还开着的同类型窗口，
+//     候选位置被它们占着时按 step（逻辑像素）往右下让开一档。返回实际摆好的
+//     `{x, y, width, height}`（物理像素）。
+//   * `saveWindow`（key / handle / placed?）→ 记住该窗口当前普通状态的外框，返回
+//     窗口此刻的 `{x, y, width, height}`。当前外框与 placed（开窗时摆出来的）
+//     完全一样说明用户没动过它，不写回共享记忆（避免每次错位都把记忆带偏）。
 //
 // 位置记忆按"窗口类型"记（key 为 media / prompt / blueprint 等），不是按每个
 // 产物记；数据落在 `<工作区根>\app-support\window-geometry.txt`，不占用设置项。

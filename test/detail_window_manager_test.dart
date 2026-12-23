@@ -18,8 +18,12 @@ import 'package:flutter/src/widgets/_window.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
+import 'package:viewer/core/settings_store.dart';
 import 'package:viewer/core/window_geometry.dart';
 import 'package:viewer/pages/detail_window_manager.dart';
+import 'package:viewer/state/library_store.dart';
+import 'package:viewer/state/nsfw_store.dart';
 
 import 'test_helpers.dart';
 
@@ -30,8 +34,7 @@ class _RecordingWindowController extends WindowController {
     this.minimized = false,
     this.maximized = false,
     this.windowHandle,
-  })
-    : super.empty();
+  }) : super.empty();
 
   bool minimized;
   bool maximized;
@@ -96,6 +99,9 @@ class _RecordingWindowController extends WindowController {
   void destroy() {
     destroyed = true;
   }
+
+  /// 模拟 Flutter 侧收到的 WM_SIZE / WM_ACTIVATE 通知。
+  void notifyChanged() => notifyListeners();
 }
 
 void main() {
@@ -198,11 +204,7 @@ void main() {
     expect(calls, hasLength(1), reason: '已有普通 / 最大化窗口都要请求切到前台');
     expect(calls.single.method, 'bringToFront');
     expect((calls.single.arguments as Map)['handle'], '1234');
-    expect(
-      controller.maximizeCalls,
-      isEmpty,
-      reason: '原生切前台不改窗口状态，不把最大化窗口还原',
-    );
+    expect(controller.maximizeCalls, isEmpty, reason: '原生切前台不改窗口状态，不把最大化窗口还原');
     expect(controller.activateCalls, 0);
     expect(DetailWindowManager.focusExistingForTest('media:5'), isTrue);
   });
@@ -223,6 +225,173 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     expect(focused, [same(controller)]);
     expect(controller.activateCalls, 0, reason: '交给原生后不再调会改状态的 SDK 入口');
+  });
+
+  test('同类窗口共用同一个位置键；后开的窗口把已开的同类窗口交给原生侧避让', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final calls = <MethodCall>[];
+    const channel = MethodChannel('comfyhub/window');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      if (call.method == 'restoreWindow') {
+        return {'x': 100, 'y': 120, 'width': 800, 'height': 600};
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    addTearDown(
+      () => DetailWindowManager.unregisterWindowForTest('blueprint:abc'),
+    );
+
+    // 两扇画廊详情的 key 不同（media:1 / media:2），记忆键必须都是 media。
+    DetailWindowManager.registerWindowForTest(
+      'media:1',
+      _RecordingWindowController(windowHandle: _FakeWindowHandle(0x1111)),
+    );
+    await Future<void>.delayed(Duration.zero);
+    DetailWindowManager.registerWindowForTest(
+      'media:2',
+      _RecordingWindowController(windowHandle: _FakeWindowHandle(0x2222)),
+    );
+    await Future<void>.delayed(Duration.zero);
+
+    final restores = calls
+        .where((call) => call.method == 'restoreWindow')
+        .toList();
+    expect(restores, hasLength(2));
+    expect((restores.first.arguments as Map)['key'], 'media');
+    expect((restores.first.arguments as Map)['avoid'], isEmpty);
+    expect(restores.last.arguments, {
+      'key': 'media',
+      'handle': '2222',
+      'stepX': 40,
+      'stepY': 40,
+      'avoid': ['1111'],
+    }, reason: '记着的位置已被 media:1 占着，原生侧要往右下让一档');
+
+    // 不同类型不共用位置，也不该拿别的类型窗口来避让。
+    calls.clear();
+    DetailWindowManager.registerWindowForTest(
+      'blueprint:abc',
+      _RecordingWindowController(windowHandle: _FakeWindowHandle(0x3333)),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(calls.single.arguments, {
+      'key': 'blueprint',
+      'handle': '3333',
+      'stepX': 40,
+      'stepY': 40,
+      'avoid': [],
+    });
+  });
+
+  testWidgets('真实的开窗流程会按窗口类型还原位置，关窗时带着摆好的外框保存', (tester) async {
+    final calls = <MethodCall>[];
+    const channel = MethodChannel('comfyhub/window');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      if (call.method == 'restoreWindow') {
+        return {'x': 100, 'y': 120, 'width': 800, 'height': 600};
+      }
+      if (call.method == 'saveWindow') {
+        return {'x': 100, 'y': 120, 'width': 800, 'height': 600};
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    final settings = SettingsStore();
+    final library = LibraryStore(settings);
+    final nsfw = NsfwStore();
+    addTearDown(() {
+      library.dispose();
+      nsfw.dispose();
+      settings.dispose();
+    });
+
+    late BuildContext context;
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<LibraryStore>.value(value: library),
+          ChangeNotifierProvider<NsfwStore>.value(value: nsfw),
+          ChangeNotifierProvider<SettingsStore>.value(value: settings),
+        ],
+        child: Builder(
+          builder: (innerContext) {
+            context = innerContext;
+            return const SizedBox.shrink();
+          },
+        ),
+      ),
+    );
+
+    final created = <_RecordingWindowController>[];
+    WindowControllerDelegate? capturedDelegate;
+    DetailWindowManager.debugWindowControllerFactory =
+        ({
+          required String title,
+          required Size size,
+          required WindowControllerDelegate delegate,
+        }) {
+          capturedDelegate = delegate;
+          final controller = _RecordingWindowController(
+            windowHandle: _FakeWindowHandle(0x2001),
+          );
+          created.add(controller);
+          return controller;
+        };
+    DetailWindowManager.debugSupported = true;
+    addTearDown(() {
+      // 假窗口不会自己走销毁回调，用例结束替它把管理表与宿主里的条目摘掉。
+      capturedDelegate?.onWindowDestroyed();
+      DetailWindowManager.debugWindowControllerFactory = null;
+      DetailWindowManager.debugSupported = null;
+      DetailWindowManager.unregisterWindowForTest('media:7');
+    });
+
+    DetailWindowManager.openMediaDetail(context, mediaId: 7);
+    await tester.pump();
+    await tester.pump();
+
+    final restore = calls.singleWhere((call) => call.method == 'restoreWindow');
+    expect(restore.arguments, {
+      'key': 'media',
+      'handle': '2001',
+      'stepX': 40,
+      'stepY': 40,
+      'avoid': [],
+    }, reason: '真实的开窗流程（不是用例专用的注册入口）必须真的向原生侧还原位置');
+
+    // 窗口尺寸 / 激活变化（Flutter 侧是 WM_SIZE / WM_ACTIVATE 通知）也会排队保存，
+    // 这一次同样要带上开窗时摆好的外框，原生侧才能识别"没动过"而不写回记忆。
+    calls.clear();
+    created.single.notifyChanged();
+    await tester.pump(const Duration(milliseconds: 450));
+    await tester.pump();
+    final debounced = calls.singleWhere((call) => call.method == 'saveWindow');
+    expect(debounced.arguments, {
+      'key': 'media',
+      'handle': '2001',
+      'placed': {'x': 100, 'y': 120, 'width': 800, 'height': 600},
+    });
+
+    calls.clear();
+    capturedDelegate!.onWindowCloseRequested(created.single);
+    await tester.pump();
+    await tester.pump();
+
+    final save = calls.singleWhere((call) => call.method == 'saveWindow');
+    expect(save.arguments, {
+      'key': 'media',
+      'handle': '2001',
+      'placed': {'x': 100, 'y': 120, 'width': 800, 'height': 600},
+    }, reason: '关窗保存要带上开窗时摆好的外框，原生侧才能判断用户动没动过这扇窗');
+    await tester.pump(const Duration(milliseconds: 900));
   });
 }
 

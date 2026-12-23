@@ -3,6 +3,7 @@
 #include <flutter_windows.h>
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -25,6 +26,17 @@ RECT BoundsToRect(const WindowBounds& bounds) {
   rect.right = bounds.x + bounds.width;
   rect.bottom = bounds.y + bounds.height;
   return rect;
+}
+
+bool SameBounds(const WindowBounds& a, const WindowBounds& b) {
+  return a.x == b.x && a.y == b.y && a.width == b.width &&
+         a.height == b.height;
+}
+
+/// "同一个位置"只比左上角：同类型窗口错开后大小可以不同，只要左上角不重叠
+/// 就算已经让开了。留 2 物理像素余量给 DPI 取整。
+bool SameTopLeft(const WindowBounds& a, const WindowBounds& b) {
+  return std::abs(a.x - b.x) <= 2 && std::abs(a.y - b.y) <= 2;
 }
 
 bool WorkArea(HMONITOR monitor, RECT* work) {
@@ -55,15 +67,16 @@ bool ReadWindowNormalBounds(HWND hwnd, WindowBounds* bounds) {
   return BoundsUsable(*bounds);
 }
 
-/// 把目标外框夹到显示器工作区内，再设置到窗口上。
+/// 把目标外框夹到显示器工作区内（不改窗口），结果写进 out。
 ///
 /// 两个约束缺一不可：保存过位置的显示器被拔掉、分辨率变小、或用户拖到屏幕
 /// 边缘时，窗口不能整扇落在可视范围外；同时最小 360 逻辑像素，和主窗口的
 /// 最小宽度约定保持一致。
-void ApplyClampedBounds(HWND hwnd, WindowBounds desired, HMONITOR monitor) {
+bool ComputeClampedBounds(const WindowBounds& desired, HMONITOR monitor,
+                          WindowBounds* out) {
   RECT work{};
-  if (::IsWindow(hwnd) == FALSE || WorkArea(monitor, &work) == FALSE) {
-    return;
+  if (WorkArea(monitor, &work) == FALSE) {
+    return false;
   }
   const int dpi = static_cast<int>(FlutterDesktopGetDpiForMonitor(monitor));
   const int min_width = ::MulDiv(360, dpi, 96);
@@ -76,12 +89,41 @@ void ApplyClampedBounds(HWND hwnd, WindowBounds desired, HMONITOR monitor) {
   width = std::max(width, 1);
   height = std::max(height, 1);
 
-  const int x = std::clamp(desired.x, static_cast<int>(work.left),
-                           static_cast<int>(work.right) - width);
-  const int y = std::clamp(desired.y, static_cast<int>(work.top),
-                           static_cast<int>(work.bottom) - height);
-  ::SetWindowPos(hwnd, nullptr, x, y, width, height,
-                 SWP_NOZORDER | SWP_NOACTIVATE);
+  out->width = width;
+  out->height = height;
+  out->x = std::clamp(desired.x, static_cast<int>(work.left),
+                      static_cast<int>(work.right) - width);
+  out->y = std::clamp(desired.y, static_cast<int>(work.top),
+                      static_cast<int>(work.bottom) - height);
+  return true;
+}
+
+void ApplyClampedBounds(HWND hwnd, WindowBounds desired, HMONITOR monitor) {
+  WindowBounds clamped;
+  if (::IsWindow(hwnd) == FALSE ||
+      !ComputeClampedBounds(desired, monitor, &clamped)) {
+    return;
+  }
+  ::SetWindowPos(hwnd, nullptr, clamped.x, clamped.y, clamped.width,
+                 clamped.height, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+/// 候选外框的左上角是否已经有 [avoid] 里的窗口占着。
+bool PositionOccupied(HWND self, const std::vector<HWND>& avoid,
+                      const WindowBounds& candidate) {
+  for (HWND other : avoid) {
+    if (other == nullptr || other == self || ::IsWindow(other) == FALSE) {
+      continue;
+    }
+    WindowBounds existing;
+    if (!ReadWindowNormalBounds(other, &existing)) {
+      continue;
+    }
+    if (SameTopLeft(candidate, existing)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 bool PersistWindowGeometry() {
@@ -170,49 +212,76 @@ bool ApplySavedWindowBounds(HWND hwnd, const std::string& key) {
 }
 
 bool RestoreOrPlaceWindow(HWND hwnd, HWND anchor, const std::string& key,
-                          int offset_x, int offset_y) {
+                          int offset_x, int offset_y,
+                          const std::vector<HWND>& avoid,
+                          WindowBounds* placed) {
   if (::IsWindow(hwnd) == FALSE) {
     return false;
   }
 
-  WindowBounds saved;
-  if (GetSavedWindowBounds(key, &saved)) {
-    const RECT target = BoundsToRect(saved);
-    const HMONITOR monitor =
-        ::MonitorFromRect(&target, MONITOR_DEFAULTTONEAREST);
-    const int dpi =
-        static_cast<int>(FlutterDesktopGetDpiForMonitor(monitor));
-    saved.x += ::MulDiv(offset_x, dpi, 96);
-    saved.y += ::MulDiv(offset_y, dpi, 96);
-    ApplyClampedBounds(hwnd, saved, monitor);
-    return true;
+  // 共享的那一份记忆：同类窗口不管开几扇都从它出发。
+  WindowBounds base;
+  if (!GetSavedWindowBounds(key, &base)) {
+    // 没有记录：按当前窗口大小居中到主窗口所在的显示器工作区。
+    WindowBounds current;
+    if (!ReadWindowNormalBounds(hwnd, &current)) {
+      return false;
+    }
+    const HWND anchor_window =
+        (anchor != nullptr && ::IsWindow(anchor) != FALSE) ? anchor : hwnd;
+    const HMONITOR anchor_monitor =
+        ::MonitorFromWindow(anchor_window, MONITOR_DEFAULTTONEAREST);
+    RECT work{};
+    if (WorkArea(anchor_monitor, &work) == FALSE) {
+      return false;
+    }
+    base = current;
+    base.x = static_cast<int>(work.left) +
+             (static_cast<int>(work.right - work.left) - current.width) / 2;
+    base.y = static_cast<int>(work.top) +
+             (static_cast<int>(work.bottom - work.top) - current.height) / 2;
   }
 
-  WindowBounds current;
-  if (!ReadWindowNormalBounds(hwnd, &current)) {
-    return false;
-  }
-  const HWND anchor_window =
-      (anchor != nullptr && ::IsWindow(anchor) != FALSE) ? anchor : hwnd;
+  const RECT target = BoundsToRect(base);
   const HMONITOR monitor =
-      ::MonitorFromWindow(anchor_window, MONITOR_DEFAULTTONEAREST);
-  RECT work{};
-  if (WorkArea(monitor, &work) == FALSE) {
-    return false;
-  }
+      ::MonitorFromRect(&target, MONITOR_DEFAULTTONEAREST);
   const int dpi = static_cast<int>(FlutterDesktopGetDpiForMonitor(monitor));
-  WindowBounds desired = current;
-  desired.x = static_cast<int>(work.left) +
-              (static_cast<int>(work.right - work.left) - current.width) / 2 +
-              ::MulDiv(offset_x, dpi, 96);
-  desired.y = static_cast<int>(work.top) +
-              (static_cast<int>(work.bottom - work.top) - current.height) / 2 +
-              ::MulDiv(offset_y, dpi, 96);
-  ApplyClampedBounds(hwnd, desired, monitor);
-  return false;
+  const int step_x = ::MulDiv(offset_x, dpi, 96);
+  const int step_y = ::MulDiv(offset_y, dpi, 96);
+
+  // 基位被同类型窗口占着才往右下让一档；让到空位（或顶到工作区边缘）为止。
+  constexpr int kMaxCascadeSteps = 64;
+  WindowBounds candidate = base;
+  WindowBounds clamped;
+  WindowBounds previous{};
+  bool has_previous = false;
+  for (int i = 0; i < kMaxCascadeSteps; ++i) {
+    candidate.x = base.x + i * step_x;
+    candidate.y = base.y + i * step_y;
+    if (!ComputeClampedBounds(candidate, monitor, &clamped)) {
+      return false;
+    }
+    if (!PositionOccupied(hwnd, avoid, clamped)) {
+      break;
+    }
+    // 夹在工作区边缘后外框不再变化：再让也是同一个位置，接受同位摆放。
+    if (has_previous && SameBounds(clamped, previous)) {
+      break;
+    }
+    previous = clamped;
+    has_previous = true;
+  }
+
+  ::SetWindowPos(hwnd, nullptr, clamped.x, clamped.y, clamped.width,
+                 clamped.height, SWP_NOZORDER | SWP_NOACTIVATE);
+  if (placed != nullptr) {
+    *placed = clamped;
+  }
+  return true;
 }
 
-bool RememberWindowBounds(HWND hwnd, const std::string& key) {
+bool RememberWindowBounds(HWND hwnd, const std::string& key,
+                          const WindowBounds* placed, WindowBounds* current) {
   if (key.empty() || ::IsWindow(hwnd) == FALSE) {
     return false;
   }
@@ -220,6 +289,16 @@ bool RememberWindowBounds(HWND hwnd, const std::string& key) {
   if (!ReadWindowNormalBounds(hwnd, &bounds)) {
     return false;
   }
+  if (current != nullptr) {
+    *current = bounds;
+  }
+
+  // 和开窗时摆出来的一模一样 = 用户没动过这扇窗（只是同类型错位的那一档），
+  // 不写回共享记忆；否则每开一次窗口，记忆就会顺着错位往右下漂一截。
+  if (placed != nullptr && SameBounds(bounds, *placed)) {
+    return true;
+  }
+
   g_saved[key] = bounds;
   const bool saved = PersistWindowGeometry();
   if (!saved) {

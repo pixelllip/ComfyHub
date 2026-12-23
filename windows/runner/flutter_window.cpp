@@ -74,7 +74,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   // 读写失败不影响窗口本身。
   if (message == WM_EXITSIZEMOVE || message == WM_CLOSE ||
       message == WM_ENDSESSION || message == WM_DESTROY) {
-    RememberWindowBounds(hwnd, "main");
+    RememberWindowBounds(hwnd, "main", nullptr, nullptr);
   }
 
   // Give Flutter, including plugins, an opportunity to handle window messages.

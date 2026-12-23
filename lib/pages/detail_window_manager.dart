@@ -40,11 +40,25 @@ import '../widgets/workflow_blueprint_page.dart';
 /// AI 工作台里可以独立开窗的两份资料（各一张侧栏卡片、各一个窗口）。
 enum AiResourceSection { skills, memory }
 
+/// 用例专用：替换 `_openWindow` 里真正建原生窗口的那一步。
+///
+/// VM 里没有 WindowingOwner，`WindowController(...)` 建不出窗口；注入一扇假
+/// controller，才能把真实的开窗流程（还原位置、监听、关窗保存）走一遍。
+typedef DebugWindowControllerFactory = WindowController Function({
+  required String title,
+  required Size size,
+  required WindowControllerDelegate delegate,
+});
+
 class DetailWindowManager {
   DetailWindowManager._();
 
   /// 是否强制启用多窗口（测试用）。`null` = 按平台自动判断。
   static bool? debugSupported;
+
+  /// 用例专用：替换建窗；`null` 时走正常的 `WindowController(...)`。
+  @visibleForTesting
+  static DebugWindowControllerFactory? debugWindowControllerFactory;
 
   /// 已打开的窗口（key → controller）。
   /// key 格式：`"media:{id}"`、`"prompt:{id}"`、`"prompt-edit:{id?}"`、`"blueprint:{hash}"`。
@@ -53,6 +67,14 @@ class DetailWindowManager {
   /// 等待写盘的位置保存定时器（按 key）：窗口移动 / 缩放时连发 WM_SIZE，不能每
   /// 条消息都写一次文件；关窗时再立即补记一次。
   static final Map<String, Timer> _geometrySaveTimers = {};
+
+  /// 还在等原生侧回话的还原任务（按 key）。保存要等它先摆好，否则会把窗口的
+  /// 默认外框当成"用户挪过的位置"写回共享记忆。
+  static final Map<String, Future<void>> _geometryRestores = {};
+
+  /// 原生侧给这扇窗摆好的外框（按 key）。保存时交给原生侧比对：和它一模一样
+  /// 就说明用户没动过——只是同类型错位出来的那一档，不能写回共享记忆。
+  static final Map<String, WindowBounds> _placedGeometry = {};
 
   /// 当前平台是否支持多窗口。
   static bool get supported => debugSupported ?? Platform.isWindows;
@@ -249,6 +271,8 @@ class DetailWindowManager {
   @visibleForTesting
   static void unregisterWindowForTest(String key) {
     _geometrySaveTimers.remove(key)?.cancel();
+    _geometryRestores.remove(key);
+    _placedGeometry.remove(key);
     _windows.remove(key);
   }
 
@@ -277,27 +301,28 @@ class DetailWindowManager {
     final WindowController controller;
     try {
       WindowController? created;
-      controller = WindowController(
-        title: title,
-        size: size,
-        delegate: _DetailWindowDelegate(
-          onDestroyed: () {
-            _windows.remove(key);
-            _geometrySaveTimers.remove(key)?.cancel();
-            // 从宿主里摘掉这个 Window：只删管理表里的 key 的话，窗口内容
-            // 仍然挂载在主树里，里面的播放器 / 计时器等 State 永远不会 dispose。
-            final destroyed = created;
-            if (destroyed != null) {
-              _DetailWindowHost.instance.removeWindow(destroyed);
-            }
-          },
-          onCloseRequested: () {
-            final current = created;
-            if (current != null) return _saveGeometryNow(key, current);
-            return Future<void>.value();
-          },
-        ),
+      final delegate = _DetailWindowDelegate(
+        onDestroyed: () {
+          _windows.remove(key);
+          _geometrySaveTimers.remove(key)?.cancel();
+          _placedGeometry.remove(key);
+          // 从宿主里摘掉这个 Window：只删管理表里的 key 的话，窗口内容
+          // 仍然挂载在主树里，里面的播放器 / 计时器等 State 永远不会 dispose。
+          final destroyed = created;
+          if (destroyed != null) {
+            _DetailWindowHost.instance.removeWindow(destroyed);
+          }
+        },
+        onCloseRequested: () {
+          final current = created;
+          if (current != null) return _saveGeometryNow(key, current);
+          return Future<void>.value();
+        },
       );
+      final factory = debugWindowControllerFactory;
+      controller = factory != null
+          ? factory(title: title, size: size, delegate: delegate)
+          : WindowController(title: title, size: size, delegate: delegate);
       created = controller;
     } catch (e, st) {
       // 建不出原生窗口：如实说出来，并退回应用内打开。
@@ -327,6 +352,10 @@ class DetailWindowManager {
     }
 
     _windows[key] = controller;
+    // 按窗口类型共用一份位置记忆：先请原生侧摆好（同类型已开着的窗口占着这个
+    // 位置时往右下错开），之后尺寸变化 / 关窗时再写回这份记忆。
+    _restoreGeometry(key, controller);
+    _watchGeometry(key, controller);
 
     // 从主应用的主题缓存中取当前主题（与主窗口一致）
     final brightness = settingsStore.themeMode == AppThemeMode.light
@@ -394,24 +423,40 @@ class DetailWindowManager {
     return colon < 0 ? key : key.substring(0, colon);
   }
 
-  /// 还原上次记住的位置；同类型同时开多扇时依次错开 [WindowGeometryStore.cascadeOffset]。
+  /// 还原上次记住的位置。真正"往右下错开"由原生侧按 [avoid] 的当前外框判断：
+  /// 记着的位置被同类型窗口占着才让一档，没被占就直接用——按已开窗口数盲加
+  /// 偏移会在前几扇被挪走时白让出空位，也会让关窗后的共享记忆越漂越远。
   static void _restoreGeometry(String key, WindowController controller) {
     final type = _geometryType(key);
-    var offsetIndex = 0;
-    for (final entry in _windows.entries) {
-      if (entry.key != key &&
-          !entry.value.isDestroyed &&
-          _geometryType(entry.key) == type) {
-        offsetIndex++;
-      }
-    }
-    unawaited(
-      WindowGeometryStore.restore(
-        key: type,
-        controller: controller,
-        offsetIndex: offsetIndex,
-      ),
-    );
+    final avoid = <WindowController>[
+      for (final entry in _windows.entries)
+        if (entry.key != key &&
+            !entry.value.isDestroyed &&
+            _geometryType(entry.key) == type)
+          entry.value,
+    ];
+    late final Future<void> task;
+    task =
+        WindowGeometryStore.restore(
+              key: type,
+              controller: controller,
+              avoid: avoid,
+            )
+            .then((bounds) {
+              // 等回话时窗口可能已经关掉 / 同 key 换了新窗口：只记当前这一扇的。
+              if (bounds != null && identical(_windows[key], controller)) {
+                _placedGeometry[key] = bounds;
+              }
+            })
+            .catchError((Object error) {
+              debugPrint('[window-geometry] 还原失败：$error');
+            })
+            .whenComplete(() {
+              if (identical(_geometryRestores[key], task)) {
+                _geometryRestores.remove(key);
+              }
+            });
+    _geometryRestores[key] = task;
   }
 
   /// 窗口尺寸 / 激活状态变化时排队保存；移动本身不触发 Flutter 通知，所以
@@ -435,10 +480,24 @@ class DetailWindowManager {
   ) async {
     _geometrySaveTimers.remove(key)?.cancel();
     if (controller.isDestroyed) return;
-    await WindowGeometryStore.save(
+    // 还原还没回话时窗口外框还是默认值：等它摆好再保存，不能拿默认外框覆盖记忆。
+    final restoring = _geometryRestores[key];
+    if (restoring != null) {
+      try {
+        await restoring;
+      } catch (_) {
+        // 还原失败不拦保存：没有摆位信息就按当前位置记。
+      }
+      if (controller.isDestroyed) return;
+    }
+    final saved = await WindowGeometryStore.save(
       key: _geometryType(key),
       controller: controller,
+      placed: _placedGeometry[key],
     );
+    if (saved != null && identical(_windows[key], controller)) {
+      _placedGeometry[key] = saved;
+    }
   }
 
   /// 用例专用：往窗口宿主的窗口表里塞一条内容（不建原生窗口）。

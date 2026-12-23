@@ -103,6 +103,35 @@ bool ReadWindowHandle(const flutter::EncodableValue& value, HWND* out) {
   return true;
 }
 
+/// 读写窗口外框用的 `{x, y, width, height}`（物理像素）。
+bool ReadBoundsMap(const flutter::EncodableValue& value, WindowBounds* out) {
+  const auto* map = std::get_if<flutter::EncodableMap>(&value);
+  if (map == nullptr) return false;
+  const auto* x = FindArg(*map, "x");
+  const auto* y = FindArg(*map, "y");
+  const auto* width = FindArg(*map, "width");
+  const auto* height = FindArg(*map, "height");
+  if (x == nullptr || y == nullptr || width == nullptr || height == nullptr) {
+    return false;
+  }
+  if (!ReadInt(*x, &out->x) || !ReadInt(*y, &out->y) ||
+      !ReadInt(*width, &out->width) || !ReadInt(*height, &out->height)) {
+    return false;
+  }
+  return out->width > 0 && out->height > 0;
+}
+
+flutter::EncodableValue BoundsToEncodable(const WindowBounds& bounds) {
+  flutter::EncodableMap map;
+  map[flutter::EncodableValue("x")] = flutter::EncodableValue(bounds.x);
+  map[flutter::EncodableValue("y")] = flutter::EncodableValue(bounds.y);
+  map[flutter::EncodableValue("width")] =
+      flutter::EncodableValue(bounds.width);
+  map[flutter::EncodableValue("height")] =
+      flutter::EncodableValue(bounds.height);
+  return flutter::EncodableValue(std::move(map));
+}
+
 /// 把窗口显示出来并请求前台。最小化的先还原（还原本身就有机会把窗口带到前面）。
 void BringToFront(HWND hwnd) {
   if (::IsIconic(hwnd)) {
@@ -289,27 +318,64 @@ void RegisterWindowChannel(flutter::BinaryMessenger* messenger, HWND window) {
         }
 
         if (method == "saveWindow") {
-          result->Success(flutter::EncodableValue(
-              RememberWindowBounds(target, *key)));
+          // placed 是开窗时原生侧摆好的外框；当前外框和它一模一样就不写回
+          // 共享记忆（只是同类型错位出来的位置）。成功返回窗口此刻的外框。
+          WindowBounds placed;
+          const WindowBounds* placed_ptr = nullptr;
+          const auto* placed_value = FindArg(*args, "placed");
+          if (placed_value != nullptr) {
+            if (!ReadBoundsMap(*placed_value, &placed)) {
+              result->Success(flutter::EncodableValue(false));
+              return;
+            }
+            placed_ptr = &placed;
+          }
+          WindowBounds current;
+          if (!RememberWindowBounds(target, *key, placed_ptr, &current)) {
+            result->Success(flutter::EncodableValue(false));
+            return;
+          }
+          result->Success(
+              flutter::EncodableValue(BoundsToEncodable(current)));
           return;
         }
 
-        int offset_x = 0;
-        int offset_y = 0;
-        const auto* offset_x_value = FindArg(*args, "offsetX");
-        const auto* offset_y_value = FindArg(*args, "offsetY");
-        if (offset_x_value != nullptr &&
-            !ReadInt(*offset_x_value, &offset_x)) {
+        int step_x = 0;
+        int step_y = 0;
+        const auto* step_x_value = FindArg(*args, "stepX");
+        const auto* step_y_value = FindArg(*args, "stepY");
+        if (step_x_value != nullptr && !ReadInt(*step_x_value, &step_x)) {
           result->Success(flutter::EncodableValue(false));
           return;
         }
-        if (offset_y_value != nullptr &&
-            !ReadInt(*offset_y_value, &offset_y)) {
+        if (step_y_value != nullptr && !ReadInt(*step_y_value, &step_y)) {
           result->Success(flutter::EncodableValue(false));
           return;
         }
-        result->Success(flutter::EncodableValue(
-            RestoreOrPlaceWindow(target, g_window, *key, offset_x, offset_y)));
+        // 同类型当前还开着的窗口：候选位置被它们占着时，原生侧往右下让开。
+        std::vector<HWND> avoid;
+        const auto* avoid_value = FindArg(*args, "avoid");
+        if (avoid_value != nullptr) {
+          const auto* list =
+              std::get_if<flutter::EncodableList>(avoid_value);
+          if (list == nullptr) {
+            result->Success(flutter::EncodableValue(false));
+            return;
+          }
+          for (const auto& entry : *list) {
+            HWND other = nullptr;
+            if (ReadWindowHandle(entry, &other) && IsOwnedWindow(other)) {
+              avoid.push_back(other);
+            }
+          }
+        }
+        WindowBounds placed;
+        if (!RestoreOrPlaceWindow(target, g_window, *key, step_x, step_y,
+                                 avoid, &placed)) {
+          result->Success(flutter::EncodableValue(false));
+          return;
+        }
+        result->Success(flutter::EncodableValue(BoundsToEncodable(placed)));
       });
 
   // 通道要活到进程结束（runner 只在启动时注册一次），与官方插件写法一致。

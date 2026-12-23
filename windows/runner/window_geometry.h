@@ -4,6 +4,7 @@
 #include <windows.h>
 
 #include <string>
+#include <vector>
 
 // 独立窗口的位置与大小（窗口外框，物理像素）。
 struct WindowBounds {
@@ -24,12 +25,22 @@ bool GetSavedWindowBounds(const std::string& key, WindowBounds* bounds);
 bool ApplySavedWindowBounds(HWND hwnd, const std::string& key);
 
 // 新开的详情窗口：有同类型记录就还原，没有就居中到主窗口所在显示器的
-// 工作区；offset_x / offset_y 为逻辑像素的错位量（同类型窗口同时开多扇时
-// 依次错开，避免完全叠在一起）。
+// 工作区；同类型的 [avoid] 窗口已经占着候选位置时按 offset_x / offset_y
+// （逻辑像素）一档一档往右下让开，直到不与它们同位。同一类型不管开几扇都
+// 共用 key 那一份记忆。成功时把最终外框写进 placed（调用方保存时用来识别
+// "用户有没有动过这扇窗"）。
 bool RestoreOrPlaceWindow(HWND hwnd, HWND anchor, const std::string& key,
-                          int offset_x, int offset_y);
+                          int offset_x, int offset_y,
+                          const std::vector<HWND>& avoid,
+                          WindowBounds* placed);
 
 // 记住某个窗口当前的外框并立即写入文件。失败只影响"下次恢复"，不拦当前动作。
-bool RememberWindowBounds(HWND hwnd, const std::string& key);
+//
+// 给了 placed（开窗时由 RestoreOrPlaceWindow 摆出来的外框）且当前外框与它
+// 一模一样时，说明用户没有动过这扇窗（只是同类型错位出来的位置），此时只把
+// 当前外框写进 current、不写回共享记忆，避免记忆随每次错开越漂越远。
+// 成功（写入或无需写入）返回 true，并把窗口此刻的外框写进 current。
+bool RememberWindowBounds(HWND hwnd, const std::string& key,
+                          const WindowBounds* placed, WindowBounds* current);
 
 #endif  // RUNNER_WINDOW_GEOMETRY_H_

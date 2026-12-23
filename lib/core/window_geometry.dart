@@ -7,6 +7,59 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/src/widgets/_window.dart';
 
+/// 原生侧给一扇窗口摆好的外框（物理像素，含标题栏与边框）。
+///
+/// 开窗时记下它，关窗 / 尺寸变化保存时再交回原生侧比对：当前外框和它完全
+/// 一样，说明用户没有动过这扇窗 —— 位置只是同类型窗口错位出来的那一档，
+/// 不能写回共享的那份记忆，否则每开一次窗口记忆就会往右下漂一截。
+@immutable
+class WindowBounds {
+  const WindowBounds({
+    required this.x,
+    required this.y,
+    required this.width,
+    required this.height,
+  });
+
+  final int x;
+  final int y;
+  final int width;
+  final int height;
+
+  /// 原生通道传回来的 `{x, y, width, height}`；形状不对（含旧版 bool 返回值）返回 null。
+  static WindowBounds? fromChannel(Object? value) {
+    if (value is! Map) return null;
+    final x = value['x'];
+    final y = value['y'];
+    final width = value['width'];
+    final height = value['height'];
+    if (x is! int || y is! int || width is! int || height is! int) return null;
+    if (width <= 0 || height <= 0) return null;
+    return WindowBounds(x: x, y: y, width: width, height: height);
+  }
+
+  Map<String, Object> toChannel() => {
+    'x': x,
+    'y': y,
+    'width': width,
+    'height': height,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      other is WindowBounds &&
+      other.x == x &&
+      other.y == y &&
+      other.width == width &&
+      other.height == height;
+
+  @override
+  int get hashCode => Object.hash(x, y, width, height);
+
+  @override
+  String toString() => 'WindowBounds($x, $y, ${width}x$height)';
+}
+
 /// 桌面独立窗口的位置记忆（Windows）。
 ///
 /// 原生侧（`windows/runner/window_channel.cpp` + `window_geometry.cpp`）按
@@ -26,8 +79,7 @@ class WindowGeometryStore {
 
   /// 用例用：替换原生切前台调用（VM 里没有 `comfyhub/window` 通道）。
   @visibleForTesting
-  static Future<bool> Function(WindowController controller)?
-  debugBringToFront;
+  static Future<bool> Function(WindowController controller)? debugBringToFront;
 
   /// 取 [WindowController] 背后原生窗口的句柄值。
   ///
@@ -52,34 +104,53 @@ class WindowGeometryStore {
 
   /// 还原 [key] 类型上次记住的外框；没有记录时由原生侧居中到主窗口所在显示器。
   ///
-  /// [offsetIndex] 是当前同时打开的同类型窗口序号，原生侧按 `cascadeOffset`
-  /// 依次错开。返回是否用到了记住的位置。
-  static Future<bool> restore({
+  /// [avoid] 是当前还开着的同类型窗口。它们的普通状态外框占着某个位置时，
+  /// 原生侧按 [offset]（逻辑像素）往右下让开一档，直到不与它们同位
+  /// （Windows 文件资源管理器的多窗口也是这么错开的）。
+  ///
+  /// 返回原生侧实际摆好的外框；拿不到原生句柄或通道失败时返回 null。
+  static Future<WindowBounds?> restore({
     required String key,
     required WindowController controller,
-    int offsetIndex = 0,
+    List<WindowController> avoid = const [],
+    int offset = cascadeOffset,
   }) async {
     final address = handleOf(controller);
-    if (address == null) return false;
-    return _invoke('restoreWindow', {
+    if (address == null) return null;
+    final avoidHandles = <String>[];
+    for (final other in avoid) {
+      final otherAddress = handleOf(other);
+      if (otherAddress != null) {
+        avoidHandles.add(otherAddress.toRadixString(16));
+      }
+    }
+    final value = await _invoke('restoreWindow', {
       'key': key,
       'handle': address.toRadixString(16),
-      'offsetX': offsetIndex * cascadeOffset,
-      'offsetY': offsetIndex * cascadeOffset,
+      'stepX': offset,
+      'stepY': offset,
+      'avoid': avoidHandles,
     });
+    return WindowBounds.fromChannel(value);
   }
 
-  /// 记住 [key] 类型当前的外框。失败只留日志，不向用户报错。
-  static Future<bool> save({
+  /// 记住 [key] 类型当前的外框；返回窗口此刻的外框，失败返回 null。
+  ///
+  /// [placed] 是开窗时原生侧摆好的外框。当前外框与它完全相同（用户没拖动 /
+  /// 缩放这扇窗，只是按同类型错位摆放）时，原生侧只返回外框，不写回共享记忆。
+  static Future<WindowBounds?> save({
     required String key,
     required WindowController controller,
+    WindowBounds? placed,
   }) async {
     final address = handleOf(controller);
-    if (address == null) return false;
-    return _invoke('saveWindow', {
+    if (address == null) return null;
+    final value = await _invoke('saveWindow', {
       'key': key,
       'handle': address.toRadixString(16),
+      if (placed != null) 'placed': placed.toChannel(),
     });
+    return WindowBounds.fromChannel(value);
   }
 
   /// 把已有独立窗口叫回前台；返回 true 表示已交给原生侧（异步执行）。
@@ -96,21 +167,23 @@ class WindowGeometryStore {
     }
     final address = handleOf(controller);
     if (address == null) return false;
-    unawaited(
-      _invoke('bringToFront', {'handle': address.toRadixString(16)}),
-    );
+    unawaited(_invoke('bringToFront', {'handle': address.toRadixString(16)}));
     return true;
   }
 
-  static Future<bool> _invoke(String method, Map<String, Object> args) async {
+  /// 通道失败只影响位置记忆，不向调用方抛：返回 null 由上层按"这次不记"处理。
+  static Future<Object?> _invoke(
+    String method,
+    Map<String, Object> args,
+  ) async {
     try {
-      return await _channel.invokeMethod<bool>(method, args) ?? false;
+      return await _channel.invokeMethod<Object?>(method, args);
     } on MissingPluginException {
       debugPrint('[window-geometry] 原生侧没有 $method 通道');
-      return false;
+      return null;
     } catch (e) {
       debugPrint('[window-geometry] $method 失败：$e');
-      return false;
+      return null;
     }
   }
 }
