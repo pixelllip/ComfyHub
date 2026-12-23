@@ -23,12 +23,348 @@
 //!     每条一个 `{name, path, status, promptId?, runnable?, reason?}` —— 失败**不许静默跳过**。
 
 use serde_json::{json, Map, Value};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::comfy::capture::{capture_config, CaptureConfig};
 use crate::web::routes::{ApiError, AppState};
 
 /// 批量导入的上限（Kotlin `ComfyWorkflowFiles.MAX_FILES`）。
 pub const MAX_FILES: i64 = 200;
+
+/// 启动补收的时间水位：上一次“确认在线”的时间。之后生成、但 ComfyUI 已经重启丢掉
+/// `/history` 的产物，就靠它从输出目录里认出来。
+const KEY_OUTPUT_WATERMARK: &str = "capture.outputWatermark";
+
+/// 一次启动补收最多处理的文件数（与手动目录导入的上限同档）。
+const AUTO_IMPORT_MAX_FILES: usize = 5000;
+
+/// 正常轮询推进水位时往回留的余量：这期间新生成的产物宁可下次多判一次重，
+/// 也不要因为 history 还在补收 / 文件刚写完而漏掉。
+const OUTPUT_WATERMARK_GRACE: Duration = Duration::from_secs(600);
+
+/// 确保启动补收的水位已经存在，并返回它。
+///
+/// 第一次没有水位时：库里已有捕获记录就用最新一条的时间；一条都没有就定在“现在”
+/// （全新安装不去翻用户以前堆积的整个输出目录）。**必须在第一轮 history 补收之前调用**，
+/// 否则补收刚写下的 `capture_runs.created_at` 会把基线推到当前时间，挡掉 history 已丢失的那批。
+pub fn ensure_output_watermark(state: &AppState) -> Result<SystemTime, ApiError> {
+    if let Some(existing) = read_output_watermark(state)? {
+        return Ok(existing);
+    }
+    let baseline = latest_capture_time(state)?.unwrap_or_else(SystemTime::now);
+    write_output_watermark(state, baseline)?;
+    Ok(baseline)
+}
+
+/// 后台轮询器成功轮询后调用：把水位推进到“现在减去一段余量”（调用方负责节流）。
+pub fn touch_output_watermark(state: &AppState) -> Result<(), ApiError> {
+    let at = SystemTime::now()
+        .checked_sub(OUTPUT_WATERMARK_GRACE)
+        .unwrap_or(UNIX_EPOCH);
+    write_output_watermark(state, at)
+}
+
+fn read_output_watermark(state: &AppState) -> Result<Option<SystemTime>, ApiError> {
+    let raw: Option<String> = state.with(|conn| {
+        use rusqlite::OptionalExtension;
+        Ok(conn
+            .query_row(
+                "SELECT v FROM app_settings WHERE k = ?1",
+                rusqlite::params![KEY_OUTPUT_WATERMARK],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten())
+    })?;
+    Ok(raw.as_deref().and_then(parse_system_time))
+}
+
+fn latest_capture_time(state: &AppState) -> Result<Option<SystemTime>, ApiError> {
+    let raw: Option<String> = state.with(|conn| {
+        conn.query_row("SELECT MAX(created_at) FROM capture_runs", [], |row| {
+            row.get(0)
+        })
+    })?;
+    Ok(raw.as_deref().and_then(parse_system_time))
+}
+
+fn write_output_watermark(state: &AppState, at: SystemTime) -> Result<(), ApiError> {
+    let text = crate::infra::iso_time::from_system_time(at);
+    state.write(|tx| {
+        tx.execute(
+            "INSERT INTO app_settings (k, v) VALUES (?1, ?2)
+             ON CONFLICT(k) DO UPDATE SET v = excluded.v,
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')",
+            rusqlite::params![KEY_OUTPUT_WATERMARK, text],
+        )?;
+        Ok(())
+    })?;
+    Ok(())
+}
+
+fn parse_system_time(text: &str) -> Option<SystemTime> {
+    let (secs, nanos) = crate::infra::iso_time::parse(text)?;
+    if secs < 0 {
+        return None;
+    }
+    UNIX_EPOCH.checked_add(Duration::new(secs as u64, nanos))
+}
+
+/// **启动补收**：ComfyUI 在应用离线期间重启过时，它的 `/history` 已经清空，
+/// 但 `output` 目录里生成的文件还在，PNG 内嵌的 `prompt` / `workflow` 元数据也还在。
+/// 这里把“上次在线之后”生成、且没有挂在当前 `/history` 里的媒体补进库。
+///
+/// 为什么必须先问 `/history`：还挂在历史里的运行要由轮询按 `run_key = prompt_id` 入库；
+/// 如果这里抢先按 `import:<sha>` 建了提示词，随后轮询会为同一张图再建一条提示词。
+/// 因此历史里出现过的文件名一律跳过，留给轮询。
+///
+/// 幂等：每个文件仍走 [`import_one`] 的 sha256 判重；重复调用只会得到 `duplicates`。
+pub async fn auto_import_recent_outputs(
+    state: &AppState,
+    config: &CaptureConfig,
+) -> Result<Value, ApiError> {
+    let since = ensure_output_watermark(state)?;
+    let Some(output_dir) = output_dir_for(state, config) else {
+        return Ok(json!({ "skipped": "没有可用的 ComfyUI 输出目录" }));
+    };
+    if !output_dir.is_dir() {
+        return Ok(json!({
+            "skipped": format!("输出目录不存在：{}", output_dir.display())
+        }));
+    }
+
+    // 历史里还挂着的文件交给轮询，不能在这里抢先建成 import: 提示词。
+    let base = config.comfy_url.trim().trim_end_matches('/');
+    let history = crate::comfy::comfy_client::get_json_with_timeout(&format!("{base}/history"), 60)
+        .await
+        .map_err(|message| {
+            ApiError::internal(format!("启动补收：读取 ComfyUI 历史失败：{message}"))
+        })?;
+    let referenced = referenced_outputs(&history);
+
+    let storage = crate::media::attachments::storage_root(state);
+    let skip_dirs = [
+        storage.join("media"),
+        storage.join("thumbs"),
+        storage.join("ai-attachments"),
+        storage.join("ai-thumbs"),
+    ];
+    let recent = collect_recent_media(&output_dir, since, AUTO_IMPORT_MAX_FILES, &skip_dirs);
+    let scanned = recent.files.len();
+
+    let mut imported = 0i64;
+    let mut duplicates = 0i64;
+    let mut failed = 0i64;
+    let mut prompts_created = 0i64;
+    let mut skipped_in_history = 0i64;
+    let mut errors: Vec<String> = Vec::new();
+
+    for path in recent.files.iter() {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let subfolder = path
+            .parent()
+            .and_then(|parent| parent.strip_prefix(&output_dir).ok())
+            .map(|parent| parent.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default();
+        if referenced.contains(&(name.clone(), subfolder)) {
+            skipped_in_history += 1;
+            continue;
+        }
+        match import_one(state, path, &name, true, &[]).await {
+            Ok(Outcome::Imported {
+                prompt_id,
+                created_prompt,
+            }) => {
+                imported += 1;
+                if prompt_id.is_some() && created_prompt {
+                    prompts_created += 1;
+                }
+            }
+            Ok(Outcome::Duplicate) => duplicates += 1,
+            Ok(Outcome::Failed { reason }) => {
+                failed += 1;
+                errors.push(format!("{name}: {reason}"));
+            }
+            Err(error) => {
+                failed += 1;
+                errors.push(format!("{name}: {}", error.human()));
+            }
+        }
+    }
+
+    // 水位推进规则：
+    //  - 有失败 / 中途取消：不动水位，下次启动还能重试（已入库的靠 sha256 判重）；
+    //  - 被上限截断：推进到已处理文件里最新的 mtime，下次接着扫剩下的；
+    //  - 正常扫完：推进到扫描开始的时刻（扫描期间新完成的文件仍留给下一轮轮询）。
+    let started_at = SystemTime::now();
+    if failed == 0 {
+        if recent.truncated {
+            if let Some(newest) = recent.newest {
+                write_output_watermark(state, newest)?;
+            }
+        } else {
+            write_output_watermark(state, started_at)?;
+        }
+    }
+
+    Ok(json!({
+        "dir": output_dir.display().to_string(),
+        "scanned": scanned,
+        "imported": imported,
+        "duplicates": duplicates,
+        "failed": failed,
+        "promptsCreated": prompts_created,
+        "skippedInHistory": skipped_in_history,
+        "truncated": recent.truncated,
+        "errors": errors,
+    }))
+}
+
+/// 输出目录：优先用配置；没配时只对本机 ComfyUI 自动定位（远端实例不该去扫本机别的安装）。
+fn output_dir_for(state: &AppState, config: &CaptureConfig) -> Option<PathBuf> {
+    if let Some(configured) = config
+        .output_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return Some(PathBuf::from(configured));
+    }
+    if !is_loopback_url(&config.comfy_url) {
+        return None;
+    }
+    crate::comfy::comfy_dirs::locate(&state.project_root(), None)
+        .output_dir
+        .map(PathBuf::from)
+}
+
+fn is_loopback_url(url: &str) -> bool {
+    let authority = url
+        .split("://")
+        .nth(1)
+        .unwrap_or(url)
+        .split('/')
+        .next()
+        .unwrap_or("");
+    let host_port = authority
+        .rsplit_once('@')
+        .map(|(_, host)| host)
+        .unwrap_or(authority);
+    host_port == "localhost"
+        || host_port.starts_with("localhost:")
+        || host_port == "127.0.0.1"
+        || host_port.starts_with("127.0.0.1:")
+        || host_port == "[::1]"
+        || host_port.starts_with("[::1]:")
+}
+
+/// 当前 `/history` 里出现过的 `(filename, subfolder)`：这些文件由轮询按 `run_key` 入库。
+fn referenced_outputs(history: &Value) -> std::collections::HashSet<(String, String)> {
+    let mut out = std::collections::HashSet::new();
+    let Some(entries) = history.as_object() else {
+        return out;
+    };
+    for entry in entries.values() {
+        let Some(outputs) = entry.get("outputs").and_then(Value::as_object) else {
+            continue;
+        };
+        for node in outputs.values() {
+            let Some(node) = node.as_object() else {
+                continue;
+            };
+            for key in ["images", "gifs", "audio", "video", "videos", "files"] {
+                let Some(items) = node.get(key).and_then(Value::as_array) else {
+                    continue;
+                };
+                for item in items {
+                    let Some(filename) = item.get("filename").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let subfolder = item
+                        .get("subfolder")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .replace('\\', "/")
+                        .trim_matches('/')
+                        .to_string();
+                    out.insert((filename.to_string(), subfolder));
+                }
+            }
+        }
+    }
+    out
+}
+
+struct RecentMedia {
+    files: Vec<PathBuf>,
+    truncated: bool,
+    newest: Option<SystemTime>,
+}
+
+/// 递归找 `since` 之后修改过的媒体文件，按修改时间从旧到新（与生成顺序一致）。
+fn collect_recent_media(
+    dir: &Path,
+    since: SystemTime,
+    limit: usize,
+    skip_dirs: &[PathBuf],
+) -> RecentMedia {
+    let mut found: Vec<(SystemTime, PathBuf)> = Vec::new();
+    let mut stack: Vec<PathBuf> = vec![dir.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&current) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if name.starts_with('.') {
+                continue;
+            }
+            if skip_dirs.iter().any(|skip| path.starts_with(skip)) {
+                continue;
+            }
+            if path.is_dir() {
+                // 不跟随符号链接，避免目录环
+                if !entry.file_type().map(|t| t.is_symlink()).unwrap_or(false) {
+                    stack.push(path);
+                }
+                continue;
+            }
+            let mime = crate::media::media_upload::detect_mime(&name, None);
+            if !(mime.starts_with("image/")
+                || mime.starts_with("video/")
+                || mime.starts_with("audio/"))
+            {
+                continue;
+            }
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            let Ok(modified) = metadata.modified() else {
+                continue;
+            };
+            if modified > since {
+                found.push((modified, path));
+            }
+        }
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let truncated = found.len() > limit;
+    found.truncate(limit);
+    let newest = found.last().map(|(modified, _)| *modified);
+    RecentMedia {
+        files: found.into_iter().map(|(_, path)| path).collect(),
+        truncated,
+        newest,
+    }
+}
 
 /// `POST /api/ingest/comfyui`：外部把一条**已经跑完**的运行推过来。
 ///

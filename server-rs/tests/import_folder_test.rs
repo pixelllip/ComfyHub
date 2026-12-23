@@ -304,3 +304,149 @@ async fn 目录不存在与缺_dir_都是人话_400() {
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// 一个最小的假 ComfyUI：只认 `/history`，回一份给定的 JSON。
+async fn fake_history(body: &'static str) -> (String, tokio::task::JoinHandle<()>) {
+    use tokio::io::AsyncWriteExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 8192];
+                let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut buf).await;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+    (format!("http://{addr}"), handle)
+}
+
+/// **应用离线期间 ComfyUI 重启过**：`/history` 已经清空，但 output 目录里的 PNG 还在，
+/// 内嵌的 prompt / workflow 还在。启动补收要把它们连工作流一起收进库；
+/// 仍挂在 `/history` 里的文件要留给轮询，不能先建成 import: 提示词。
+#[tokio::test]
+async fn 启动补收_history_已丢失的产物与工作流_且跳过_history_里还挂着的文件() {
+    let dir = temp_dir("auto-backfill");
+    let output = dir.join("output");
+    std::fs::create_dir_all(&output).unwrap();
+    let workflow = "{\"nodes\":[{\"id\":1,\"type\":\"SaveImage\"}],\"links\":[]}";
+    write_png(
+        &output.join("with_meta.png"),
+        21,
+        &[("prompt", &api_graph()), ("workflow", workflow)],
+    );
+    write_png(&output.join("plain.png"), 22, &[]);
+    // 这一张还在 ComfyUI 的 /history 里：轮询会按 prompt_id 入库，启动补收必须跳过。
+    write_png(&output.join("in_history.png"), 23, &[]);
+
+    let history: &'static str = Box::leak(
+        json!({
+            "run-still-in-history": {
+                "outputs": {"9": {"images": [{"filename": "in_history.png", "type": "output"}]}},
+                "status": {"completed": true, "status_str": "success"}
+            }
+        })
+        .to_string()
+        .into_boxed_str(),
+    );
+    let (url, handle) = fake_history(history).await;
+    let state = state(&dir);
+    // 上次在线是很久以前 → 三张图都是“离线期间生成的”
+    state
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO app_settings (k, v) VALUES ('capture.outputWatermark', '2020-01-01T00:00:00Z')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let config = comfyhub_server_rs::comfy::capture::CaptureConfig {
+        comfy_url: url.clone(),
+        output_dir: Some(output.display().to_string()),
+        ..Default::default()
+    };
+    let first =
+        comfyhub_server_rs::comfy::capture_import::auto_import_recent_outputs(&state, &config)
+            .await
+            .unwrap();
+    assert_eq!(first["scanned"], json!(3), "{first}");
+    assert_eq!(first["imported"], json!(2), "{first}");
+    assert_eq!(first["promptsCreated"], json!(1), "{first}");
+    assert_eq!(first["failed"], json!(0), "{first}");
+    assert_eq!(
+        first["skippedInHistory"],
+        json!(1),
+        "还在 /history 里的文件必须留给轮询：{first}"
+    );
+
+    let (positive, workflow_json): (String, String) = state
+        .with(|conn| {
+            conn.query_row(
+                "SELECT positive_prompt, workflow_json FROM prompts WHERE source_ref LIKE 'import:%'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+        })
+        .unwrap();
+    assert_eq!(positive, "imported cat, masterpiece");
+    assert_eq!(
+        serde_json::from_str::<Value>(&workflow_json).unwrap(),
+        serde_json::from_str::<Value>(workflow).unwrap(),
+        "PNG 内嵌的工作流要原样进库"
+    );
+    let linked: i64 = state
+        .with(|conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM media_assets WHERE prompt_id IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(linked, 1, "带元数据的那张图要挂到提示词上");
+    let total_media: i64 = state
+        .with(|conn| conn.query_row("SELECT COUNT(*) FROM media_assets", [], |row| row.get(0)))
+        .unwrap();
+    assert_eq!(total_media, 2, "普通图也要收进来，history 里那张不能重复");
+
+    // 把水位退回去再跑一次：同一批文件只会被判重，不会再多出提示词 / 产物
+    state
+        .write(|tx| {
+            tx.execute(
+                "UPDATE app_settings SET v = '2020-01-01T00:00:00Z' WHERE k = 'capture.outputWatermark'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let again =
+        comfyhub_server_rs::comfy::capture_import::auto_import_recent_outputs(&state, &config)
+            .await
+            .unwrap();
+    assert_eq!(again["imported"], json!(0), "{again}");
+    assert_eq!(again["duplicates"], json!(2), "{again}");
+    assert_eq!(again["skippedInHistory"], json!(1), "{again}");
+    let prompts_after: i64 = state
+        .with(|conn| conn.query_row("SELECT COUNT(*) FROM prompts", [], |r| r.get(0)))
+        .unwrap();
+    let media_after: i64 = state
+        .with(|conn| conn.query_row("SELECT COUNT(*) FROM media_assets", [], |r| r.get(0)))
+        .unwrap();
+    assert_eq!(prompts_after, 1);
+    assert_eq!(media_after, 2);
+
+    handle.abort();
+    let _ = std::fs::remove_dir_all(dir);
+}

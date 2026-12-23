@@ -1728,7 +1728,43 @@ pub(crate) async fn fake_comfy_full(
                     );
                     let _ = socket.write_all(response.as_bytes()).await;
                 } else if head.contains("/history") {
-                    let body = history;
+                    // 与真 ComfyUI 的 `get_history(max_items, offset)` 同形：
+                    // 平时只给最近 `max_items` 条，不传 `max_items` 才是完整历史。
+                    let path = head.split_whitespace().nth(1).unwrap_or("/history");
+                    let mut max_items: Option<usize> = None;
+                    let mut offset: Option<usize> = None;
+                    if let Some((_, query)) = path.split_once('?') {
+                        for pair in query.split('&') {
+                            let Some((key, value)) = pair.split_once('=') else {
+                                continue;
+                            };
+                            match key {
+                                "max_items" => max_items = value.parse().ok(),
+                                "offset" => offset = value.parse().ok(),
+                                _ => {}
+                            }
+                        }
+                    }
+                    let body = match serde_json::from_str::<serde_json::Value>(history) {
+                        Ok(serde_json::Value::Object(map))
+                            if max_items.is_some() || offset.is_some() =>
+                        {
+                            let entries: Vec<(String, serde_json::Value)> =
+                                map.into_iter().collect();
+                            let start = offset.unwrap_or_else(|| {
+                                max_items
+                                    .map(|limit| entries.len().saturating_sub(limit))
+                                    .unwrap_or(0)
+                            });
+                            let picked: serde_json::Map<String, serde_json::Value> = entries
+                                .into_iter()
+                                .skip(start)
+                                .take(max_items.unwrap_or(usize::MAX))
+                                .collect();
+                            serde_json::Value::Object(picked).to_string()
+                        }
+                        _ => history.to_string(),
+                    };
                     let response = format!(
                         "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
                         body.len(),

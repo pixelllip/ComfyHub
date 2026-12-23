@@ -1217,6 +1217,18 @@ async fn ingest_inner(
     )
     .map_err(|e| e.human().to_string())?;
 
+    // 这次运行可能是某条回复里 `comfy_submit` 超时后才跑完的：把产物 id 等补回
+    // 发起那一轮的工具结果 / 消息块，气泡最下方的产物入口才认得它。
+    // 挂不上不能把已经入库的产物判成失败；如实记日志，启动回填会再试。
+    if let Err(error) =
+        crate::ai::artifact_links::on_run_ingested(state, &run_key, Some(prompt_id), &media_ids)
+    {
+        eprintln!(
+            "[capture] 产物已入库，但补回对话里的产物入口失败（runKey={run_key}）：{}",
+            error.human()
+        );
+    }
+
     Ok(IngestResult {
         run_key,
         prompt_id: Some(prompt_id),
@@ -1386,9 +1398,46 @@ pub async fn poll_once(state: &AppState, config: &CaptureConfig) -> Value {
             return Value::Object(result);
         }
     };
-    let Some(entries) = history.as_object() else {
+    let Some(latest_entries) = history.as_object() else {
         result.insert("message".into(), json!("ComfyUI /history 返回格式异常"));
         return Value::Object(result);
+    };
+
+    // 离线期间如果 ComfyUI 一直开着，这段时间跑完的任务都留在它的 `/history` 里。
+    // 这里平时只取最近 100 条；一旦**这个窗口里最老的一条在库里从没见过**，就说明
+    // 窗口外很可能还有没见过的运行（例如离线跑了一大批，或首次使用）。
+    // 这时改拉完整 `/history`，否则更早的那批永远轮不到。
+    let latest_existing = existing_runs(state, latest_entries.keys().map(String::as_str));
+    let needs_full_history = latest_entries
+        .keys()
+        .next()
+        .is_some_and(|oldest| !latest_existing.contains_key(oldest));
+    let full_history = if needs_full_history {
+        // 完整历史可能比一页大很多（尤其离线积压时），给更长的超时。
+        match crate::comfy::comfy_client::get_json_with_timeout(&format!("{base}/history"), 60)
+            .await
+        {
+            Ok(Value::Object(map)) => Some(map),
+            Ok(_) => {
+                result.insert("message".into(), json!("ComfyUI /history 返回格式异常"));
+                return Value::Object(result);
+            }
+            Err(message) => {
+                result.insert(
+                    "message".into(),
+                    json!(format!("读取 ComfyUI 完整历史失败（{base}）：{message}")),
+                );
+                return Value::Object(result);
+            }
+        }
+    } else {
+        None
+    };
+    let entries = full_history.as_ref().unwrap_or(latest_entries);
+    let existing = if full_history.is_some() {
+        existing_runs(state, entries.keys().map(String::as_str))
+    } else {
+        latest_existing
     };
 
     let mut checked = 0i64;
@@ -1406,8 +1455,7 @@ pub async fn poll_once(state: &AppState, config: &CaptureConfig) -> Value {
     // ⚠ 但**不能无条件顺着收重试项**：`empty` / `error` 是可以反复重抢的（见
     // [`can_reclaim`]），一批永远出不了图的老记录会霸占 `max_per_poll`，把后面新跑出来的
     // 运行**永久饿死**。所以分两段：先按时间顺序收"库里还没见过的运行"，剩下的额度才用来
-    // 重试 `empty` / `error` / 卡死的 `running`（`existing_runs` 只查这 ≤100 个 key）。
-    let existing = existing_runs(state, entries.keys().map(String::as_str));
+    // 重试 `empty` / `error` / 卡死的 `running`（`existing_runs` 按 key 查库，与窗口大小无关）。
     let ready = |entry: &Value| -> bool {
         let status_object = entry.get("status").and_then(Value::as_object);
         let completed = status_object

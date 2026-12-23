@@ -27,6 +27,13 @@
 //! 轮询只在"同一个实例生命周期内"有效 —— 重启 ComfyUI 之后上一次的运行就查不回来了。
 //! 所以 [`crate::comfy::capture_ingest::poll_once`] 只是**兜底**；`comfy_submit` 必须自带
 //! "提交 → 自己等 → 立即入库"（O4）。这条写在 `docs/pitfalls.md` 里，别把兜底当主路。
+//!
+//! 应用自己离线期间生成的运行则靠**上线后的启动补收**：
+//! 1. 同一实例还活着：`poll_once` 发现最近 100 条里最老的一条没见过时改拉完整 `/history`，
+//!    离线跑再多条也能按生成顺序补回来（含 `extra_pnginfo.workflow`）；
+//! 2. 实例重启过、history 已清空：`capture_import::auto_import_recent_outputs` 按上次在线的
+//!    水位扫 output 目录，从 PNG 内嵌的 `prompt` / `workflow` 补回产物与提示词。
+//!    还挂在当前 `/history` 里的文件跳过，交给第 1 条按 `run_key` 入库，避免重复建提示词。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -165,6 +172,15 @@ impl CapturePoller {
         let poller = self.clone();
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(STARTUP_DELAY_MS)).await;
+            // ⚠ 必须在第一轮 history 补收**之前**把水位基线定下来：否则补收写下的
+            // `capture_runs.created_at` 会把基线推到当前时间，把 ComfyUI 重启后
+            // `/history` 已经丢掉的那批产物挡在输出目录补收之外。
+            if let Err(error) = crate::comfy::capture_import::ensure_output_watermark(&state) {
+                eprintln!("[capture] 初始化输出目录水位失败：{}", error.human());
+            }
+            let mut startup_backfill_done = false;
+            let mut allow_watermark_touch = false;
+            let mut last_watermark_write: Option<std::time::Instant> = None;
             loop {
                 let config = capture_config(&state).ok();
                 let tick = poller.tick(&state, config.as_ref()).await;
@@ -181,7 +197,67 @@ impl CapturePoller {
                             .unwrap_or_default()
                     );
                 }
-                let interval = match config {
+                if tick.ok {
+                    // 应用上线后的第一轮成功轮询之后，补收一次 ComfyUI 重启丢 history 的产物。
+                    // 还在当前 /history 里的文件会被跳过，交给轮询按 run_key 入库。
+                    if !startup_backfill_done {
+                        startup_backfill_done = true;
+                        if let Some(config) = config.as_ref() {
+                            match crate::comfy::capture_import::auto_import_recent_outputs(
+                                &state, config,
+                            )
+                            .await
+                            {
+                                Ok(summary) => {
+                                    let number = |key: &str| {
+                                        summary.get(key).and_then(|v| v.as_i64()).unwrap_or(0)
+                                    };
+                                    let imported = number("imported");
+                                    let failed = number("failed");
+                                    let skipped = number("skippedInHistory");
+                                    if let Some(reason) =
+                                        summary.get("skipped").and_then(|v| v.as_str())
+                                    {
+                                        eprintln!("[capture] 启动补收跳过：{reason}");
+                                    }
+                                    // 只有真的扫完（目录存在、没有失败、也没被上限截断）
+                                    // 才允许后面把水位往“现在”推；否则留给下次启动重试。
+                                    allow_watermark_touch = summary.get("dir").is_some()
+                                        && failed == 0
+                                        && summary.get("truncated").and_then(|v| v.as_bool())
+                                            != Some(true);
+                                    if imported > 0 || failed > 0 {
+                                        eprintln!(
+                                            "[capture] 启动补收（history 已丢失的产物）：imported={imported} failed={failed} skippedInHistory={skipped}"
+                                        );
+                                    }
+                                }
+                                Err(error) => {
+                                    eprintln!("[capture] 启动补收失败：{}", error.human());
+                                }
+                            }
+                        }
+                    }
+                    // 水位最多每 30 秒落一次库；进程被杀时最多多扫最近 30 秒的产物
+                    // （已入库的会被 sha256 判重，不会重复建条目）。
+                    let due = allow_watermark_touch
+                        && last_watermark_write
+                            .map(|at: std::time::Instant| {
+                                at.elapsed() >= std::time::Duration::from_secs(30)
+                            })
+                            .unwrap_or(true);
+                    if due {
+                        match crate::comfy::capture_import::touch_output_watermark(&state) {
+                            Ok(()) => {
+                                last_watermark_write = Some(std::time::Instant::now());
+                            }
+                            Err(error) => {
+                                eprintln!("[capture] 更新输出目录水位失败：{}", error.human())
+                            }
+                        }
+                    }
+                }
+                let interval = match config.as_ref() {
                     Some(config) if config.enabled => config
                         .poll_seconds
                         .clamp(MIN_INTERVAL_SECONDS, MAX_INTERVAL_SECONDS),

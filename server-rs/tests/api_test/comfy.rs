@@ -1250,6 +1250,149 @@ async fn poll_ingests_external_runs_in_generation_order() {
     std::fs::remove_dir_all(&root).ok();
 }
 
+/// **离线期间跑了一大批**：ComfyUI 的 `/history` 里累积了超过一页（>100）的运行，
+/// 应用上线后必须把它们连同工作流一并补收，不能只看最近 100 条。
+///
+/// 这条钉住两件事：
+/// 1. 最新窗口里最老的一条从没见过时，轮询会改拉完整 `/history`，再按提交顺序补收；
+/// 2. 历史里 `extra_data.extra_pnginfo.workflow` 的界面格式工作流要原样进库。
+#[tokio::test]
+async fn poll_backfills_more_than_the_latest_100_after_being_offline() {
+    use comfyhub_server_rs::comfy::capture_ingest;
+    let state = state();
+    let root = state.project_root();
+    let output_dir = root.join("comfyui").join("output");
+    std::fs::create_dir_all(&output_dir).unwrap();
+
+    let total = 130usize;
+    let mut history = serde_json::Map::new();
+    for index in 0..total {
+        let name = format!("offline-{index:03}.png");
+        // 每张内容不同（sha256 判重），否则入库会折叠成同一份产物
+        std::fs::write(output_dir.join(&name), tiny_png(4 + index as u32, 6)).unwrap();
+        let workflow = serde_json::json!({
+            "nodes": [{"id": index, "type": "SaveImage"}],
+            "links": []
+        });
+        // 真 ComfyUI 0.49 的 `/history` 条目：`prompt` 是五元组，不是裸节点图
+        history.insert(
+            format!("offline-run-{index:03}"),
+            serde_json::json!({
+                "prompt": [
+                    index,
+                    format!("offline-run-{index:03}"),
+                    {
+                        "3": {"class_type": "KSampler",
+                              "inputs": {"seed": 1000 + index as i64, "steps": 4}},
+                        "6": {"class_type": "CLIPTextEncode",
+                              "inputs": {"text": format!("offline {index}")}},
+                        "9": {"class_type": "SaveImage", "inputs": {}}
+                    },
+                    {"extra_pnginfo": {"workflow": workflow.clone()}},
+                    {"9": {"images": [{"filename": name, "type": "output"}]}}
+                ],
+                "outputs": {"9": {"images": [{"filename": name, "type": "output"}]}},
+                "status": {"completed": true, "status_str": "success"}
+            }),
+        );
+    }
+    let history: &'static str = Box::leak(
+        serde_json::Value::Object(history)
+            .to_string()
+            .into_boxed_str(),
+    );
+    let view: &'static [u8] = Box::leak(tiny_png(4, 4).into_boxed_slice());
+    let (url, handle) = fake_comfy(history, view).await;
+
+    let config = comfyhub_server_rs::comfy::capture::CaptureConfig {
+        comfy_url: url.clone(),
+        output_dir: Some(output_dir.display().to_string()),
+        auto_tag: "ComfyUI".to_string(),
+        max_per_poll: 50,
+        ..Default::default()
+    };
+    comfyhub_server_rs::comfy::capture::save_capture_config(&state, config).unwrap();
+    let config = comfyhub_server_rs::comfy::capture::capture_config(&state).unwrap();
+
+    let mut polls = 0;
+    loop {
+        let result = capture_ingest::poll_once(&state, &config).await;
+        assert_eq!(result["ok"], true, "{result}");
+        polls += 1;
+        if result["checked"] == 0 {
+            break;
+        }
+        assert!(polls < 20, "离线积压的 130 条应该能补完：{result}");
+    }
+    assert!(polls >= 3, "每轮受 maxPerPoll 限制，应分多轮补收");
+
+    let runs: i64 = state
+        .with(|conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM capture_runs WHERE run_key LIKE 'offline-run-%'",
+                [],
+                |row| row.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(runs, total as i64, "超过一页的历史运行也必须全部捕获");
+    let media: i64 = state
+        .with(|conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM media_assets WHERE original_name LIKE 'offline-%'",
+                [],
+                |row| row.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(media, total as i64, "每条运行的产物都要入库");
+
+    // 入库顺序仍按 ComfyUI 的提交顺序（旧 → 新），不能因为分页补收就乱序
+    let order: Vec<String> = state
+        .with(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT source_ref FROM prompts
+                  WHERE source_ref LIKE 'offline-run-%' ORDER BY id",
+            )?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+        .unwrap();
+    let expected: Vec<String> = (0..total).map(|i| format!("offline-run-{i:03}")).collect();
+    assert_eq!(order, expected, "补收顺序必须与生成顺序一致");
+
+    // 工作流要真的存进去（不是只有提示词 / 产物）
+    for index in [0usize, total - 1] {
+        let key = format!("offline-run-{index:03}");
+        let workflow_json: Option<String> = state
+            .with(|conn| {
+                conn.query_row(
+                    "SELECT p.workflow_json FROM prompts p
+                       JOIN capture_runs c ON c.prompt_id = p.id
+                      WHERE c.run_key = ?1",
+                    rusqlite::params![key],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap();
+        let stored: serde_json::Value =
+            serde_json::from_str(&workflow_json.expect("补收的运行必须带工作流")).unwrap();
+        assert_eq!(
+            stored,
+            serde_json::json!({
+                "nodes": [{"id": index, "type": "SaveImage"}],
+                "links": []
+            }),
+            "工作流必须是这次运行在 history 里的那一份"
+        );
+    }
+
+    handle.abort();
+    std::fs::remove_dir_all(&root).ok();
+}
+
 /// **可重试的老记录不许饿死新运行**（2026-11-09 改入库顺序时一起钉住的）。
 ///
 /// `empty` / `error` 每轮都能重抢；如果无条件按 history 顺序收，前两条永远出不了图的

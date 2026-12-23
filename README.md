@@ -230,9 +230,13 @@ D:\dist\ComfyHub\ComfyHub.exe
 
 ## 8. 捕获与接口
 
-**自动捕获两条入口**：轮询 `/history`（默认 4s）与目录导入（读 PNG 内嵌元数据）。两条都按
-`runKey = ComfyUI 的 prompt_id` 幂等，谁先到谁入库，后来的记一次重复，不会产生脏数据。
-配置在设置页「ComfyUI 自动捕获」；一次运行到底怎么进来的，看 `capture_runs.source_kind`。
+**自动捕获三条入口**：轮询 `/history`（默认 4s）、应用上线时的离线补收、以及手动目录导入
+（读 PNG 内嵌元数据）。轮询平时只看最近 100 条；窗口里最老的一条在库里从没见过时会改拉完整
+`/history`，所以离线期间跑再多条也能按生成顺序补回来。如果离线期间 ComfyUI 重启过（它的
+`/history` 是进程内的，重启即清空），上线后会按上次在线的水位扫描 output 目录，把期间生成的
+产物连同 PNG 内嵌的 prompt / workflow 补进库；仍挂在 `/history` 里的文件留给轮询按 prompt_id
+入库，不会重复建提示词。配置在设置页「ComfyUI 自动捕获」；一次运行到底怎么进来的，看
+`capture_runs.source_kind`。
 
 **REST API** 的机器可读真源是路由表本身：`server-rs/src/web/routes.rs`、`web/write_routes.rs`
 与各模块自己的 `router()`（例如 `library/character_cards.rs`）。人读的契约文档：
