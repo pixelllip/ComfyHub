@@ -399,6 +399,20 @@ pub async fn upload(
                 return Ok(None);
             }
 
+            // PNG 里如果带着 ComfyUI 的工作流，就把提示词一起建出来并挂上：
+            // 手动添加的产物也走"补录"，不再要求用户先去提示词库挑一条预设。
+            let embedded =
+                crate::comfy::capture_import::read_embedded_workflow(&moved, &item.original_name);
+            let recovered = crate::comfy::capture_import::recover_embedded(&embedded);
+            let workflow_json = embedded
+                .workflow
+                .clone()
+                .or_else(|| embedded.graph.as_ref().map(|graph| graph.to_string()));
+            let inferred_nsfw = recovered
+                .as_ref()
+                .map(|parsed| crate::library::nsfw::looks_nsfw(&parsed.positive))
+                .unwrap_or(false);
+
             let dims = if kind == "IMAGE" {
                 crate::media::thumbs::probe_image_size(&moved)
             } else {
@@ -408,13 +422,31 @@ pub async fn upload(
 
             let new_id = state
                 .write(|tx| -> Result<i64, WriteError> {
+                    let mut linked_prompt = prompt_id;
+                    if linked_prompt.is_none() {
+                        if let Some(parsed) = recovered.as_ref() {
+                            let source_ref =
+                                format!("upload:{}", &sha[..sha.len().min(40)]);
+                            linked_prompt =
+                                Some(crate::comfy::capture_import::create_prompt_for_workflow(
+                                    tx,
+                                    parsed,
+                                    &item.original_name,
+                                    Some(&source_ref),
+                                    workflow_json.as_deref(),
+                                    &tags,
+                                    Some("随产物上传，从内嵌工作流建立"),
+                                )?);
+                        }
+                    }
                     tx.execute(
                         "INSERT INTO media_assets
                            (prompt_id, kind, title, original_name, stored_name, mime_type, size_bytes,
-                            width, height, duration_ms, sha256, source, notes, favorite)
-                         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,NULL,?10,?11,?12,0)",
+                            width, height, duration_ms, sha256, source, notes, workflow_json, nsfw,
+                            favorite)
+                         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,NULL,?10,?11,?12,?13,?14,0)",
                         params![
-                            prompt_id,
+                            linked_prompt,
                             kind,
                             new_title,
                             item.original_name,
@@ -426,6 +458,8 @@ pub async fn upload(
                             sha,
                             source.clone().unwrap_or_else(|| "ComfyUI".to_string()),
                             notes.clone(),
+                            workflow_json,
+                            if inferred_nsfw { 1 } else { 0 },
                         ],
                     )?;
                     let id = tx.last_insert_rowid();

@@ -146,11 +146,13 @@ class _UploadSheetState extends State<_UploadSheet> {
       ]);
       if (!mounted) return;
 
+      final linked = result.items.where((m) => m.promptId != null).length;
       setState(() {
         _uploading = false;
         _progress = 1;
         _status =
             '成功 ${result.items.length} 个'
+            '${linked > 0 ? '，其中 $linked 个从内嵌工作流关联了提示词' : ''}'
             '${result.duplicates.isNotEmpty ? '，跳过重复 ${result.duplicates.length} 个' : ''}'
             '${result.failed.isNotEmpty ? '，失败 ${result.failed.length} 个' : ''}';
       });
@@ -234,15 +236,50 @@ class _UploadSheetState extends State<_UploadSheet> {
             ],
             const SizedBox(height: 16),
 
-            // 关联提示词
-            Text('关联提示词', style: theme.textTheme.labelLarge),
-            const SizedBox(height: 6),
-            _PromptSelector(
-              promptId: _linkPromptId,
-              initialTitle: widget.prompt?.title,
-              onChanged: (id, title) => setState(() => _linkPromptId = id),
-            ),
-            const SizedBox(height: 16),
+            // 关联提示词：这里不再让用户从预设里挑一条（那是"绑到已有提示词"，
+            // 不是"识别这张图当初用的提示词"）。PNG 自带工作流时由后端自动建。
+            if (_linkPromptId != null) ...[
+              Text('关联提示词', style: theme.textTheme.labelLarge),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Expanded(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 12,
+                      ),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(10),
+                        color: AppSurfaces.fill(theme.colorScheme),
+                      ),
+                      child: Text(
+                        '已关联 #$_linkPromptId'
+                        '${widget.prompt == null ? '' : ' ${widget.prompt!.title}'}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodyMedium,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  TextButton(
+                    onPressed: () => setState(() => _linkPromptId = null),
+                    child: const Text('取消关联'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+            ] else ...[
+              Text(
+                'PNG 里带着 ComfyUI 的工作流时，会自动建立并关联提示词；'
+                '没有工作流的文件只入库产物，之后可以在详情页补录。',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.outline,
+                ),
+              ),
+              const SizedBox(height: 16),
+            ],
 
             Text('类型（默认按扩展名自动识别）', style: theme.textTheme.labelLarge),
             const SizedBox(height: 6),
@@ -336,60 +373,6 @@ class _UploadSheetState extends State<_UploadSheet> {
           ],
         ),
       ),
-    );
-  }
-}
-
-/// 选择要关联的提示词
-class _PromptSelector extends StatelessWidget {
-  final int? promptId;
-  final String? initialTitle;
-  final void Function(int?, String?) onChanged;
-
-  const _PromptSelector({
-    required this.promptId,
-    required this.initialTitle,
-    required this.onChanged,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Row(
-      children: [
-        Expanded(
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(10),
-              // 关联提示块：与已选列表同一档（fill 角色）
-              color: AppSurfaces.fill(theme.colorScheme),
-            ),
-            child: Text(
-              promptId == null
-                  ? '未关联（稍后可在详情里关联）'
-                  : '已关联 #$promptId ${initialTitle ?? ''}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.bodyMedium,
-            ),
-          ),
-        ),
-        const SizedBox(width: 8),
-        TextButton(
-          onPressed: () async {
-            final picked = await showPromptPicker(context);
-            if (picked != null) onChanged(picked.id, picked.title);
-          },
-          child: const Text('选择'),
-        ),
-        if (promptId != null)
-          IconButton(
-            tooltip: '取消关联',
-            icon: const Icon(Icons.link_off),
-            onPressed: () => onChanged(null, null),
-          ),
-      ],
     );
   }
 }
