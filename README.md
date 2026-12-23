@@ -1,14 +1,16 @@
 # ComfyHub
 
 **本机的 AI 绘图工作台**：把 ComfyUI 的"能跑"变成"好跑" —— AI 帮你写提示词、选工作流、投放参考图、
-提交生成，产物自动进画廊；提示词 / 标签 / 角色卡 / 画风卡这些"库"是本地 SQLite 单文件，跨端只走局域网配对。
+提交生成，产物自动进画廊；提示词 / 标签 / 角色卡 / 画风卡这些"库"是本地 SQLite 单文件，跨端走配对后的
+局域网连接（跨网段可用 Tailscale 或手填地址）。
 
 三句话：
 
-- **一个 App 两种角色**：桌面（Windows）既是 UI 也是后端；手机（Flutter，可选）连桌面的后端干活。
+- **一个 App 两种角色**：桌面（Windows）既是 UI 也是后端；手机（Flutter，可选）既能连桌面后端，
+  也能在本机起 Run（规则与工具清单由桌面 run-kit 下发）。
 - **数据全在自己文件夹里**：`<根>\.db`（库）、`<根>\storage`（产物 / 附件 / 缩略图）、`<根>\.run`（端口 / 日志 / 临时）。
   不许往 `%APPDATA%` / `%LOCALAPPDATA%` / `%TEMP%` 散（[docs/backend-runtime.md](docs/backend-runtime.md) §7）。
-- **不依赖 JVM / MySQL / Node**：后端是一个静态链接的 Rust 单文件 exe。
+- **运行时不依赖 JVM / MySQL / Node**：后端是一个静态链接的 Rust 单文件 exe。
 
 ---
 
@@ -31,15 +33,15 @@ pwsh -File scripts\dev-app.ps1           # 日常开发：debug 版起起来，�
 | 页面 | 做什么 |
 | --- | --- |
 | **AI 工作台**（默认落地页） | 和模型对话干活：写提示词、查 danbooru、投放参考图、提交 ComfyUI、看实时进度与产物入口卡。生成中也能继续提问（按顺序排队，可「立即推送」让当前这一轮在动作边界收尾）；实时进度卡上可以直接停止正在跑的 ComfyUI 任务。审批闸门 / 提问闸门 / 轮次、调用与自动提交次数上限都在这一页看得见 |
-| **画廊** | 生成产物：列表 / 详情 / 大图（滚轮缩放）/ 视频播放；NSFW 标记与模糊；右键菜单。**手机上默认缓存看过的缩略图 / 原件**，详情菜单可「保存到手机相册」 |
-| **提示词** | 本机提示词库：搜索、收藏、标签、工作流原文（界面格式 ↔ API 图的转换在服务端） |
-| **标签** | 标签库只保留工作流元数据：底模、实际启用的 LoRA、产物类型；不再按提示词正文或 NSFW 生成标签，产物可手动增删 |
-| **设置** | 首页顶部可按关键词搜索设置项并跳到对应位置。包含 Provider / 模型目录 / API Key / 额外请求头与查询参数、「远程访问与配对」、NSFW 开关、ComfyUI 自动捕获、AI 工具权限（含**自动提交工作流次数**）、桌面端还有本地服务与后端地址、**联网代理**、**产物导出**、**备份与恢复**、**存储占用与清理** |
+| **画廊** | 生成产物：列表 / 详情 / 大图（滚轮缩放）/ 视频（Windows 调系统播放器，手机内嵌播放）/ 音频（音量、静音）；NSFW 标记与模糊；右键菜单；桌面详情页可开独立窗口（位置会记住）。没有关联提示词的产物可以从自带工作流补录。**手机上默认缓存看过的缩略图 / 原件**，详情菜单可「保存到手机相册」 |
+| **提示词** | 本机提示词库：搜索、收藏、标签、工作流原文（界面格式 ↔ API 图的转换在服务端）；上传带工作流的 PNG 会自动建提示词并关联 |
+| **标签** | 标签库只保留工作流元数据：底模、实际启用的 LoRA、产物类型；不再按提示词正文或 NSFW 生成标签，产物可手动增删，存量会在升级后重建 |
+| **设置** | 首页顶部可按关键词搜索设置项并跳到对应位置。包含 Provider / 模型目录 / API Key / 额外请求头与查询参数、「远程访问与配对」、NSFW 开关、ComfyUI 自动捕获、AI 工具权限（含**自动提交工作流次数**）、**外观（主题 / 强调色）**、**通知**、**数据目录**；桌面端还有本地服务与后端地址、**联网代理**、**产物导出**、**备份与恢复**、**存储占用与清理** |
 
 后端能力（都是 AI 的工具，不是界面按钮）：
 
 - **ComfyUI 自动捕获**：轮询 `/history` → 解析节点图 → 产物入库成"提示词 + 媒体"（幂等靠 `prompt_id` + 文件 SHA-256）；
-  另外两条入口是**目录导入**（读 PNG 内嵌工作流）与**推送**（自定义节点）。见 §7。
+  另外两条入口是**应用上线时的离线补收**（扫 output 目录最近 24 小时）与**目录导入**（读 PNG 内嵌工作流）。见 §8。
 - **工作流**：找能跑的 / 体检（模型与节点齐不齐）/ 摘拼节点 / **配方**（把一份具体工作流归纳成"骨架 + 模型槽位 + 旋钮"，
   换新模型不用重搭）/ 提交（`comfy_submit`，只能提交 API 格式节点图）。
 - **蓝图与接线体检**：任意一份工作流都能摊成**节点-连线画布**（真实坐标 / 分组 / 旁路灰显 / 前端 only 节点一个不丢），
@@ -56,13 +58,20 @@ pwsh -File scripts\dev-app.ps1           # 日常开发：debug 版起起来，�
 - **工具与 Skills**：桌面全量工具清单（`server-rs/src/tools/tools.rs` 是唯一真源）+ 三层准入（选完预检 / 发送前禁用 /
   建 Run 前后端再验）；Skills 正文真源是磁盘（`<storage>\ai\skills` 与 `<项目根>\skills\builtin`），**不做缓存**。
   任务命中技能目录时，系统提示要求**先 `load_skill` 取正文再动笔**；目录行只是索引，不能代替正文规则。
+  技能可以从网页安装并记录出处；组合分必载 / 默认 / 可选三档，Skills 页可以编辑默认组合。
 - **长期记忆**：`<storage>\ai\memory.md`，一行一条，用户可手改；写超限**报错不截断**
-  （100 条 × 单条 500 字）；每次 Run 把**最新**的一截注入系统提示，更早的由 `recall_memory` 按需查。
+  （100 条 × 单条 500 字）。只收两档：有可核对证据的**实测**与用户明确说过的**偏好**，写入前核对证据指针 /
+  原话，推测留在会话状态里。每次 Run 注入最新一截并按问题挑相关条目，更早的由 `recall_memory` 按需查；
+  界面有复核、编辑与批量删除。
+- **会话状态**：跨 Run 保留这一场对话的任务 / 计划 / 已确认事实，落在 `<storage>\ai\sessions\<会话 id>.json`；
+  模型通过工具读写，界面只读展示。
 - **卡片库**：角色卡（画的是谁）+ 画风卡（画成什么样），同等地位。每张卡只有**一版自然语言正面提示词**
   + 负面提示词 + 示例产物；工作台输入区点 `+`（或输入 `@`）就能把卡插进这一条消息。见 §4。
-- **外观**：默认跟随**系统强调色**（Windows 读 `HKCU` 的 `AccentColorMenu`，Android 12+ 读
-  `system_accent1_500`；读不到就回默认紫）。页面与卡片的底色**始终保持白 / 灰**，
-  强调色只用在按钮、开关、选中态这些组件上（设置页可关）。见 `lib/core/system_accent.dart`。
+- **外观**：主题三档（深色默认 / 浅色 / 跟随系统），强调色三档（默认**完整动态** Material You，
+  整份配色含页面与卡片底色都由系统颜色派生；可改「跟随强调色」只作用于组件，或「固定配色」）。
+  系统颜色 Windows 读 `HKCU` 的 `AccentColorMenu`，Android 12+ 读 `system_accent1_500`，读不到回默认紫；
+  深浅色共用一条明度轴，导航栏作为壳层始终比正文暗。拉丁文字默认用随包 Google Sans，中文走系统字体。
+  见 `lib/core/theme.dart`、`lib/core/system_accent.dart`。
 - **手机端产物缓存 / 保存**：画廊格子与详情页看过的缩略图、原件默认落到
   `<app-support>/media-cache/`（不是整库复制，避免几十 GB）。**有上限**：缩略图 150MB、
   原件默认 1.5GB（设置页「产物缓存」可调 512MB~4GB），超了按**最久未用**淘汰到 80%；
@@ -101,7 +110,7 @@ Rust 后端（单文件 exe，SQLite 单文件）◄──► ComfyUI（127.0.0.
 | `server-rs/tests/` | 集成测试（`api_test/` 按域分文件 + `common.rs` 共享夹具） |
 | `db/schema.sqlite.sql` | **唯一的建表真源**（收敛式 DDL，编译期嵌进后端） |
 | `comfyui/` | AI 的写沙箱（`write_file`、蓝图保存落进 `comfyui\workflows\`），运行期按需创建，仓库不带任何模板 |
-| `skills/` | 内置 Skills、工作流配方模板 |
+| `skills/` | 内置 Skills（`builtin/`，6 份） |
 | `scripts/` | 构建 / 测试 / 打包（§7），**App 起停后端不经过它们** |
 | `docs/` | 设计、契约、排错（§9） |
 
@@ -132,7 +141,7 @@ skill `prompt-engine` 的 `references/identity.md`（角色卡 600+ token 全身
 放在用户要求前面；卡上有负面提示词时再各带一段 `[CHARACTER NEGATIVE]` / `[STYLE NEGATIVE]`
 （模型据此选正面措辞，不把排除表抄进正文），末尾再带一行 `[卡片来源]`（说明这段正文就是
 卡片库里的当前版本，核对内容不必再 `search_*` 查一遍）。模型按 skill `prompt-engine` 扩写成一整段提示词。AI 给的成品提示词一律放进
-Markdown 代码块（系统提示第 24 条，围栏语言 `text`），聊天气泡里可以一键复制。
+Markdown 代码块（系统提示要求围栏语言写 `text`），聊天气泡里可以一键复制。
 
 为什么是结构化的一张表而不是长期记忆：记忆是"一行一条文本"、有 100 条上限、超限**直接报错**，
 而卡片要按名字幂等地反复覆盖。
@@ -176,8 +185,7 @@ Markdown 代码块（系统提示第 24 条，围栏语言 `text`），聊天气
 常规预设默认**锁定**（AI 只读）：用户已有的、用户手动新建的都锁着；预设库的卡片 / 详情页与编辑页
 都有「允许 AI 编辑」开关，打开后才解锁。AI 侧新增 `save_prompt` / `update_prompt` 两条工具：
 `save_prompt` 新建的预设默认解锁（它自己写的，后续还能改），`update_prompt` 遇到锁定条目返回
-`PRESET_LOCKED` 并提示用户去解锁或另存，不会绕过。数据库是 `prompts.locked`（schemaVersion 16，
-老库补列后全是 1）。
+`PRESET_LOCKED` 并提示用户去解锁或另存，不会绕过。数据库是 `prompts.locked`（老库补列后全是 1）。
 
 ## 5. 端口、环境变量、运行布局
 
@@ -226,7 +234,7 @@ D:\dist\ComfyHub\ComfyHub.exe
 | `video-poster.ps1` | 给视频产物取封面 / 预览帧（可选能力） |
 | `gen-builtin-catalog.ps1` | 重新生成内置模型目录的冻结副本 |
 | `build-apk.ps1` | 打 Android 包（只出 arm64-v8a）；加 `-Install` 编完直接 `adb install -r` 到接上的手机 |
-| `e2e-*.ps1` | 端到端自测（都不出网）：`ai-tools` 111 项、`capture`、`submit`、`image-edit`、`pair`、`recipe` |
+| `e2e-*.ps1` | 端到端自测（都不出网）：`ai-tools`、`capture`、`submit`、`image-edit`、`pair`、`recipe` |
 
 ## 8. 捕获与接口
 
@@ -304,7 +312,8 @@ D:\dist\ComfyHub\ComfyHub.exe
 
 ## 9. 数据库
 
-- 位置：`<根>\.db\comfyhub.db`（`COMFYHUB_JDBC_URL` 可换）；**SQLite 单文件，没有服务**。
+- 位置：`<根>\.db\comfyhub.db`；数据目录可以在「设置 → 数据目录」搬到别的盘（指针写在
+  `<根>\data-dir.json`，库与 `storage` 一起走）。**SQLite 单文件，没有服务**。
 - **产物原件不在库里**：落在 `<根>\storage\media\<stored_name>`，`media_assets` 只存
   `stored_name` / 大小 / 哈希 / 提示词与工作流等元信息。导出（§8.1）是**复制**，不搬不移。
 - 建表真源：`db/schema.sqlite.sql`（收敛式 DDL，重跑安全）；版本号是 `PRAGMA user_version`
@@ -331,7 +340,7 @@ pwsh -File scripts\e2e-submit-test.ps1                                # 提交�
 - **依赖自动升级**：`.github/dependabot.yml` 每周一开一次 PR，把 pub / cargo / actions 的
   **小版本与补丁**合成一条（大版本仍然一条一个 PR，要人看 breaking change）。它不在回归链路上 ——
   不想被 PR 打扰就直接删掉这个文件，CI 不依赖它。
-- 纯逻辑改动跑单测就够；**改了 `HarnessRunner` 的上下文拼装要跑三条 e2e**（AGENTS §10.1）。
+- 纯逻辑改动跑单测就够；**改了 `HarnessRunner` 的上下文拼装要跑三条 e2e**（见 [docs/ai-tools-wiring.md](docs/ai-tools-wiring.md)）。
 - 要**活体**验收（真 ComfyUI）用 `spot_check`：`cargo test --test spot_check -- --ignored`。
 - 测试落盘一律 `testpaths::scratch()`（`server-rs\target\.scratch\`）—— 受限会话里写 `%TEMP%` 必红。
 
@@ -360,7 +369,7 @@ pwsh -File scripts\e2e-submit-test.ps1                                # 提交�
 | [docs/pitfalls.md](docs/pitfalls.md) | 排错表（现象 → 原因 → 处理） |
 | [docs/implementation-master-plan.md](docs/implementation-master-plan.md) | 目标架构现状 + 14 条红线 + 分阶段验收判据 |
 | [docs/ai-tools-and-skills.md](docs/ai-tools-and-skills.md) | AI 工具与 Skills 的接线（含与 DSH 的对照） |
-| [docs/permission-audit.md](docs/permission-audit.md) | 写工作区外的 12 处，逐条标注退路 / 闸门 |
+| [docs/permission-audit.md](docs/permission-audit.md) | 写工作区外的 13 处，逐条标注退路 / 闸门 |
 | [docs/pairing-design.md](docs/pairing-design.md) | 配对闸门与密钥下行 |
 | [docs/workflow-recipe-design.md](docs/workflow-recipe-design.md) | 工作流配方 |
 | [docs/workflow-blueprint-design.md](docs/workflow-blueprint-design.md) | 工作流蓝图与接线体检（含两份 krea2 结构样例的实测结论；样例不是出图起点） |
@@ -369,16 +378,16 @@ pwsh -File scripts\e2e-submit-test.ps1                                # 提交�
 
 ## 13. 已知限制
 
-- **桌面端只有 Windows 构建**：macOS / Linux 没有实现（`video_player_win` 只有 Windows 端），
-  仓库也不再带这两份脚手架 —— 留着只会让人以为"能编"。真要支持时用
-  `flutter create --platforms=macos .`（或 `linux`）重建，几分钟的事。
-- **手机端是可选能力**：配对 / 同步的路是通的；M4（上行 / 下行同步）与 M5（排队提交）的代码与用例
-  都已落地，剩下的只是一次真机联调（见 [implementation-master-plan.md](docs/implementation-master-plan.md) §1）。
+- **桌面端只有 Windows 构建**：macOS / Linux 没有实现，仓库也不带这两份脚手架 ——
+  留着只会让人以为"能编"。真要支持时用 `flutter create --platforms=macos .`（或 `linux`）重建，几分钟的事。
+- **手机端是可选能力**：首次使用必须先连一次桌面取 `run-kit`（规则 / 系统提示 / 工具清单的真源），
+  排队提交也要求桌面在线；本地 Run、附件、审批、通知、分享这些能力已经可用。
+  见 [docs/mobile-harness-design.md](docs/mobile-harness-design.md)。
 - **MCP 运行时是可选下载**（几百 MB，装不上只影响一批 ComfyUI 工具，不拦启动）。
 - **ComfyUI 必须在跑**：AI 的 ComfyUI 工具都直连 `comfyUrl`（默认 `127.0.0.1:8188`），连不上会如实报。
 - **NSFW 开关只影响两件事**：注入那段越狱/人格系统提示、以及把标记过的产物在列表里打码。
 
 ## 14. 开源与致谢
 
-Flutter / Dart、Rust（axum / rusqlite / image / tokio）、ComfyUI（含 `comfy-mcp`、`comfy-cli`）、
-以及 `third_party\video_player_win`（上游 3.2.2 的本地补丁副本，原因见 AGENTS §9）。
+Flutter / Dart、Rust（axum / rusqlite / image / tokio）、ComfyUI（含 `comfy-mcp`、`comfy-cli`），
+以及随包依赖 A2UI（`a2ui_core` / `a2ui_flutter`）、Material UI 的维护者。
