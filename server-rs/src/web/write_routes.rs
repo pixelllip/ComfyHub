@@ -67,6 +67,9 @@ pub fn write_router() -> Router<AppState> {
         .route("/api/prompts/{id}/tags", post(add_tags))
         .route("/api/prompts/{id}/tags/{tag_id}", delete(remove_tag))
         .route("/api/media/{id}", patch(patch_media).delete(delete_media))
+        // 补录：产物没关联提示词时，从它自带的工作流里把正文找回来建一条
+        // （画廊 / 详情页的「从工作流补录」）。
+        .route("/api/media/{id}/prompt/backfill", post(backfill_prompt))
         // 产物标签（2026-11-10）：手动加 / 删。整体替换走 `PATCH /api/media/{id}`
         // 的 `tags`；这两条是"只加一条 / 只删一条"的细粒度入口。
         .route("/api/media/{id}/tags", post(add_media_tags))
@@ -168,6 +171,20 @@ async fn patch_media(
     Json(body): Json<crate::web::inputs::MediaUpdate>,
 ) -> Result<Json<crate::web::models::MediaDto>, ApiError> {
     Ok(Json(crate::media::media_write::update(&state, id, &body)?))
+}
+
+/// `POST /api/media/{id}/prompt/backfill`：从产物自带的工作流补一条提示词。
+///
+/// 返回 `{promptId?, recovered, linked?, workflowSaved?, source?, message}`：
+/// `recovered=false` 不是失败（产物可能根本没有工作流），界面按 `message` 说人话，
+/// `workflowSaved=true` 时刷新后就能打开工作流蓝图手动复制。
+async fn backfill_prompt(
+    State(state): State<AppState>,
+    Id(id): Id,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    Ok(Json(crate::comfy::capture_import::backfill_media_prompt(
+        &state, id,
+    )?))
 }
 
 /// `DELETE /api/media/{id}`：删库 + 删磁盘文件（回 `{"deleted": id}`）。

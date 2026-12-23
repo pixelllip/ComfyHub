@@ -5,6 +5,65 @@
 use super::*;
 use crate::comfy::capture::CaptureConfig;
 
+fn png_with_text(label: &str, keyword: &str, text: &str) -> std::path::PathBuf {
+    const SIGNATURE: [u8; 8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+    let mut data = keyword.as_bytes().to_vec();
+    data.push(0);
+    data.extend_from_slice(text.as_bytes());
+    let mut bytes = SIGNATURE.to_vec();
+    bytes.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    bytes.extend_from_slice(b"tEXt");
+    bytes.extend_from_slice(&data);
+    bytes.extend_from_slice(&[0, 0, 0, 0]); // CRC 不校验
+    bytes.extend_from_slice(&0u32.to_be_bytes());
+    bytes.extend_from_slice(b"IEND");
+    bytes.extend_from_slice(&[0, 0, 0, 0]);
+    let path = crate::infra::testpaths::scratch(&format!("import-{label}")).join("image.png");
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+#[test]
+fn 内嵌_api_图能恢复出提示词() {
+    let graph = json!({
+        "1": {"class_type": "CLIPTextEncode", "inputs": {"text": "a red fox"}},
+        "2": {"class_type": "KSampler", "inputs": {"positive": ["1", 0], "steps": 20, "cfg": 7}}
+    });
+    let path = png_with_text("api", "prompt", &graph.to_string());
+    let embedded = read_embedded_workflow(&path, "image.png");
+    assert!(embedded.graph.is_some(), "prompt 块要读出来");
+    let parsed = recover_embedded(&embedded).expect("应该恢复出提示词");
+    assert_eq!(parsed.positive, "a red fox");
+    assert_eq!(parsed.steps, Some(20));
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn 只有界面工作流时也能找到正文() {
+    let workflow = json!({
+        "nodes": [
+            {
+                "id": 1, "type": "CLIPTextEncode", "widgets_values": ["a blue fox"],
+                "inputs": [],
+                "outputs": [{"name": "CONDITIONING", "type": "CONDITIONING", "links": [10]}]
+            },
+            {
+                "id": 2, "type": "KSampler",
+                "widgets_values": [1, "randomize", 20, 7, "euler", "normal", 1],
+                "inputs": [{"name": "positive", "type": "CONDITIONING", "link": 10}],
+                "outputs": []
+            }
+        ],
+        "links": [[10, 1, 0, 2, 0, "CONDITIONING"]]
+    });
+    let path = png_with_text("ui", "workflow", &workflow.to_string());
+    let embedded = read_embedded_workflow(&path, "image.png");
+    assert!(embedded.graph.is_none() && embedded.workflow.is_some());
+    let parsed = recover_embedded(&embedded).expect("应该从界面工作流里找到正文");
+    assert_eq!(parsed.positive, "a blue fox");
+    let _ = std::fs::remove_file(path);
+}
+
 fn config() -> CaptureConfig {
     CaptureConfig {
         enabled: true,

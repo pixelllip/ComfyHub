@@ -93,6 +93,82 @@ async fn post_json(state: &AppState, path: &str, body: Value) -> (StatusCode, Va
     (status, body)
 }
 
+/// 一份最小界面工作流：`CLIPTextEncode → KSampler.positive`。
+fn ui_workflow(positive: &str) -> String {
+    json!({
+        "nodes": [
+            {
+                "id": 1, "type": "CLIPTextEncode", "widgets_values": [positive],
+                "inputs": [],
+                "outputs": [{"name": "CONDITIONING", "type": "CONDITIONING", "links": [10]}]
+            },
+            {
+                "id": 2, "type": "KSampler",
+                "widgets_values": [1, "randomize", 20, 7, "euler", "normal", 1],
+                "inputs": [{"name": "positive", "type": "CONDITIONING", "link": 10}],
+                "outputs": []
+            }
+        ],
+        "links": [[10, 1, 0, 2, 0, "CONDITIONING"]]
+    })
+    .to_string()
+}
+
+#[tokio::test]
+async fn 补录_从_png_内嵌的界面工作流给没提示词的产物补一条() {
+    let dir = temp_dir("backfill");
+    let media_dir = dir.join("storage").join("media");
+    write_png(
+        &media_dir.join("manual.png"),
+        7,
+        &[("workflow", &ui_workflow("embedded fox"))],
+    );
+    let state = state(&dir);
+    let media_id: i64 = state
+        .with(|conn| {
+            conn.execute(
+                "INSERT INTO media_assets
+                   (kind, title, original_name, stored_name, mime_type, size_bytes, sha256, source)
+                 VALUES ('IMAGE','manual','manual.png','manual.png','image/png',1,?1,'ComfyUI')",
+                rusqlite::params!["a".repeat(64)],
+            )?;
+            Ok(conn.last_insert_rowid())
+        })
+        .unwrap();
+    let prompts_before: i64 = state
+        .with(|conn| Ok(conn.query_row("SELECT COUNT(*) FROM prompts", [], |row| row.get(0))?))
+        .unwrap();
+    assert_eq!(prompts_before, 0, "先确认这条产物真的没有提示词");
+
+    let (status, body) = post_json(
+        &state,
+        &format!("/api/media/{media_id}/prompt/backfill"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let prompt_id = body["promptId"].as_i64().expect("应该建出提示词");
+    assert_eq!(body["recovered"], json!(true), "{body}");
+
+    let (positive, linked, workflow_saved): (String, Option<i64>, Option<String>) = state
+        .with(|conn| {
+            conn.query_row(
+                "SELECT p.positive_prompt, m.prompt_id, m.workflow_json
+                   FROM prompts p JOIN media_assets m ON m.prompt_id = p.id
+                  WHERE p.id = ?1",
+                rusqlite::params![prompt_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+        })
+        .unwrap();
+    assert_eq!(positive, "embedded fox");
+    assert_eq!(linked, Some(prompt_id), "产物要挂到新提示词上");
+    assert!(
+        workflow_saved.is_some_and(|text| !text.trim().is_empty()),
+        "PNG 内嵌的工作流要存回产物，蓝图入口才有东西可看"
+    );
+}
+
 #[tokio::test]
 async fn 导入目录_用_png_内嵌的_prompt_还原出提示词() {
     let dir = temp_dir("happy");

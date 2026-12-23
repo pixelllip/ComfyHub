@@ -9,6 +9,7 @@ pub mod auto_select;
 pub mod graph_parse;
 pub mod node_catalog;
 pub mod object_info_cache;
+pub mod prompt_recover;
 pub mod reference_images;
 pub mod workflow_audit;
 pub mod workflow_blueprint;

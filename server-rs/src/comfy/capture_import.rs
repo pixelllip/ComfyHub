@@ -608,19 +608,9 @@ async fn import_one(
     }
 
     // ② PNG 的内嵌元数据（ComfyUI 把这次生成用的 API 图写在 `prompt` 块里）
-    let mut graph: Option<Value> = None;
-    let mut workflow: Option<String> = None;
-    if crate::media::media_upload::extension_of(name) == "png" {
-        let chunks = crate::media::png_text::read_text_chunks(path);
-        graph = chunks
-            .get("prompt")
-            .and_then(|text| serde_json::from_str::<Value>(text).ok())
-            .filter(|value| value.is_object());
-        workflow = chunks
-            .get("workflow")
-            .cloned()
-            .filter(|text| !text.trim().is_empty());
-    }
+    let embedded = read_embedded_workflow(path, name);
+    let graph: Option<Value> = embedded.graph;
+    let workflow: Option<String> = embedded.workflow;
 
     let run_key = format!("import:{}", &sha[..sha.len().min(40)]);
     let notes = format!(
@@ -755,6 +745,382 @@ fn make_import_title(parsed: &crate::workflow::graph_parse::Parsed, filename: &s
         None => base,
     };
     title.chars().take(250).collect()
+}
+
+// ---------------------------------------------------------------------------
+//  手工补录：从产物自带的工作流里把提示词找回来
+// ---------------------------------------------------------------------------
+
+/// 一个文件里内嵌的 ComfyUI 元数据（只有 PNG 有这两个文本块）。
+#[derive(Debug, Default, Clone)]
+pub struct EmbeddedWorkflow {
+    /// `prompt` 块解析出来的 API 节点图。
+    pub graph: Option<Value>,
+    /// `workflow` 块（界面格式原文）。
+    pub workflow: Option<String>,
+}
+
+/// 读 PNG 的 `prompt` / `workflow` 文本块；别的格式一律空。
+pub fn read_embedded_workflow(path: &Path, name: &str) -> EmbeddedWorkflow {
+    if crate::media::media_upload::extension_of(name) != "png" {
+        return EmbeddedWorkflow::default();
+    }
+    let chunks = crate::media::png_text::read_text_chunks(path);
+    EmbeddedWorkflow {
+        graph: chunks
+            .get("prompt")
+            .and_then(|text| serde_json::from_str::<Value>(text).ok())
+            .filter(|value| value.is_object()),
+        workflow: chunks
+            .get("workflow")
+            .cloned()
+            .filter(|text| !text.trim().is_empty()),
+    }
+}
+
+/// 内嵌元数据 → 提示词字段（**不写库**）。
+///
+/// API 图优先（参数最全）；没有可用的 API 图时退回界面格式工作流，
+/// 这时只有正文与负向能被找回，其余参数留空等用户补。
+pub fn recover_embedded(
+    embedded: &EmbeddedWorkflow,
+) -> Option<crate::workflow::graph_parse::Parsed> {
+    if let Some(graph) = embedded.graph.as_ref() {
+        let mut parsed = crate::workflow::graph_parse::parse(graph.as_object());
+        if let Some(recovered) = crate::workflow::prompt_recover::recover(graph, None) {
+            parsed.positive = recovered.positive;
+            if recovered.negative.is_some() {
+                parsed.negative = recovered.negative;
+            }
+        }
+        if !parsed.positive.trim().is_empty() {
+            return Some(parsed);
+        }
+    }
+    let value: Value = serde_json::from_str(embedded.workflow.as_deref()?).ok()?;
+    let recovered = crate::workflow::prompt_recover::recover(&value, None)?;
+    let mut parsed = crate::workflow::graph_parse::Parsed::default();
+    parsed.positive = recovered.positive;
+    parsed.negative = recovered.negative;
+    Some(parsed)
+}
+
+/// 建一条"从文件内嵌工作流来的"提示词。
+#[allow(clippy::too_many_arguments)]
+pub fn create_prompt_for_workflow(
+    tx: &rusqlite::Connection,
+    parsed: &crate::workflow::graph_parse::Parsed,
+    title_source: &str,
+    source_ref: Option<&str>,
+    workflow_json: Option<&str>,
+    tags: &[String],
+    notes: Option<&str>,
+) -> Result<i64, crate::library::repo::WriteError> {
+    let auto_tags = crate::library::auto_tag::infer(parsed);
+    let title = make_import_title(parsed, title_source);
+    crate::comfy::capture_ingest::create_captured_prompt(
+        tx,
+        parsed,
+        &title,
+        "ComfyUI-Import",
+        source_ref,
+        workflow_json,
+        tags,
+        &auto_tags,
+        notes,
+    )
+}
+
+/// 把产物（以及同一次运行的兄弟产物）挂到一条提示词上，并重新归组。
+fn link_prompt_to_media(
+    tx: &rusqlite::Connection,
+    media_id: i64,
+    prompt_id: i64,
+    run_key: Option<&str>,
+) -> Result<usize, crate::library::repo::WriteError> {
+    let linked = tx.execute(
+        "UPDATE media_assets SET prompt_id = ?1
+          WHERE prompt_id IS NULL
+            AND (id = ?2 OR (source_ref IS NOT NULL AND source_ref = ?3))",
+        rusqlite::params![prompt_id, media_id, run_key],
+    )?;
+    if let Some(key) = run_key {
+        tx.execute(
+            "UPDATE capture_runs SET prompt_id = ?1 WHERE run_key = ?2 AND prompt_id IS NULL",
+            rusqlite::params![prompt_id, key],
+        )?;
+    }
+    let ids: Vec<i64> = {
+        let mut stmt = tx.prepare("SELECT id FROM media_assets WHERE prompt_id = ?1")?;
+        let rows = stmt.query_map(rusqlite::params![prompt_id], |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for id in ids {
+        crate::media::collection::assign(tx, id)?;
+    }
+    Ok(linked)
+}
+
+/// 一条产物的补录素材（读一次库，后面不再回头查）。
+struct BackfillMedia {
+    prompt_id: Option<i64>,
+    stored_name: String,
+    original_name: String,
+    source_ref: Option<String>,
+    workflow_json: Option<String>,
+    sha256: Option<String>,
+}
+
+/// `POST /api/media/{id}/prompt/backfill`：给没有提示词的产物补一条。
+///
+/// 来源按可信度排队：捕获记录里的 API 图（带运行时输出）→ 库里保存的工作流 →
+/// PNG 内嵌的 `prompt` → PNG 内嵌的 `workflow`。找到正文就建提示词并挂上，
+/// 同时把兄弟产物与 `capture_runs.prompt_id` 一起补齐。
+///
+/// 找不到正文时**不假装成功**：有工作流就把它存回 `media_assets.workflow_json`
+/// （蓝图入口随后就能打开），并在 `message` 里说清楚只能手动复制。
+pub fn backfill_media_prompt(state: &AppState, media_id: i64) -> Result<Value, ApiError> {
+    let row = state
+        .with(|conn| {
+            use rusqlite::OptionalExtension;
+            conn.query_row(
+                "SELECT prompt_id, stored_name, original_name, source_ref, workflow_json, sha256
+                   FROM media_assets WHERE id = ?1",
+                rusqlite::params![media_id],
+                |row| {
+                    Ok(BackfillMedia {
+                        prompt_id: row.get(0)?,
+                        stored_name: row.get(1)?,
+                        original_name: row.get(2)?,
+                        source_ref: row.get(3)?,
+                        workflow_json: row.get(4)?,
+                        sha256: row.get(5)?,
+                    })
+                },
+            )
+            .optional()
+        })?
+        .ok_or_else(|| ApiError::not_found(format!("产物 {media_id} 不存在")))?;
+
+    if let Some(prompt_id) = row.prompt_id {
+        return Ok(json!({
+            "promptId": prompt_id,
+            "recovered": true,
+            "alreadyLinked": true,
+            "message": "这条产物已经关联了提示词",
+        }));
+    }
+
+    let media_path = state.media_dir().join(&row.stored_name);
+    let embedded = read_embedded_workflow(&media_path, &row.original_name);
+
+    // 捕获记录：source_ref 就是 run_key。它身上的 API 图 + outputs 是最准的一份。
+    let run_key: Option<String> = row
+        .source_ref
+        .as_deref()
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .map(str::to_string);
+    let mut run_raw: Option<Value> = None;
+    if let Some(key) = run_key.as_deref() {
+        let found: Option<(Option<i64>, Option<String>)> = state.with(|conn| {
+            use rusqlite::OptionalExtension;
+            conn.query_row(
+                "SELECT prompt_id, raw FROM capture_runs WHERE run_key = ?1",
+                rusqlite::params![key],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+        })?;
+        if let Some((prompt_id, raw)) = found {
+            if let Some(prompt_id) = prompt_id {
+                let linked = state.write(|tx| {
+                    link_prompt_to_media(tx, media_id, prompt_id, run_key.as_deref())
+                })?;
+                return Ok(json!({
+                    "promptId": prompt_id,
+                    "recovered": true,
+                    "linked": linked,
+                    "source": "捕获记录",
+                    "message": "这条运行本来就有提示词，已经重新挂上",
+                }));
+            }
+            run_raw = raw.and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        }
+    }
+
+    struct Source {
+        label: &'static str,
+        raw: Value,
+        outputs: Option<Map<String, Value>>,
+        workflow_text: Option<String>,
+    }
+    let mut sources: Vec<Source> = Vec::new();
+    if let Some(entry) = run_raw.as_ref() {
+        let history = crate::comfy::capture::history::parse(entry);
+        let workflow_text = history.workflow.as_ref().map(|value| value.to_string());
+        if let Some(graph) = history.graph.clone() {
+            sources.push(Source {
+                label: "捕获记录里的节点图",
+                raw: graph,
+                outputs: entry.get("outputs").and_then(Value::as_object).cloned(),
+                workflow_text: workflow_text.clone(),
+            });
+        }
+        if let Some(workflow) = history.workflow.clone() {
+            sources.push(Source {
+                label: "捕获记录里的界面工作流",
+                raw: workflow,
+                outputs: None,
+                workflow_text,
+            });
+        }
+    }
+    if let Some(graph) = embedded.graph.clone() {
+        sources.push(Source {
+            label: "PNG 内嵌的节点图",
+            raw: graph,
+            outputs: None,
+            workflow_text: embedded.workflow.clone(),
+        });
+    }
+    if let Some(text) = row
+        .workflow_json
+        .as_deref()
+        .filter(|text| !text.trim().is_empty())
+    {
+        if let Ok(value) = serde_json::from_str::<Value>(text) {
+            sources.push(Source {
+                label: "库里保存的工作流",
+                raw: value,
+                outputs: None,
+                workflow_text: Some(text.to_string()),
+            });
+        }
+    }
+    if let Some(text) = embedded.workflow.as_deref() {
+        if let Ok(value) = serde_json::from_str::<Value>(text) {
+            sources.push(Source {
+                label: "PNG 内嵌的工作流",
+                raw: value,
+                outputs: None,
+                workflow_text: Some(text.to_string()),
+            });
+        }
+    }
+
+    for source in &sources {
+        let Some(recovered) =
+            crate::workflow::prompt_recover::recover(&source.raw, source.outputs.as_ref())
+        else {
+            continue;
+        };
+        let mut parsed = match source.raw.as_object() {
+            Some(object) if crate::workflow::workflow_convert::is_node_graph(object) => {
+                crate::workflow::graph_parse::parse(Some(object))
+            }
+            _ => crate::workflow::graph_parse::Parsed::default(),
+        };
+        parsed.positive = recovered.positive;
+        if recovered.negative.is_some() {
+            parsed.negative = recovered.negative;
+        }
+
+        let source_ref = run_key.clone().unwrap_or_else(|| {
+            let prefix: String = row
+                .sha256
+                .as_deref()
+                .unwrap_or("")
+                .chars()
+                .take(40)
+                .collect();
+            if prefix.is_empty() {
+                format!("import:media-{media_id}")
+            } else {
+                format!("import:{prefix}")
+            }
+        });
+        let workflow_text = source
+            .workflow_text
+            .clone()
+            .or_else(|| embedded.workflow.clone());
+        let notes = format!("从{}补录提示词", source.label);
+        let (prompt_id, linked) = state.write(
+            |tx| -> Result<(i64, usize), crate::library::repo::WriteError> {
+                use rusqlite::OptionalExtension;
+                // 同一个来源补过一次就不再建第二条（连点 / 重启后重复点都安全）
+                let existing: Option<i64> = tx
+                    .query_row(
+                        "SELECT id FROM prompts WHERE source_ref = ?1 ORDER BY id DESC LIMIT 1",
+                        rusqlite::params![source_ref.as_str()],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let prompt_id = match existing {
+                    Some(id) => id,
+                    None => create_prompt_for_workflow(
+                        tx,
+                        &parsed,
+                        &row.original_name,
+                        Some(source_ref.as_str()),
+                        workflow_text.as_deref(),
+                        &[],
+                        Some(&notes),
+                    )?,
+                };
+                let linked = link_prompt_to_media(tx, media_id, prompt_id, run_key.as_deref())?;
+                if let Some(text) = embedded
+                    .workflow
+                    .as_deref()
+                    .filter(|text| !text.trim().is_empty())
+                {
+                    tx.execute(
+                        "UPDATE media_assets SET workflow_json = ?1
+                      WHERE id = ?2 AND (workflow_json IS NULL OR trim(workflow_json) = '')",
+                        rusqlite::params![text, media_id],
+                    )?;
+                }
+                crate::library::repo::refresh_use_counts(tx)?;
+                Ok((prompt_id, linked))
+            },
+        )?;
+        return Ok(json!({
+            "promptId": prompt_id,
+            "recovered": true,
+            "linked": linked,
+            "source": source.label,
+            "message": format!("已从{}补录提示词", source.label),
+        }));
+    }
+
+    // 一条都没找回来：能存的工作流先存下，让用户至少能在蓝图里手动复制。
+    let workflow_saved = match embedded
+        .workflow
+        .as_deref()
+        .filter(|text| !text.trim().is_empty())
+    {
+        Some(text) => state.write(|tx| {
+            Ok(tx.execute(
+                "UPDATE media_assets SET workflow_json = ?1
+                  WHERE id = ?2 AND (workflow_json IS NULL OR trim(workflow_json) = '')",
+                rusqlite::params![text, media_id],
+            )? > 0)
+        })?,
+        None => false,
+    };
+    let message = if workflow_saved {
+        "工作流里没找到提示词正文。工作流已保存，可以打开工作流蓝图手动复制。"
+    } else if sources.is_empty() {
+        "这条产物没有可用的工作流：文件里没有内嵌元数据，也没有捕获记录。"
+    } else {
+        "工作流里没找到提示词正文。可以打开工作流蓝图手动复制。"
+    };
+    Ok(json!({
+        "promptId": null,
+        "recovered": false,
+        "workflowSaved": workflow_saved,
+        "message": message,
+    }))
 }
 
 /// 目录遍历：只收**媒体扩展名**、跳过自己的 storage、跳过点文件。
