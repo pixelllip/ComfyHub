@@ -1,8 +1,8 @@
 ---
 name: prompt-engine
-description: 把角色卡、画风卡与参考图写成英文成品提示词，并对提示词做合理性审查。画风卡挂了示例时，以示例自己的提示词为底稿改，卡只当验收清单；七段固定骨架；景别只写裁切边界；场景段承担记忆点、三层景与色彩锚点。
-whenToUse: 用户用 @ 插入了角色卡或画风卡、发来参考图、要扩图、或要定构图与画风并写成成品提示词时用这份；画风卡挂着示例、要"照这张的感觉再来一张"时也用它。
-version: 3
+description: 把角色卡、画风卡与参考图写成英文成品提示词，并对提示词做合理性审查。画风卡挂了示例时，以示例自己的提示词为底稿改，卡只当验收清单；七段固定骨架；景别只写裁切边界；画幅与分辨率按目标实际占用的像素一起定；场景段承担记忆点、三层景与色彩锚点。
+whenToUse: 用户用 @ 插入了角色卡或画风卡、发来参考图、要扩图、或要定构图、画幅、分辨率与画风并写成成品提示词时用这份；画风卡挂着示例、要"照这张的感觉再来一张"时也用它。
+version: 5
 required-references: references/framing.md, references/traps.md
 audit-gates: 构图与空间, 画风脊椎, 角色与设定
 ---
@@ -71,6 +71,10 @@ Pick one thing before writing: one action, one light, one colour, or one shape. 
 **2. The scene carries the picture, the character carries the identity.** Slot 2 owns four jobs, each once with side and depth: the memory point (the one thing a viewer can name after half a glance), the visual weight (a scene fact or the light across her, never simply her face), three depth layers with explicit occlusion, one colour anchor repeated in slot 7. The character block carries only Tier 1 anchors, the four posture facts, and the one or two garments the composition needs. Background is subordinate but never empty: nothing forms a second focal mass of the memory point's size, yet every layer keeps readable material and one light result. A window may be brighter than her face; what must not happen is a second focal mass of comparable size and contrast.
 
 **3. The character block carries identity only.** Keep the scene responsible for the memory point, depth and light; do not restate rendering or scene material in the character block. A heavier character block competes with the frame even when every framing field is written (measured 2026-11-25, 11-28).
+
+## PIXEL BUDGET
+
+Content precision is set by the pixels it actually occupies — not by the canvas size, and never by quality words. With models that lack pixel-exact layout control, settle the budget when designing the shot: target pixels ≈ frame dimension × target share on that axis. Choose canvas size, crop boundary and the subject's share together so the target ends up with enough pixels; at a fixed canvas, a tighter crop gives the subject more pixels, and at a fixed crop, a larger canvas does the same. Models with Layout JSON can instead hold a target bbox at the same pixel size while the canvas grows (the target keeps its detail, the extra area goes to the surroundings), or enlarge the bbox for more detail. In MOSS-Image a standing figure 1500 px tall or more retains detail well. That is a standing-pose threshold: for any other pose, keep the head at the pixel size derived from the standing head-to-body ratio (1500 ÷ heads tall) and scale the whole figure by the pose's visible proportions; do not force 1500 px on a sitting or crouched silhouette. Other models share the arithmetic, not that measured number. Full rule and check: `references/framing.md` §6.
 
 ## IDENTITY
 
@@ -185,6 +189,7 @@ Before running the final checklist, audit the drafted prompt across three axes. 
   - *Style & light:* Every material mechanism in slots 2–6 matches slot 1's medium verbatim without cross-family drift or fallback cues; slot 7's light direction and colour anchor match slot 2.
   - *Identity & wardrobe:* Single-source garments, closures, surface states, and multi-subject spatial identifiers have zero internal contradictions.
 - Every clause is a checkable picture fact, and no two clauses contradict each other or cancel each other out.
+- Pixel budget checked: at the chosen canvas size, the crop leaves the target at least as many pixels as its detail tier needs; no quality word is carrying that job.
 
 ## DELIVERY
 

@@ -875,6 +875,7 @@ class _PageNumberFieldState extends State<_PageNumberField> {
             decoration: const InputDecoration(
               isDense: true,
               border: InputBorder.none,
+              enabledBorder: InputBorder.none,
               contentPadding: EdgeInsets.zero,
             ),
             onSubmitted: (_) => _commit(),

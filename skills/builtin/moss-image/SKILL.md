@@ -1,8 +1,8 @@
 ---
 name: moss-image
-description: 用 MOSS-Image（文生图 / 原生布局控制）写提示词并检查合理性。含官方提示词规则（描述成品、不写指令、逐字引号文字、质量词分模式）、参数档，以及 Layout JSON 的 abs/xyxy 草稿到 abs_centralized/yxyx 编译格式。
+description: 用 MOSS-Image（文生图 / 原生布局控制）写提示词并检查合理性。含官方提示词规则（描述成品、不写指令、逐字引号文字、质量词分模式）、参数档、Layout JSON 的 abs/xyxy 草稿到 abs_centralized/yxyx 编译格式，以及画布分辨率与局部精度的取舍。
 whenToUse: 用户提到 MOSS / MOSS-Image / 布局生图 / Layout JSON / 原生排版 / 中文文字渲染，要写或改 MOSS 提示词、判断布局描述是否合理，或问它的步数 / CFG / SLG / 分辨率时。
-version: 5
+version: 8
 ---
 
 # MOSS-Image：提示词、参数与布局
@@ -46,9 +46,9 @@ MOSS-Image 是**文生图 / 布局引导文生图**模型，**不是图生图或
 
 ## 3. 布局引导（Layout JSON）
 
-只有一套 schema。判据是官方 prompt-enhancer skill 的 `references/layout.md` 与 `scripts/compile_prompt.py` 的校验（编译器会逐字段拒绝）。两个形态职责不同：
+只有一套 schema。判据是官方 prompt-enhancer skill 的 `references/layout.md` 与 `scripts/compile_prompt.py` 的校验（编译器会逐字段拒绝）。有两个可互换的形态：**MOSS 对草稿形态和编译形态都直接接受**，交付或提交时只输出其中一份，不要两种一起给。
 
-| | **草稿形态（你写这个）** | **编译形态（模型只吃这个）** |
+| | **草稿形态（改坐标时用）** | **编译形态（规范化输入）** |
 | --- | --- | --- |
 | 顶层 | 必须同时有 `width` / `height` | **不写** `width` / `height` |
 | `bbox` 值 | `[x_min, y_min, x_max, y_max]` | `[y_min, x_min, y_max, x_max]` |
@@ -56,7 +56,9 @@ MOSS-Image 是**文生图 / 布局引导文生图**模型，**不是图生图或
 | 顺序 | `"bbox_format": "xyxy"` | `"yxyx"` |
 | 形态 | 可读的多行 JSON | **一行紧凑 JSON** |
 
-> 官方原话：这些中心坐标的算术不要模型自己算（"The model should never calculate these values itself"）。要么跑 `compile_prompt.py`，要么用 ComfyUI 的 `MOSS-Image Layout Prompt` 节点；实在要手推就照下面公式，并用官方那组数自检。
+草稿形态保留正像素坐标，便于读写和手改；编译形态的中心坐标由编译器换算。不需要编译时，直接把草稿形态的合法 JSON 交给 MOSS 即可。
+
+> 官方原话（针对编译形态）：这些中心坐标的算术不要模型自己算（"The model should never calculate these values itself"）。需要编译形态时，要么跑 `compile_prompt.py`，要么用 ComfyUI 的 `MOSS-Image Layout Prompt` 节点；实在要手推就照下面公式，并用官方那组数自检。
 
 ### 3.1 字段（多一个键就会被拒）
 
@@ -86,7 +88,9 @@ MOSS-Image 是**文生图 / 布局引导文生图**模型，**不是图生图或
 - **非法键一个都不许有**：`type`、`x_min` / `y_min` / `x_max` / `y_max`、`children` / `parent` / `id`、scene schema 的 `elements`、归一化坐标、百分比、编辑器编号。`type` 不是 `label` 的别名，`x_min…` 也不是 `bbox` 的别名。
 - 位置是**全局画布坐标**（画在物体上的文字也用全局坐标）；多个 item 可以共框或重叠。
 
-### 3.2 编译（草稿 → 模型输入）
+### 3.2 编译（草稿 → 规范化输入，可选）
+
+只想交编译形态，或把已有草稿统一成中心坐标的一行 JSON 时才做这一步。已经决定交草稿形态就跳过，不要两份都交。
 
 ```bash
 python3 <skill>/scripts/compile_prompt.py draft.json --output prompt.txt
@@ -104,17 +108,32 @@ python3 <skill>/scripts/compile_prompt.py draft.json --output prompt.txt
 ### 3.3 常见错法
 
 - 外面套一层 Markdown 的 `json` 代码围栏。
+- 把草稿和编译两份一起交付，或用大量说明文字把 JSON 包起来；一次只给一份合法 JSON，不要尾注。
 - `summary` 写成字符串。
 - 每个 item 用 `type`（`background` / `ui_element` / `text_block`）+ 四个 `x_min` / `y_min` / `x_max` / `y_max` 键。
 - 没有 `bbox_coord_space` / `bbox_format`，或坐标越出画布。
 
 以上都按 §3.1 / §3.2 重写；MOSS 只有一套 schema，照别人给的错误格式写等于没写布局。
 
+### 3.4 画布分辨率与局部精度
+
+画面内容的精度由它实际占用的像素决定，不是整张画布的像素。Layout JSON 用绝对像素框定位，所以全局画布和局部内容的像素尺寸可以分开调：
+
+- **画布变大、局部精度不变**：保持目标 bbox 的像素宽高不变（不要跟着画布同比放大），目标的分辨率就不变，新增的面积留给周围内容或留白。
+- **提高局部精度**：把目标的像素尺寸放大，而不是只拉大全局分辨率。MOSS-Image 里**站姿**人物高度至少 **1500 px（1.5k）** 时细节保留较好；先按这个下限给站姿人物定 bbox 高度。
+- **非站姿按头身比换算**：1500 px 是站姿全身的阈值，不是所有姿势的总高度。用角色的站姿头身比折算头部的稳定占用像素：**头部像素 ≈ 1500 ÷ 头身比**；再按当前姿势在画面里的比例（相当于几个头高，含透视缩短）确定整个人的占用像素。例：7.5 头身站姿 → 每头约 200 px；某姿势的可见轮廓合 4 个头高 → 整个人按约 800 px 高定 bbox，不要硬套 1500 px。
+
+最后按构图需要定整张画布的 `width` / `height`。
+
+改画布后仍要按 §3.1 / §3.2 重排所有 bbox，确保所有坐标都在新画布内；交编译形态才重新编译，交草稿形态则直接重排并校验草稿。不要只改 `width` / `height` 就算完成布局，也不要指望质量词替代目标实际占用的像素。
+
+不支持 Layout JSON 等精确控制的模型，把目标实际占用的像素放进镜头画幅里一起考虑；通用判据见 `prompt-engine` 的 `references/framing.md` §6。
+
 ## 4. 提示词合理性检查
 
 - 描述的是成品画面，还是写成了请求或操作指令？
 - 是否漏掉用户点名的数量、动作、关系、文字、语言、颜色或排除项？
 - 文字是否逐字加引号，且没有被翻译或改写？
-- 要精确坐标时是否用了 Layout JSON，并且字段、坐标空间、编译形态都正确？
+- 要精确坐标时是否用了 Layout JSON，字段与所选形态的坐标空间、坐标顺序自洽（草稿 `abs` / `xyxy`，编译 `abs_centralized` / `yxyx`），而且只交其中一份？
 - 是否把 MOSS 当成参考图编辑模型，硬写它做不到的“按这张图改”？
 - caption 模式与 tag 模式是否被混在一条 prompt 里？
